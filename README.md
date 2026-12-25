@@ -30,19 +30,19 @@ SLCI-TSM 做的事情很直接：**把音乐拉长或缩短，同时尽量保持
 
 ### 试听对照：Pop ×1.2 与 氛围人声 ×1.2
 
-两段真实素材，**保持音高地把时长拉长到1.2倍**。下面每个小播放器点一下就能直接听；表头的版本名链接是对应MP3。
+两段真实素材，**保持音高地把时长拉长到1.2倍**。下面每个小播放器点一下就能直接听（播放器由GitHub官方附件自动渲染）；表头的版本名链接是对应MP3。
 
 #### Pop（22,050 Hz单声道 · 8.632s → 10.359s）
 
 | [原声](docs/audio/pop_original.mp3) | [SLCI-TSM（本项目）](docs/audio/pop_slci_tsm.mp3) | [Rubber Band R3](docs/audio/pop_rubberband_r3.mp3) | [FFmpeg atempo](docs/audio/pop_ffmpeg_atempo.mp3) |
 |:---:|:---:|:---:|:---:|
-| <video controls width="170" src="docs/audio/pop_original.mp4"></video> | <video controls width="170" src="docs/audio/pop_slci_tsm.mp4"></video> | <video controls width="170" src="docs/audio/pop_rubberband_r3.mp4"></video> | <video controls width="170" src="docs/audio/pop_ffmpeg_atempo.mp4"></video> |
+| https://github.com/user-attachments/assets/2f01ea29-a362-4b8e-b185-f905b509f28e | https://github.com/user-attachments/assets/e77a1dbd-8ead-4da8-8ae3-dbed9bf8deff | https://github.com/user-attachments/assets/33d65036-7e0f-4220-ae90-63b7ae566676 | https://github.com/user-attachments/assets/158fa0a0-1c47-4a9a-96a3-9a80eaf78885 |
 
 #### 氛围人声（48,000 Hz双声道 · 26.390s → 31.668s）
 
 | [原声](docs/audio/ambience_vocal_original.mp3) | [SLCI-TSM（本项目）](docs/audio/ambience_vocal_slci_tsm.mp3) | [Rubber Band R3](docs/audio/ambience_vocal_rubberband_r3.mp3) | [FFmpeg atempo](docs/audio/ambience_vocal_ffmpeg_atempo.mp3) |
 |:---:|:---:|:---:|:---:|
-| <video controls width="170" src="docs/audio/ambience_vocal_original.mp4"></video> | <video controls width="170" src="docs/audio/ambience_vocal_slci_tsm.mp4"></video> | <video controls width="170" src="docs/audio/ambience_vocal_rubberband_r3.mp4"></video> | <video controls width="170" src="docs/audio/ambience_vocal_ffmpeg_atempo.mp4"></video> |
+| https://github.com/user-attachments/assets/1467aada-dc49-43db-a15d-68db3dfd9554 | https://github.com/user-attachments/assets/e6810358-15e2-4848-afdd-6760b0ea24ae | https://github.com/user-attachments/assets/1396fe4f-d451-45f5-8847-b7ced756df9c | https://github.com/user-attachments/assets/f00d34ed-9ce9-4e00-b401-9fb672a2148d |
 
 **试听条件**：三个拉伸结果都到同一目标帧数；四版统一到相同RMS（留少量峰值余量）。内嵌播放器是AAC 256kbps音频+静态封面的H.264小MP4，表头MP3是libmp3lame `-q:a 0` V0预览；两种都是有损编码，所以不应用这些预览做客观打分。完整规格、统一增益、峰值、SHA256与复现命令见 [docs/audio/README.md](docs/audio/README.md)；原始对齐数据在 [previews.json](docs/audio/previews.json)。
 
