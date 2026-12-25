@@ -1,0 +1,37 @@
+PySide6-Essentials 6.12.1 (PyPI wheel)
+shiboken6 6.12.1 (PyPI wheel)
+PySide6.__version__ = 6.12.1
+QtCore.qVersion() = 6.12.1
+shiboken6.__version__ = 6.12.1
+
+CPU-only release (v0.1.0) actually ships under _internal/:
+  PySide6/Qt6Core.dll
+  PySide6/Qt6Gui.dll
+  PySide6/Qt6Widgets.dll
+  PySide6/Qt6Network.dll
+  PySide6/Qt6Svg.dll
+  PySide6/pyside6.abi3.dll
+  PySide6/QtCore.pyd, QtGui.pyd, QtWidgets.pyd, QtNetwork.pyd
+  PySide6/plugins/generic/qtuiotouchplugin.dll
+  PySide6/plugins/iconengines/qsvgicon.dll
+  PySide6/plugins/imageformats/{qgif,qicns,qico,qjpeg,qsvg,qtga,qtiff,qwbmp,qwebp}.dll
+  PySide6/plugins/networkinformation/qnetworklistmanager.dll
+  PySide6/plugins/platforms/{qdirect2d,qminimal,qoffscreen,qwindows}.dll
+  PySide6/plugins/styles/qmodernwindowsstyle.dll
+  PySide6/plugins/tls/{qcertonlybackend,qopensslbackend,qschannelbackend}.dll
+  shiboken6/Shiboken.pyd, shiboken6/shiboken6.abi3.dll
+  opengl32sw.dll
+The exact files are also listed in the release SHA/directory and in the build's PyInstaller bundle.
+The GPU full build (built separately from source) uses the same PySide6 package; it is not part of the CPU-only Release.
+Qt source modules represented by the shipped runtime/plugins: qtbase (Core/Gui/Widgets/Network,
+platform/style/TLS/generic plugins), qtsvg (Qt6Svg/qsvg plugins) and qtimageformats
+(qgif/qjpeg/qtiff/qwebp/qico/qicns/qtga/qwbmp plugins). LICENSES/ contains the
+40-file union copied from those three official Qt 6.12.1 source archives, including libtiff.txt.
+
+Official provenance files copied into this directory:
+  pyside6-essentials-6.12.1.cdx.json   SHA256 6e950e215852ef7dc80e249210d7b095ba009fd1762280ca66aa032b84dfb196
+  shiboken6-6.12.1.cdx.json            SHA256 6a73dfd5efb0e4eebf3a85b8422bf9df902f381764455e3a8e24ba59278ab512
+  Qt-6.12.1-third-party-notices.html    SHA256 b5bfda6cab6900031fc0597a73bdfe9368e375db3e31d23c3cc2618cdcd93518
+These are snapshots of files shipped in the PySide6/shiboken wheels and the Qt online documentation for 6.12.1; they are not modified except filename normalization for the HTML snapshot.
+Official Qt third-party licence page (live): https://doc.qt.io/qt-6/licenses-used-in-qt.html
+Official Qt SBOM documentation: https://doc.qt.io/qt-6/sbom.html

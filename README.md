@@ -1,0 +1,391 @@
+# 音乐拉面师傅 · NOODLE STRETCHER
+
+**SLCI-TSM：用局部周期做“加减法”，把音乐拉长、缩短，同时保持音高。**
+
+这是一个**算法优先**的音频时间尺度工作台。核心是 **SLCI-TSM（Subband Local-Cycle Interpolation Time-Scale Modification，子带局部周期插值时间尺度修正）**；PySide6 界面、CPU/GPU 流水线和打包都只是为了让算法可用、可听、跑得快，不是项目的主角。
+
+当前版本：**v0.1.0** · 项目源码许可证：**MPL-2.0** · [下载CPU-only预编译包](https://github.com/aestheticses/noodle-stretcher/releases)
+
+---
+
+## 算法：SLCI-TSM
+
+### 0. 一句话与核心直觉
+
+SLCI-TSM 做的事情很直接：**把音乐拉长或缩短，同时尽量保持原来的音高。**
+
+先把声音通过 **FFT 分成许多细频段**——CPU默认设置下是 **46 个活动频段**（GPU实验室路径略有合并，详见第2节）。每个频段都可以单独看成一条随时间起伏的波形；**相邻两个波峰之间的一段波形，我们叫它一个“局部周期”**。
+
+- **想拉长**：原来的周期都保留，只复制出其中几个周期；把复制出来的副本稍微拉长或压短，再插回原位。多出来的时间由这些副本提供。
+- **想缩短**：保留大部分周期，均匀地拿掉几个完整的周期，再把剩下的在波峰处接上。时间就变短了。
+
+不同的频段快慢不同，所以各自的“一个周期”长短也不同。按每个频段自己的周期去插、删，就能在改变总长度的同时，尽量保住原来的音高。
+
+```text
+拉长：… 一周期 一周期 一周期 [副本] 一周期 一周期 …
+                         ↑ 只伸缩副本，原周期不动
+缩短：… 一周期 一周期 一周期 一周期 一周期 …
+                     └─ 删掉整个周期，在波峰处接上
+```
+
+### 试听对照：Pop ×1.2 与 氛围人声 ×1.2
+
+两段真实素材，**保持音高地把时长拉长到1.2倍**。下面每个小播放器点一下就能直接听；表头的版本名链接是对应MP3。
+
+#### Pop（22,050 Hz单声道 · 8.632s → 10.359s）
+
+| [原声](docs/audio/pop_original.mp3) | [SLCI-TSM（本项目）](docs/audio/pop_slci_tsm.mp3) | [Rubber Band R3](docs/audio/pop_rubberband_r3.mp3) | [FFmpeg atempo](docs/audio/pop_ffmpeg_atempo.mp3) |
+|:---:|:---:|:---:|:---:|
+| <video controls width="170" src="docs/audio/pop_original.mp4"></video> | <video controls width="170" src="docs/audio/pop_slci_tsm.mp4"></video> | <video controls width="170" src="docs/audio/pop_rubberband_r3.mp4"></video> | <video controls width="170" src="docs/audio/pop_ffmpeg_atempo.mp4"></video> |
+
+#### 氛围人声（48,000 Hz双声道 · 26.390s → 31.668s）
+
+| [原声](docs/audio/ambience_vocal_original.mp3) | [SLCI-TSM（本项目）](docs/audio/ambience_vocal_slci_tsm.mp3) | [Rubber Band R3](docs/audio/ambience_vocal_rubberband_r3.mp3) | [FFmpeg atempo](docs/audio/ambience_vocal_ffmpeg_atempo.mp3) |
+|:---:|:---:|:---:|:---:|
+| <video controls width="170" src="docs/audio/ambience_vocal_original.mp4"></video> | <video controls width="170" src="docs/audio/ambience_vocal_slci_tsm.mp4"></video> | <video controls width="170" src="docs/audio/ambience_vocal_rubberband_r3.mp4"></video> | <video controls width="170" src="docs/audio/ambience_vocal_ffmpeg_atempo.mp4"></video> |
+
+**试听条件**：三个拉伸结果都到同一目标帧数；四版统一到相同RMS（留少量峰值余量）。内嵌播放器是AAC 256kbps音频+静态封面的H.264小MP4，表头MP3是libmp3lame `-q:a 0` V0预览；两种都是有损编码，所以不应用这些预览做客观打分。完整规格、统一增益、峰值、SHA256与复现命令见 [docs/audio/README.md](docs/audio/README.md)；原始对齐数据在 [previews.json](docs/audio/previews.json)。
+
+**怎么用**：Pop可重点听鼓点/瞬态起音是否清楚、有没有拖尾或机械重复；氛围人声可听长音的稳定、气声/齿音、空间宽度、是否有颤动/水下感。这里只提供同条件对照，**不替耳朵下“我们全面更好”的结论**；欢迎带具体时间点反馈。后续若做正式盲听/MUSHRA，应使用无损母版而不是这些有损预览。
+
+### 周期插删示意图
+
+![SLCI-TSM：插入周期副本和删除整周期示意](docs/images/slci_cycle_insert_delete.svg)
+
+*上为λ>1插入一个周期副本；下为λ<1删除一个整周期。图为局部周期操作示意，非真实录音波形；PNG版见[这里](docs/images/slci_cycle_insert_delete.png)。*
+
+### 1. 先决定“核心倍率”λ：时长 R 与音高 p 怎样一起工作
+
+用户给的是两个独立参数：
+
+- `R`：最终时长倍率（输出时长 ÷ 输入时长；`>1` 拉长，`<1` 缩短），默认 `1.20`；
+- `p`：音高偏移半音数，默认 `0`；目标音高倍率 `S = 2^(p/12)`。
+
+SLCI-TSM 核心本身**只做保持音高的时间伸缩**。设输入帧数 `N`：
+
+```text
+最终输出帧数   M = round(R × N)
+核心目标帧数   L = round(M × S)
+核心倍率       λ = L / N ≈ R × S
+```
+
+核心先把 `N` 帧变成 `L` 帧（保持原音高的 SLCI-TSM），最后由**带限多相重采样**把 `L` 帧变回 `M` 帧；重采样速度约为 `L/M ≈ S`，这一步带来音高变化，同时把时长精确落回 `R`。`p=0`（`L=M`）时自动跳过末端重采样。
+
+几个例子：
+
+| 用户意图 | R | p | S | 核心 λ | 发生什么 |
+|---|---:|---:|---:|---:|---|
+| 拉长1.5倍、不变调 | 1.5 | 0 | 1.0 | 1.50 | 核心插入周期到1.5N帧，结束 |
+| 时长不变、升八度 | 1.0 | +12 | 2.0 | 2.00 | 核心先拉长2倍→带限重采样压回N帧 |
+| 拉长2倍、降八度 | 2.0 | −12 | 0.5 | 1.00 | 核心不动→带限重采样把N帧变2N帧 |
+| 拉长1.5倍、升3.2半音 | 1.5 | +3.2 | ≈1.203 | ≈1.805 | 核心拉1.805倍→重采样落到1.5N帧 |
+
+输入采样率通常直接使用，频带边界、cleanup、后EQ都随 `fs` 取值，时间伸缩不做输入/输出重采样；只有**输入 `fs < 44100 Hz` 且目标 `p > 0`（向上升调）** 时先把输入带限上采样到48000 Hz，之后全程在48000 Hz运算与输出。单声道不经混合处理，多声道逐声道独立处理。
+
+### 2. 分带：H46 频带布局与“互补高通之差”分解
+
+时间操作前，先把每个声道分成多个频带。默认布局叫 **H46**。**CPU主线与GPU实验室路径使用不同的低带处理，不能混成一张带表：**
+
+**CPU主线（`core/v17.py`，按输入`fs`生成边界）**：
+
+- 48 kHz 下共47条原始频带；最低的`0–20 Hz`带默认不参与SLCI，**实际处理46带**；
+- `20–5120 Hz` 使用较稀疏的28带（原S41边界，密度0.50）；
+- `5120 Hz–Nyquist` 使用更密的18带（原C55边界，密度0.70）；
+- 这个低频/中频较疏、高频较密的折中是经过听测选出的，不是单纯按等带宽切分；其它采样率按同一规则随 `fs` 调整。
+
+**GPU实验室路径（`gpu/gpu2pipe.py`的`_fixed_band_edges()`，固定48k表+低带合并）**：
+
+- 取固定48k H46边界，删掉内部边界**20 Hz**和**40 Hz**，并把最高带上界写成`+∞`（实际只到输入Nyquist）。结果有46条边界、45段：**44条SLCI活动带 + 1条低频线性支路**，所以日志是`H46-merged edges=46 active=44 cut=27`，不是CPU的46条活动带。
+- **0–28.284 Hz：并不是不处理，而是不做SLCI。** 它由`low = x − z_first`提取成一条互补低频支路，只按时间做**线性插值（重采样）**；不做峰检测、SLCI周期插删、cleanup、单带RMS和静态后EQ。`low_band_linearised`事件里的`cleanup=False`、`rms=False`、`post_eq=False`正是指这条支路。
+- **28.284–56.568 Hz：合并为一条活动带**，由原来的`[28.284,40]`与`[40,56.568]`两带合成；它和其余`56.568 Hz–最高带`一起参与SLCI。
+- **最高带 `[22170.25 Hz, +∞)` 仍然经过cleanup**，不是跳过：`_cleanup_sos_and_edge()`对最高带只做4阶Butterworth高通（不是带通），margin按固定48k最高带的名义宽度计算；如果输入Nyquist还没到这个高通边界，该带恒为零，才会不滤波。最低的0–28.284 Hz线性支路才是GPU路径里明确不做cleanup的那一条。
+
+设完整声道信号做一次 `X = rfft(x)`。对每条带边界定义平滑的互补高通掩码 `h_k(f)`；第 `k` 带在频域是 `m_k = h_k − h_{k+1}`。直接算两条irfft也能做，但利用FFT线性性可写成望远镜求和：
+
+```text
+z_k = irfft(X · h_k)
+band_k = irfft(X · (h_k − h_{k+1})) = z_k − z_{k+1}
+```
+
+因此顺序滚动时，**同一边界的 `z_k` 只算一次、相邻两带共用**：高频窄带的掩码过渡宽度取 `max(4·df, 0.10×相邻较窄带宽)`，互补掩码在完整分解中相加能恢复原信号（CPU主线的0–20 Hz最低带被跳过；GPU则把极低频合并成线性支路）。这个恒等式既是分解方式，也是后面的CPU提速来源之一。
+
+### 3. 每个子带怎样找局部周期
+
+对每个带的反变换时域信号 `x_k[n]`：
+
+1. 用局部极大值检测找出相邻峰值位置 `p_0 < p_1 < …`（`scipy.signal.find_peaks`）；
+2. 定义第 `j` 个峰间周期长度为 `c_j = p_{j+1} − p_j`（样点数，随局部频率/相位自然变化）；
+3. 第一个峰之前的前缀原样保留，最后一个峰之后的尾部另外处理；
+4. 若一个带里没有足够多的峰（插入需要至少2个峰，删除需要至少3个），该带不能强行按周期插删，退化为**整带带限重采样**到目标帧数。
+
+所以“一个周期”始终是某个子带里的一段真实波形，而不是一个固定的窗函数或一个节拍单位。定子带、找峰、切周期都在原始子带域完成；周期之间的插删不会直接改写其它子带的样点。
+
+### 4. 拉长 λ > 1：原周期不动，只插入一个重采样副本
+
+**V17金标准路径（R=1.2、pitch=0）** 做得更克制：
+
+- 按约 `0.20 s` 的原始跨度把峰间周期分成若干组，每组包含 `5` 的整数倍个周期；`k` 个块，每块是5个连续原周期 `c0…c4`；
+- 每块5个原周期**全部原样保留**；在这5个周期中选择第3个（`c2`，图中从1数起标成`c3`）复制一份，**只把这份副本单独线性重采样到长度 `D_b`**（`D_b` 是该块新增的样点数），插在原第3周期之后；
+- 每个5周期块变成“5个原周期 + 1个副本”。各块副本长度用**最大余数法**按块长分配，使整组输出总长精确等于 `round(1.2 × 原始总长)`；整数样点的总和不允许跑偏，否则会跑调或时长漂移；
+- 5个原周期的样点位置只是被后续插入整体后移，值本身不变。副本不是“把原周期拉伸后替换”，也不是把整段波形拉伸；它只是一份额外新增的、长度约为一个局部周期的副本。
+
+**通用 λ > 1 路径**（R不是1.2，或R×S>1的一般情形）把同一思想推广到任意倍率：
+
+```text
+额外样点 extra = target − N
+估计副本数 C ≈ round(extra × 周期数 / 峰间总跨度)
+在周期索引上等距选 C 个周期：
+    j_k = floor((k + 0.5) × 周期数 / C),  k=0…C−1
+副本长度 D_k 按所选周期的长度 c_{j_k} 加权分配（每份至少1样点）：
+    Σ D_k = extra
+把第 j_k 个周期重采样到 D_k 个样点，接在该周期之后
+```
+
+倍率越大，`C` 越多；同一周期可以被选中多次（一个周期插多份副本）。原周期保持自己的样点，只有新增副本被重采样。所有陪集/副本和原始样点的目标位置由累计插入长度决定，所以边界前后的相位从峰处继续，不需要 STFT 相位推进。
+
+### 5. 缩短 λ < 1：删掉整周期，不把插入公式“取负”
+
+缩短是独立分支，不是把拉长的副本长度设成负数：
+
+1. 需要删掉的样点数 `need = N − target`；
+2. 以 `need × 周期数 / 峰间总跨度` 估计要删的整周期数，在周期索引上分层均匀抽取若干完整周期；每层带固定随机种子，结果可复现；
+3. 对选中/未选中的周期做交换微调，让被删周期长度之和尽量接近 `need`；
+4. 保留的周期按原顺序、原样点接续（在相邻峰处拼接）。删后自然长度与目标通常还差若干整数样点，这一极小余数由**带限多相重采样**补齐到精确目标帧数；
+5. 若峰太少（<3）或退化，则同样改为整带带限重采样，而不是硬删半个周期。
+
+因此缩短时每条子带的总时长会自然变短；余数重采样只吸收整数取整/分配误差，不承担主要时长变化。
+
+### 6. 周期操作之后：cleanup、相干相加、RMS 与静态后EQ
+
+局部插删周期会让子带波形带外泄漏/产生周期边界伪影，所以每条带按原顺序做收尾：
+
+- **逐带零相位cleanup（SLCI活动带）**：4阶 Butterworth 带通 `sosfiltfilt`，通带在原带边界两侧各外扩 `0.25 × 带宽`；这是为了把插删后带外的泄漏清掉，同时用零相位双向滤波避免引入新的群延迟/相位偏移。CPU的46条活动带全部走此步；GPU的44条活动带也走此步（最高带按第2节只做高通）；GPU的0–28.284 Hz线性支路`cleanup=False`，不经过此步。
+- **相加**：所有参与处理的频带按同一目标帧数对齐后相加，回到全频带信号。
+- **RMS恢复**：每个声道恢复到输入该声道的RMS；插删和滤波后的能量不会偷偷变大或变小。
+- **静态后EQ**：用一张离线标定的 `4097` 点增益表（0–24 kHz，仅非负dB，最大约 `+6.73 dB`，主要在约4.2 kHz附近），做零相位FFT幅度均衡，抬回白噪声响应里由分带/cleanup形成的频带边界小谷；它只做“补谷”，不额外造峰/共振，均衡后再恢复一次RMS。
+- **峰值保护**：若整段峰值 `> 1`，所有声道所有样点乘同一增益归一到0 dBFS，然后写 FLAC PCM24；否则保持原电平。声道间的相对比例不改变。
+
+所以最终输出不是某一个带的“听感”，而是多条处理后带的相干叠加：CPU路径是46条活动带；GPU路径是44条经过cleanup的SLCI活动带加1条0–28.284 Hz线性时间插值支路，两条路的低带处理不同，输出不保证逐样点相同。**局部周期决定怎么伸缩，cleanup/EQ决定伸缩后各带怎样重新合成。**
+
+### 7. 它与其它时间伸缩方法的区别
+
+| 方法 | 核心操作 | 典型特点 |
+|---|---|---|
+| 普通重采样/变速 | 改变播放速率 | 时长和音高绑定，不能单独变调/保调 |
+| STFT 相位声码器 | 帧间相位推进、重排频谱帧 | 成熟、保音高；瞬态易涂抹，持续音可能出现相位感/“水下感” |
+| WSOLA/OLA类 | 在波形中寻找相似帧后重叠相加 | 语音常用；固定窗与相似度搜索决定折中，大伸缩可能重复/拖尾 |
+| **SLCI-TSM（本项目）** | **子带内选局部峰间整周期；原周期保留，只重采样插入的副本或删除整周期；逐带cleanup/EQ** | 原始周期样点不被重采样；周期局部自适应；代价是逐带找峰/滤波，计算量较大，非周期强的噪声/打击子带会退回重采样 |
+
+SLCI-TSM不是“想当然把波形拉长”。它的取舍是明确的：**尽量保留已有周期的样点，把时长变化集中到新增的局部副本或选中的整周期删除上**，再用带级cleanup和标定EQ偿还频域代价。
+
+### 8. 设计取舍与验证状态（不要忽略）
+
+- **H46频带、每5周期插第3周期副本的V17路径**在 `R=1.2、pitch=0` 经过多轮内部听测/盲听迭代；具体的频带数量与边界来自这些听测的折中，不是从单一客观指标推导出来的。
+- 通用 `λ>1`、`λ<1` 分支与独立变调使用同族插入/删除机制，已完成数值、帧计划、多采样率与界面/打包流程验证；但**没有把“所有倍率/所有音高、所有曲风都优于其它算法”作为已验证结论**。不同算法各有取向，请以下面试听素材和自己的素材为准。
+- 原周期“保留样点”不等于数学无损：cleanup、后EQ与最后峰值归一仍会改变波形；对强非周期/瞬态信号，周期峰的含义会变弱，此时阈值退化到带限重采样是刻意保留的退路。
+- 算法是确定性的（删除位置的固定种子随机只用于复现）；没有使用机器学习模型/外部云端服务。输入音频只在本机处理。
+
+### 9. 把整条链路串起来：伪代码与一个具体走例
+
+忽略输入条件的低采样率上采和独立变调，单声道、`R=1.2、pitch=0` 的主干可以压缩成下面的伪代码：
+
+```text
+process(x[N], fs, R, p):
+    M = round(R*N)                       # 最终输出帧数
+    S = 2^(p/12); L = round(M*S)         # 核心帧数
+    λ = L/N                              # 核心倍率≈R*S
+    if λ != 1:
+        edges = band_edges(fs)           # 默认H46
+        X = rfft(x)
+        y = zeros(L)
+        for k in active bands:
+            band = inverse_band_transform(X, edges, k)   # z_k - z_{k+1}
+            stretched = stretch_band(band, fs, λ)        # 插入/删除局部周期
+            cleaned = cleanup_band(stretched, low=edges[k], high=edges[k+1])
+            y += cleaned                 # 每带都对齐到L帧
+        y *= rms(x) / rms(y)             # 逐声道恢复RMS
+        y = post_eq(y)                   # 标定的静态谷补偿，保持RMS
+    else:
+        y = x.copy()
+    if L != M:
+        y = bandlimited_polyphase_resample(y, L -> M)  # 独立变调在这里发生
+        y *= per_channel_rms_gain
+    if max(|y|) > 1: y *= 1/max(|y|)       # 整段统一归一，避免削波
+    write_FLAC_PCM24(y); return y
+```
+
+拿试听里的《氛围人声》做一次数字走例（以CPU V17路径为准；该试听也是CPU输出）：输入是 `N=1,266,728` 帧、48,000Hz、双声道、26.390s；要 `R=1.2、p=0`，于是
+
+```text
+M = round(1.2 × 1,266,728) = round(1,520,073.6) = 1,520,074 帧
+S = 1，L = M，λ = 1.2
+```
+
+CPU路径每个声道在H46下拆成46条参与处理的带，双声道共92个“带”要各自找峰、各自走插入路径。以48kHz、V17金标准为例，分组目标约0.20s=9,600帧原始跨度；每组取接近该跨度的5的倍数个周期，每5周期块原样保留5个周期并插入1份第3周期的重采样副本。最终双声道都精确对齐到1,520,074帧（31.668s）；逐带cleanup、相加、RMS恢复和静态EQ之后，因为整段峰值超过1，再按所有声道共享的增益归一到0 dBFS，最后写FLAC PCM24。这个走例也说明了为什么帧数、目标时长和滤波器选择都按输入/输出采样率直接算，而不是固定成48k的硬编码常数。GPU路径在这个例子里则是每声道44条SLCI活动带加1条低频线性插值支路，数值是近似等价而不是逐bit同CPU。
+
+### 10. 想读/改代码，从哪里进
+
+算法的全部核心在[`src/noodle_stretcher/core/v17.py`](src/noodle_stretcher/core/v17.py)，它不依赖PySide6、torch或PyAV，可以单独阅读/测试：
+
+| 你要看的步骤 | 函数/常量 | 作用 |
+|---|---|---|
+| 时长/音高 → 帧计划 | `plan_controls()`、`ControlPlan` | `M`、`L`、`S`、`λ`、实际音高音分、整数帧保护 |
+| H46频带 | `band_edges()`、`band_transition_widths()`、`H46_*` | 按采样率生成边界与互补掩码宽度 |
+| 频带分解 | `stretch_signal()`、`_highpass_mask()` | `z_k`滚动、`band_k=z_k−z_{k+1}`；逐声道循环 |
+| V17×1.2金标准 | `stretch_band_v17()`、`_insert_lengths()`、`_resample_linear()` | 5周期组、第3周期副本、最大余数法长度分配 |
+| 通用λ>1 | `_stretch_band_insert_general()`、`_allocate_positive_lengths()` | 均匀选周期、副本重采样、累计位移写回 |
+| 通用λ<1 | `_choose_deletion_indices()`、`_stretch_band_delete_general()` | 分层选整周期、交换微调、余数带限重采样 |
+| cleanup与后EQ | `cleanup_band()`、`apply_power_equalizer()`、`load_eq_table()` | 4阶Butterworth零相位清理；标定谷补偿 |
+| 整文件入口 | `process_wav()`、`main()` | 读格式/采样率、上采条件、变调重采样、FLAC PCM24写出 |
+
+`gpu/gpu2pipe.py`是同族算法的GPU工程实现：复用H46谱系与周期插删思想，但低带合并/直通、精度与调度有差异（见第2、6节），**不能把它当作CPU路径的逐样点等价实现**；`core/long_cuts.py`只负责长文件分段位置，不参与单段SLCI数学；`ui/studio.py`只负责收集参数、显示状态与动效，不改变算法。想复现上面的数学走例，最短路径是直接调用`process_wav(input, output, ratio=1.2, pitch_semitones=0, device="cpu")`；想读某个分支，就按表中函数名从`v17.py`搜索。
+
+### 11. 默认算法参数速查（H46 / V17，48kHz）
+
+| 参数 | 默认值 | 含义/影响 |
+|---|---|---|
+| H46低频/中频带密度 | `0.50`（S41边界） | `<5120Hz`共28个活动带；较稀疏，优先稳定/自然 |
+| H46高频带密度 | `0.70`（C55边界） | `≥5120Hz`共18个活动带；更高频带密度保留更多谱细节 |
+| 最低跳过带（仅CPU V17） | `0–20Hz` | 48k下47个原始带中处理46个；边界由`band_edges(fs)`自适应。GPU路径把极低频/低带合并为线性支路，见第2节 |
+| V17分组目标原跨度 | `0.20 s` | 选接近该跨度的5的整数倍周期，避免局部长度过短/过长 |
+| V17金标准 | `R=1.2, pitch=0` | 每5个原周期保留全部原样样点，只插第3周期的重采样副本 |
+| cleanup滤波器 | 4阶Butterworth零相位，外扩`0.25×带宽` | 清理每带插删后的带外泄漏，不改变通带相位 |
+| 掩码过渡宽度 | `max(4·df, 0.10×相邻较窄带宽)` | 平滑互补分带，避免硬切带边产生振铃 |
+| 后EQ表 | 4097点，0–24kHz，非负dB（最大≈`+6.73dB`） | 只抬白噪声响应标定的带边谷，随后恢复RMS |
+| 输出/峰值 | FLAC PCM24；`pre_peak>1`时全段同一增益归一到0dBFS | 不引入声道间电平偏移；不经过有损编码 |
+
+这些常量集中在`v17.py`顶部（`DENSITY_SCALE`、`TARGET_BATCH_SECONDS`、`CLEANUP_MARGIN_RATIO`、`H46_*`、`INPUT_UPSAMPLE_*`）；它们不是“好看的名字”，而是直接改变带数、周期分组和清理边界的算法参数。GPU还有`gpu/gpu2pipe.py`的`MERGED_EDGE_INDICES=(1,3)`与`_fixed_band_edges()`：它产生44条活动带+1条低频线性支路，和本表的CPU默认值不同。修改前应先读第8节的验证状态并重新做数值/听感验证。
+
+---
+
+## 加速优化（次要：让算法跑得动的工程实现）
+
+算法是主体，加速只是把同一套SLCI-TSM送到CPU/GPU上跑。**下列耗时是在本机同一首《氛围人声》（26.39s、48kHz双声道、R=1.2、pitch=0、输出FLAC PCM24）上的完整墙钟**，包含 Python 启动、读文件、处理、写文件；三轮交替运行取平均。
+
+| 实现方式 | 三轮墙钟（秒） | 平均（秒） | 耗时 ÷ 音频时长 ↓ |
+|---|---:|---:|---:|
+| 原始串行基线（优化前实现，对齐同一H46/EQ） | 43.322 / 43.589 / 43.774 | **43.562** | **1.65×** |
+| **CPU优化（当前官方CPU路径）** | 27.877 / 27.478 / 27.851 | **27.735** | **1.05×** |
+| **GPU优化（当前gpu2pipe）** | 14.918 / 13.651 / 13.964 | **14.178** | **0.54×** |
+
+**数值越小越好**；`<1`表示比素材播放更快（实时率<1）。例如GPU优化这一行是“26.39秒的音频，平均14.18秒处理完”，约`0.54×`。本机：Intel i5-12600KF（10核16线程）、31.8GB RAM、NVIDIA RTX 4060 Ti 16GB、Windows 64位；这是单机单次素材实测，**不是所有电脑/所有曲风的保证值**。短文件的Python/torch导入等固定开销明显；更长的208.13秒曲目在R=1.1034/pitch+1的历史最终GPU记录为约13.5秒（约0.065×），与上表参数不同，仅作量级参考。
+
+- **串行 → CPU优化（同算法、同H46/EQ）**：把逐块拼接/逐周期插值改成累计位移索引 + 整组批量线性插值；分带用 `band_k=z_k−z_{k+1}` 共用边界响应；整数峰位置查找避免float转换。结果与原始串行实现的FLAC PCM24输出SHA256一致；本机同一首素材快约 **1.57×**。
+- **CPU优化 → GPU优化**：当前GPU路径 `gpu2pipe`：2个合并的“前置+分解”worker（每声道1个）→ 6个GPU tile worker（15秒分块）→ 2个合成worker（每声道1个，负责cleanup/累加/后EQ）。前置/分解的FFT和带间累加保持float64（压到float32会严重失真），tile渲染/cleanup/EQ用float32，RMS/汇总仍float64；cleanup增益缓存、GPU内累加、批处理与分段复用减少同步/显存开销。本机同一首短素材比当前CPU优化版再快约 **1.96×**；相对原始串行合计约 **3.07×**。GPU输出是另一条数值近似路径（低带还按第2节合并成线性支路），与CPU不保证逐bit一致。
+- **长文件**：`auto`模式下若整首全长处理预计超显存，会先在低响度位置找零交叉剪口（首目标120s，之后递推），20ms等功率交叉淡化；每段可独立子进程释放CUDA上下文。分段结果与“整首一次处理”**不是逐样点等价**（各段cleanup/EQ边界、逐段RMS不同），已在限制中说明。
+
+---
+
+## 功能与操作
+
+- **时长拉伸**：倍率>1变长、<1变短；**独立音高**按半音偏移（可小数），与时长互不干扰。
+- **输入**：WAV、FLAC、MP3、OGG、M4A；支持拖放/多文件队列批量处理。
+- **输出**：FLAC PCM24（默认/无损）；Opus 220kbps VBR（libopus c9，48kHz，24-bit TPDF dither，仅输入fs<88.2kHz可选）；AAC纯质量VBR q3（FFmpeg原生，实际码率随内容变化）。
+- **本地离线**：音频不上传；输出目录自选；开始前有磁盘空间预估（峰值需求×1.10）；写前冒烟检查输出路径。
+- **进度与中断**：真实阶段进度、完成/失败恢复界面。
+- **果冻动效**：点击开始后整窗抓图投影成对称梯形，底边固定；顶层进度条实时重绘并随界面伸缩；运行中只有形变后的“终止”区域可点。CPU模式包络周期9.6s、晃动1.2s；**选GPU模式时两者减半为4.8s/0.6s**；始终由同一正弦包络驱动（相位0.75起步、t=0包络为0、振幅0.26）。`NOODLE_STRETCHER_JELLY=0` 可关闭。
+
+### 下载预编译包（Windows x64，免安装）
+
+前往 [GitHub Releases](https://github.com/aestheticses/noodle-stretcher/releases) 下载 **CPU-only预编译包**（V4约120MiB压缩/约291MiB解压）：
+
+`stretch_studio_H46_CPU_JELLY_V5_MPL2_20261225.zip`
+
+1. 解压到有写权限的目录；
+2. 保持 `音乐拉面师傅_CPU.exe` 与 `_internal` 同目录；
+3. 双击 `音乐拉面师傅_CPU.exe`。
+
+下载版**只含CPU路径**：不带PyTorch/CUDA/cuDNN，不需要Python，GPU按钮被禁用并提示原因；不能通过CPU包开启GPU。exe目前未做代码签名，SmartScreen可能提示“未知发布者”，请确认来自本仓库Release。
+
+### 从源码运行GPU加速
+
+GPU版不提供预编译下载（全量包约4.3GB，并涉及NVIDIA CUDA/cuDNN专有组件）。需要NVIDIA GPU、支持CUDA 12.8的驱动、Python 3.10+（本版在3.12.14验证）；本版验证过的PyTorch是 `torch==2.11.0+cu128`（以PyTorch官网安装选择器为准）。
+
+```powershell
+git clone https://github.com/aestheticses/noodle-stretcher.git
+cd noodle-stretcher
+
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -U pip
+.\.venv\Scripts\python.exe -m pip install -e ".[ui]"
+
+# 按 PyTorch 官网选择 CUDA 版本；本版验证过的组合：
+.\.venv\Scripts\python.exe -m pip install torch==2.11.0+cu128 --index-url https://download.pytorch.org/whl/cu128
+
+.\.venv\Scripts\python.exe -m noodle_stretcher
+```
+
+源码模式默认选GPU；没有CUDA版PyTorch时可切CPU，或设 `$env:NOODLE_STRETCHER_CPU_ONLY="1"` 以CPU-only界面启动。自行打包GPU exe：
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install pyinstaller
+.\.venv\Scripts\python.exe -m PyInstaller --noconfirm --clean packaging\noodle_stretcher.spec
+# 产物：dist\音乐拉面师傅\  （onedir，含_internal，约4.29GiB）
+```
+
+CPU-only发布包由 `packaging\noodle_stretcher_cpu.spec` 构建（排除了torch/CUDA）。详见[打包说明](packaging/README.md)。
+
+### 命令行
+
+```powershell
+# 当前CPU路径（V17，含H46/EQ）
+python -m noodle_stretcher.core.v17 input.wav output.flac --ratio 1.2 --pitch 0 --device cpu
+
+# 当前GPU路径（gpu2pipe）
+python -m noodle_stretcher.gpu.gpu2pipe input.flac output.flac `
+  --ratio 1.1034 --pitch 1.0 --decomp-mode gpu2pipe --output-format flac
+
+# 可选 --output-format opus / aac；--pitch单位是半音；--ratio是输出时长/输入时长
+# 旧的torch GPU分支：python -m noodle_stretcher.core.v17 ... --device gpu
+```
+
+实际参数以 `--help` 为准。UI子进程也走同样的模块入口。
+
+### 目录结构
+
+```text
+src/noodle_stretcher/
+  core/v17.py             SLCI-TSM核心、H46、通用插入/删除、变调重采样、EQ
+  core/long_cuts.py       长文件低响度剪口规划
+  gpu/gpu2pipe.py          GPU 2+6+2流水线、GPU尾段/cleanup/EQ
+  gpu/long_mode.py         分段、等功率交叉淡化、流式拼接
+  export/audio.py         Opus/AAC直出编码
+  ui/studio.py            PySide6界面、果冻动效
+tools/                    研发阶段诊断与历史实验（不属正常运行路径）
+docs/audio/               试听MP3、试听说明、previews.json
+docs/images/              算法示意图（SVG/PNG）
+packaging/                PyInstaller GPU/CPU spec、CPU-only runtime hook
+tests/                    轻量回归测试
+licenses/                 第三方许可全文/SBOM
+```
+
+## 已知限制
+
+- **高倍率GPU显存风险（时长倍率4×，现行版暂未修复）**：外层长文件分段只按输入侧时长切段，输入段不会因为输出倍率变大而缩短；现有显存预检也按输入帧数估算，没有按放大后的输出工作集收紧。指定**4×**时长时，单个外层段的输出可达约**8分钟（480秒，48kHz约2304万帧）**。按当前GPU路径的显存经验模型外推到这一输出规模，峰值需求约**24GiB**（这是模型估算，不是实测峰值；会受曲目、分段位置、驱动与缓存等影响）。这已超过16GB显卡的物理显存，实际运行可能显存不足/OOM。**现行版本暂未修复该问题**，不要把“自动分段”当作高倍率长文件的安全保证；处理此类素材前请先评估显存，并保留原始文件。
+- 当前预编译Release是**CPU-only、Windows x64**；GPU需自行从源码安装/构建。CPU版比GPU慢（上表），请按素材长度预留时间。
+- 新版`gpu2pipe`默认覆盖**双声道、采样率≥44.1kHz、时长倍率≥1**；其他配置由界面回退旧后端。
+- `R=1.2、pitch=0` 是听测最多的金标准路径；通用倍率/变调支路经数值与流程验证，但不对所有素材/参数承诺同等听感优势。
+- Opus只允许输入采样率<88.2kHz；AAC纯质量VBR q3为FFmpeg实验性模式，实际码率不固定，请试听验收。
+- 长文件分段做20ms等功率交叉淡化，使用了逐段RMS/全长FFT，与“整首一次处理”**不是逐样点等价**；极短素材的实际音高/时长受整数帧取整影响更大。
+- GPU路径的front/decompose保持float64，其余部分混合精度；与CPU输出不完全逐bit一致。GPU失败不会偷偷回退CPU，界面会明确报错。
+- 这是v0.1.0初版，算法/接口仍可能改进；原始素材请自行备份。
+
+## 许可与第三方
+
+**本项目原创源代码与打包配置以 Mozilla Public License 2.0（MPL-2.0）发布**，见[LICENSE](LICENSE)。MPL-2.0是文件级 copyleft：对本项目许可文件上的修改需继续以MPL-2.0公开；它可与许可不同的组件组合，但那些组件仍适用自己的许可。
+
+- 第三方许可通知：[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)
+- 精确版本、源码URL/pin与第三方GPL/LGPL对应源码交付说明：[THIRD_PARTY_SOURCES.md](THIRD_PARTY_SOURCES.md)
+- 官方许可全文、Qt/PySide6 SBOM、FFmpeg构建证据、x264/x265/FFmpeg/PyAV说明：[licenses/third_party/](licenses/third_party/)
+
+**MPL-2.0只适用于本项目许可人有权许可的原创部分。** 当前CPU-only发布包同时捆绑PySide6-Essentials/shiboken6 6.12.1、Qt 6.12.1、PyAV 19.1.0、FFmpeg 9.1、x264 0.165.x、x265 4.3+1、libsndfile、NumPy、SciPy等第三方组件；具体许可以随附官方文本为准。其中FFmpeg实际DLL自报**GPL-3.0-or-later**，x264与x265为**GPL-2.0-or-later**（x265本发行选择GPL而非商业许可）；这些组件仍按各自条款提供，不因本项目源码改用MPL-2.0而变成MPL-2.0。PyTorch/CUDA/cuDNN不属于CPU-only Release。
+
+再次分发CPU-only二进制时，除保留本项目`LICENSE`、第三方通知和`licenses/`外，还必须同时履行随包GPL组件的对应源码等义务：把`THIRD_PARTY_SOURCES.md`列出的精确源码归档放在同一Release，或提供同等有效的源码获取方式。若只取用本项目原创源代码、不带这些第三方GPL组件，则按MPL-2.0遵守根目录`LICENSE`即可。
+
+## 参与/反馈
+
+欢迎在[Issues](https://github.com/aestheticses/noodle-stretcher/issues)反馈。提交请附：版本、CPU/GPU模式、输入格式/采样率/声道/时长、复现参数和界面状态；**试听反馈请注明素材、算法对比版和具体时间点**。请勿上传未获授权的音频。
+
+---
+
+**音乐拉面师傅 / NOODLE STRETCHER v0.1.0** · SLCI-TSM · 本地处理，不上传音频 · 项目源码许可证 MPL-2.0

@@ -1,0 +1,35 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+*.egg-info/
+build/
+dist/
+
+# PyInstaller / local packaging
+_pyi_build*/
+_pyi_dist*/
+_pyi_work*/
+*.exe
+*.pyd
+*.dll
+
+# Runtime output / caches
+*.flac
+*.wav
+*.m4a
+*.opus
+*.raw
+*.raw.zst
+*.log
+_cpu_tiled_lab_tmp/
+_cpu_tiled_lab_traces/
+longrun_*/
+noodle_stretcher_*/
+
+# OS/editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

@@ -1,0 +1,185 @@
+{
+  "description": "1.2x time stretch, pitch unchanged. MP3=V0 download preview; MP4=AAC256k audio + static H264 cover for inline README players. Lossy previews, not for quality metrics.",
+  "tracks": {
+    "pop": {
+      "original": {
+        "file": "pop_original.mp3",
+        "frames": 190344,
+        "samplerate": 22050,
+        "channels": 1,
+        "duration_s": 8.632380952380952,
+        "rms": 0.159398,
+        "peak": 0.715334,
+        "mp3_bytes": 84751,
+        "mp3_sha256": "a77a40dd5f60f1e7d8febc813903358a274695e936c27fa7725b75c025c0e813",
+        "mp4_file": "pop_original.mp4",
+        "mp4_bytes": 159515,
+        "mp4_sha256": "638fbaaeaf4c9fa42395ab00d75cfa6332eeb5d846b9d955fdf20aaa3af655da",
+        "mp4_audio_codec": "aac",
+        "mp4_audio_bitrate_nominal": 256000,
+        "mp4_audio_decoded_frames": 190344,
+        "mp4_video_codec": "h264",
+        "mp4_video_size": [
+          640,
+          360
+        ]
+      },
+      "slci_tsm": {
+        "file": "pop_slci_tsm.mp3",
+        "frames": 228413,
+        "samplerate": 22050,
+        "channels": 1,
+        "duration_s": 10.358866213151927,
+        "rms": 0.159398,
+        "peak": 0.95,
+        "mp3_bytes": 104977,
+        "mp3_sha256": "1e0fbcd0e8e64f4bc722d0771e7fbea60c5c97e0d223f501aa75b5fa29ce7da8",
+        "mp4_file": "pop_slci_tsm.mp4",
+        "mp4_bytes": 218186,
+        "mp4_sha256": "47f29b15772a5016431c94d8eceec71825ec0b66562f9742071c9b5cab5af4aa",
+        "mp4_audio_codec": "aac",
+        "mp4_audio_bitrate_nominal": 256000,
+        "mp4_audio_decoded_frames": 228413,
+        "mp4_video_codec": "h264",
+        "mp4_video_size": [
+          640,
+          360
+        ]
+      },
+      "rubberband_r3": {
+        "file": "pop_rubberband_r3.mp3",
+        "frames": 228413,
+        "samplerate": 22050,
+        "channels": 1,
+        "duration_s": 10.358866213151927,
+        "rms": 0.159398,
+        "peak": 0.885427,
+        "mp3_bytes": 101912,
+        "mp3_sha256": "023e4a807732e4cb558a828f6df2eb17d9a72b4f06a8d6404c504b84ec094a90",
+        "mp4_file": "pop_rubberband_r3.mp4",
+        "mp4_bytes": 218986,
+        "mp4_sha256": "1515ba6baa9a94f70429f72e4ba80f9420dd20a9fc036cbd0152fd5ff6e898ee",
+        "mp4_audio_codec": "aac",
+        "mp4_audio_bitrate_nominal": 256000,
+        "mp4_audio_decoded_frames": 228413,
+        "mp4_video_codec": "h264",
+        "mp4_video_size": [
+          640,
+          360
+        ]
+      },
+      "ffmpeg_atempo": {
+        "file": "pop_ffmpeg_atempo.mp3",
+        "frames": 228413,
+        "samplerate": 22050,
+        "channels": 1,
+        "duration_s": 10.358866213151927,
+        "rms": 0.159398,
+        "peak": 0.725151,
+        "mp3_bytes": 100571,
+        "mp3_sha256": "3e73eff76455fb4eeb7d19d5a9907ab1ebb3f72ce5fd752434927ae2c518bb0b",
+        "mp4_file": "pop_ffmpeg_atempo.mp4",
+        "mp4_bytes": 222939,
+        "mp4_sha256": "439ee06c1351d2a63be75dcaee1fa2ccdeeb8dee3edfe94e1fd708a5f88b3632",
+        "mp4_audio_codec": "aac",
+        "mp4_audio_bitrate_nominal": 256000,
+        "mp4_audio_decoded_frames": 228413,
+        "mp4_video_codec": "h264",
+        "mp4_video_size": [
+          640,
+          360
+        ]
+      }
+    },
+    "ambience_vocal": {
+      "original": {
+        "file": "ambience_vocal_original.mp3",
+        "frames": 1266728,
+        "samplerate": 48000,
+        "channels": 2,
+        "duration_s": 26.390166666666666,
+        "rms": 0.164888,
+        "peak": 0.475681,
+        "mp3_bytes": 797036,
+        "mp3_sha256": "9f2c5efec02b5b5d4ac5284d535f7534f2174bfc13dc1bcc58f24bff51a7c48c",
+        "mp4_file": "ambience_vocal_original.mp4",
+        "mp4_bytes": 1009896,
+        "mp4_sha256": "49f84a5638c630ca22f3e27e3c9cad99de44034a6278b4dda36363fd98557cc9",
+        "mp4_audio_codec": "aac",
+        "mp4_audio_bitrate_nominal": 256000,
+        "mp4_audio_decoded_frames": 1266728,
+        "mp4_video_codec": "h264",
+        "mp4_video_size": [
+          640,
+          360
+        ]
+      },
+      "slci_tsm": {
+        "file": "ambience_vocal_slci_tsm.mp3",
+        "frames": 1520074,
+        "samplerate": 48000,
+        "channels": 2,
+        "duration_s": 31.668208333333332,
+        "rms": 0.164888,
+        "peak": 0.908053,
+        "mp3_bytes": 998444,
+        "mp3_sha256": "83017535afaa75d874aa9b892d15d1e816655c6c597a2fb1a676a1f7ddef55aa",
+        "mp4_file": "ambience_vocal_slci_tsm.mp4",
+        "mp4_bytes": 1209885,
+        "mp4_sha256": "692631ec22b5d7095bb93609cd6fbd5c5501820a6b4fc4ad8bc24c7a08043f93",
+        "mp4_audio_codec": "aac",
+        "mp4_audio_bitrate_nominal": 256000,
+        "mp4_audio_decoded_frames": 1520074,
+        "mp4_video_codec": "h264",
+        "mp4_video_size": [
+          640,
+          360
+        ]
+      },
+      "rubberband_r3": {
+        "file": "ambience_vocal_rubberband_r3.mp3",
+        "frames": 1520074,
+        "samplerate": 48000,
+        "channels": 2,
+        "duration_s": 31.668208333333332,
+        "rms": 0.164888,
+        "peak": 0.949014,
+        "mp3_bytes": 988172,
+        "mp3_sha256": "71e00ce1df2f6d87de8d77ebcac5a8bcc5a3d40817206e1f2f6357d273b7ce57",
+        "mp4_file": "ambience_vocal_rubberband_r3.mp4",
+        "mp4_bytes": 1217033,
+        "mp4_sha256": "6f39ce2089c137f73aea38047bcab5089d3f89a3cee083b97a2169584729d51d",
+        "mp4_audio_codec": "aac",
+        "mp4_audio_bitrate_nominal": 256000,
+        "mp4_audio_decoded_frames": 1520074,
+        "mp4_video_codec": "h264",
+        "mp4_video_size": [
+          640,
+          360
+        ]
+      },
+      "ffmpeg_atempo": {
+        "file": "ambience_vocal_ffmpeg_atempo.mp3",
+        "frames": 1520074,
+        "samplerate": 48000,
+        "channels": 2,
+        "duration_s": 31.668208333333332,
+        "rms": 0.164888,
+        "peak": 0.488374,
+        "mp3_bytes": 948908,
+        "mp3_sha256": "d5c8abebda52a11d81b59c199342b53fba70ac851616291375df948173301bd3",
+        "mp4_file": "ambience_vocal_ffmpeg_atempo.mp4",
+        "mp4_bytes": 1243282,
+        "mp4_sha256": "5211670caa14ad1d24152524aaa592b3394c085905a783fbe8bc46f21ac69c6e",
+        "mp4_audio_codec": "aac",
+        "mp4_audio_bitrate_nominal": 256000,
+        "mp4_audio_decoded_frames": 1520074,
+        "mp4_video_codec": "h264",
+        "mp4_video_size": [
+          640,
+          360
+        ]
+      }
+    }
+  }
+}

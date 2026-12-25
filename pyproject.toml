@@ -1,0 +1,38 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "noodle-stretcher"
+version = "0.1.0"
+description = "音乐拉面师傅 — SLCI-TSM 子带局部周期插值时间尺度修正算法与桌面界面"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MPL-2.0"
+authors = [{ name = "音乐拉面师傅 contributors" }]
+dependencies = [
+    "numpy>=2.0",
+    "scipy>=1.14",
+    "soundfile>=0.13",
+    "zstandard>=0.23",
+]
+
+[project.optional-dependencies]
+ui = ["PySide6-Essentials>=6.9", "av>=15"]
+gpu = ["torch>=2.7"]
+
+[project.scripts]
+noodle-stretcher = "noodle_stretcher.cli:main"
+
+[tool.setuptools]
+package-dir = { "" = "src" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+noodle_stretcher = ["core/*.csv"]
