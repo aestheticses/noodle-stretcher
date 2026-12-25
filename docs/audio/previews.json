@@ -22,7 +22,8 @@
         "mp4_video_size": [
           640,
           360
-        ]
+        ],
+        "github_attachment_url": "https://github.com/user-attachments/assets/2f01ea29-a362-4b8e-b185-f905b509f28e"
       },
       "slci_tsm": {
         "file": "pop_slci_tsm.mp3",
@@ -44,7 +45,8 @@
         "mp4_video_size": [
           640,
           360
-        ]
+        ],
+        "github_attachment_url": "https://github.com/user-attachments/assets/e77a1dbd-8ead-4da8-8ae3-dbed9bf8deff"
       },
       "rubberband_r3": {
         "file": "pop_rubberband_r3.mp3",
@@ -66,7 +68,8 @@
         "mp4_video_size": [
           640,
           360
-        ]
+        ],
+        "github_attachment_url": "https://github.com/user-attachments/assets/33d65036-7e0f-4220-ae90-63b7ae566676"
       },
       "ffmpeg_atempo": {
         "file": "pop_ffmpeg_atempo.mp3",
@@ -88,7 +91,8 @@
         "mp4_video_size": [
           640,
           360
-        ]
+        ],
+        "github_attachment_url": "https://github.com/user-attachments/assets/158fa0a0-1c47-4a9a-96a3-9a80eaf78885"
       }
     },
     "ambience_vocal": {
@@ -112,7 +116,8 @@
         "mp4_video_size": [
           640,
           360
-        ]
+        ],
+        "github_attachment_url": "https://github.com/user-attachments/assets/1467aada-dc49-43db-a15d-68db3dfd9554"
       },
       "slci_tsm": {
         "file": "ambience_vocal_slci_tsm.mp3",
@@ -134,7 +139,8 @@
         "mp4_video_size": [
           640,
           360
-        ]
+        ],
+        "github_attachment_url": "https://github.com/user-attachments/assets/e6810358-15e2-4848-afdd-6760b0ea24ae"
       },
       "rubberband_r3": {
         "file": "ambience_vocal_rubberband_r3.mp3",
@@ -156,7 +162,8 @@
         "mp4_video_size": [
           640,
           360
-        ]
+        ],
+        "github_attachment_url": "https://github.com/user-attachments/assets/1396fe4f-d451-45f5-8847-b7ced756df9c"
       },
       "ffmpeg_atempo": {
         "file": "ambience_vocal_ffmpeg_atempo.mp3",
@@ -178,7 +185,8 @@
         "mp4_video_size": [
           640,
           360
-        ]
+        ],
+        "github_attachment_url": "https://github.com/user-attachments/assets/f00d34ed-9ce9-4e00-b401-9fb672a2148d"
       }
     }
   }
