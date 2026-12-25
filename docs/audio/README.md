@@ -19,7 +19,7 @@
 - `*_ffmpeg_atempo.mp3` / `.mp4`：FFmpeg 9.0.2 `atempo` 滤波器
 
 - **MP3**：libmp3lame `-q:a 0` VBR V0，供README表头链接下载/打开。
-- **MP4**：音频是AAC-LC 256kbps，画面只有一张640×360的静态封面（H.264，2fps），**不改变声音的时长、采样率、声道或已对齐的RMS**。仓库内保留本地副本；另将8个MP4上传为GitHub官方`user-attachments`（宿主：[试听附件 issue #1](https://github.com/aestheticses/noodle-stretcher/issues/1)），每个文件在`previews.json`里有`github_attachment_url`。
+- **MP4**：音频是AAC-LC 256kbps，画面只有一张640×360的静态封面（H.264，2fps），**不改变声音的时长、采样率、声道或已对齐的RMS**。仓库内保留本地副本供离线查看/下载；另将8个MP4上传为GitHub官方`user-attachments`（宿主：[试听附件 issue #1](https://github.com/aestheticses/noodle-stretcher/issues/1)）作为直链备份，每个文件在`previews.json`里有`github_attachment_url`。
 - `previews.json`记录每轨精确帧数、采样率、声道、峰值、统一后的RMS，以及MP3/MP4的字节数与SHA256。
 
 ## 公平条件
@@ -61,7 +61,7 @@ ffmpeg -y -loop 1 -framerate 2 -i cover.png -i aligned.wav -map 0:v:0 -map 1:a:0
   -crf 20 -pix_fmt yuv420p -r 2 -g 20 -c:a aac -b:a 256k -movflags +faststart out.mp4
 ```
 
-GitHub仓库README会剥离自定义`<audio>`/`<video>`和相对路径MP4；实测官方附件若直接放裸URL会被渲染成大附件卡片（最小约200px高），不是小控件。因此README用**小的「▶ 播放」Markdown链接按钮**指向8个官方附件URL，点击打开浏览器播放；表头版本名仍指向对应MP3。本地/离线时直接打开`docs/audio/*.mp4`即可播放；GitHub Pages/试听聚合页不是本项目运行所必需。
+GitHub仓库README会剥离自定义`<audio>`/`<video>`、相对路径MP4，甚至会把指向`user-attachments`的Markdown/HTML链接强制变成大附件卡片（最小约200px高），不适合做小按钮。因此新增[GitHub Pages试听页](../listening.html)：原生`audio`、两个素材、四个版本按钮，切换时保留播放位置/状态；README的8个**小「▶ 播放」按钮**用`?track=…&v=…&autoplay=1`打开并选中对应版本。若Pages不可用，仍可直接打开本地`docs/listening.html`或`docs/audio/*.mp4`；表头版本名指向对应MP3。
 
 ## 怎么听
 

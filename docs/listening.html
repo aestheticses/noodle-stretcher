@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>SLCI-TSM 试听对照 · 音乐拉面师傅</title>
+<style>
+:root{--bg:#100d0b;--panel:#1c1613;--panel2:#241c17;--line:#3d2e25;--text:#f5ebdf;--muted:#b9a797;--dim:#89776c;--teal:#62e3c4;--orange:#ffb66b;--purple:#b7a4ff;--blue:#a9bfd0;--r:18px}
+*{box-sizing:border-box}
+html{background:var(--bg)}
+body{margin:0;color:var(--text);font-family:"Microsoft YaHei","Noto Sans SC","PingFang SC","Segoe UI",Arial,sans-serif;background:radial-gradient(circle at 30% 0%,#302117 0%,#17110e 48%,#100d0b 100%);min-height:100vh;line-height:1.65}
+main{max-width:900px;margin:0 auto;padding:34px 20px 46px}
+.eyebrow{font-size:12px;letter-spacing:.16em;color:var(--teal);font-weight:700;margin:0 0 8px}
+h1{font-size:clamp(26px,5vw,38px);line-height:1.2;margin:0 0 12px;font-weight:800}
+.lede{color:var(--muted);margin:0 0 22px;max-width:760px}
+.card{background:linear-gradient(160deg,rgba(41,30,23,.96),rgba(24,19,16,.98));border:1px solid var(--line);border-radius:var(--r);padding:18px;box-shadow:0 18px 45px rgba(0,0,0,.28)}
+.tracks{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:18px}
+.tracks button{flex:1 1 180px;text-align:left;cursor:pointer;border-radius:13px;border:1px solid var(--line);padding:10px 14px;background:#1a1411;color:var(--text);font:inherit}
+.tracks button small{display:block;color:var(--dim);font-size:12px;margin-top:1px}
+.tracks button[aria-pressed="true"]{border-color:rgba(98,227,196,.65);background:rgba(98,227,196,.10)}
+.tracks button:hover{border-color:#72594b}
+.track-head{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;margin:0 0 10px}
+.track-head h2{font-size:19px;margin:0}
+.track-head span{color:var(--muted);font-size:13px}
+.versions{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin:0 0 16px}
+.versions button{appearance:none;border:1px solid #4a382d;background:#211914;color:var(--text);border-radius:12px;padding:9px 6px;cursor:pointer;font:600 13px/1.25 inherit;min-height:48px;transition:transform .08s ease,border-color .12s ease,background .12s ease}
+.versions button:hover{border-color:#8d6f5e;background:#2a201a;transform:translateY(-1px)}
+.versions button[aria-pressed="true"][data-v="original"]{border-color:var(--blue);color:var(--blue);background:rgba(169,191,208,.10)}
+.versions button[aria-pressed="true"][data-v="slci_tsm"]{border-color:var(--teal);color:var(--teal);background:rgba(98,227,196,.11)}
+.versions button[aria-pressed="true"][data-v="rubberband_r3"]{border-color:var(--purple);color:var(--purple);background:rgba(183,164,255,.11)}
+.versions button[aria-pressed="true"][data-v="ffmpeg_atempo"]{border-color:var(--orange);color:var(--orange);background:rgba(255,182,107,.11)}
+audio{width:100%;height:54px;display:block;border-radius:11px;background:#100d0b;color-scheme:dark}
+.now{margin:13px 0 0;min-height:48px;color:var(--muted);font-size:14px}
+.now strong{color:var(--text);margin-right:8px}
+.downloads{display:flex;gap:12px;flex-wrap:wrap;margin-top:6px}
+.downloads a{color:var(--teal);text-decoration:none;font-size:13px;border-bottom:1px dashed rgba(98,227,196,.45)}
+.downloads a:hover{border-bottom-style:solid}
+.help{margin:16px 0 0;padding-top:13px;border-top:1px solid var(--line);color:var(--dim);font-size:12.5px}
+footer{margin-top:18px;color:var(--dim);font-size:12.5px;display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap}
+footer a{color:var(--muted)}
+.pill{display:inline-block;border:1px solid var(--line);border-radius:999px;padding:1px 9px;color:var(--muted);font-size:12px;margin-left:5px}
+@media(max-width:620px){.versions{grid-template-columns:repeat(2,minmax(0,1fr))}main{padding-top:22px}.card{padding:14px}}
+</style>
+</head>
+<body>
+<main>
+  <p class="eyebrow">NOODLE STRETCHER · SLCI-TSM · LISTENING ROOM</p>
+  <h1>试听对照：同一段素材，四个版本</h1>
+  <p class="lede">时长拉伸 <strong>×1.2</strong>、保持音高。点版本按钮可在同一播放位置切换，适合来回 A/B；从 README 的「▶ 播放」进入时会自动选中对应版本并尝试开始播放。</p>
+  <section class="card" aria-label="试听播放器">
+    <div class="tracks" role="group" aria-label="选择素材">
+      <button type="button" data-track="pop">Pop<small>22,050 Hz · 单声道 · 8.632s → 10.359s</small></button>
+      <button type="button" data-track="ambience_vocal">氛围人声<small>48,000 Hz · 双声道 · 26.390s → 31.668s</small></button>
+    </div>
+    <div class="track-head"><h2 id="trackName">Pop</h2><span id="trackMeta"></span></div>
+    <div class="versions" role="group" aria-label="选择版本">
+      <button type="button" data-v="original">原声</button>
+      <button type="button" data-v="slci_tsm">SLCI-TSM（本项目）</button>
+      <button type="button" data-v="rubberband_r3">Rubber Band R3</button>
+      <button type="button" data-v="ffmpeg_atempo">FFmpeg atempo</button>
+    </div>
+    <audio id="player" controls preload="metadata">你的浏览器不支持原生 audio 播放。</audio>
+    <p class="now" aria-live="polite"><strong id="versionName"></strong><span id="versionDesc"></span></p>
+    <div class="downloads">
+      <a id="mp3Link" download>下载本版本 MP3（V0）</a>
+      <a id="mp4Link" download>下载本版本 MP4（带静态封面）</a>
+    </div>
+    <p class="help">切换版本会保留当前播放位置和播放状态；切换素材从开头播放。这里用的是 libmp3lame <code>-q:a 0</code> 有损预览，四版已统一到相同 RMS，不能代替无损母版或客观音质评分。细节与复现命令见仓库 <a href="audio/README.md">docs/audio/README.md</a>。</p>
+  </section>
+  <footer><span>SLCI-TSM · 音乐拉面师傅 / NOODLE STRETCHER</span><span><a href="../README.md">README</a> · <a href="images/slci_cycle_insert_delete.svg">算法示意图</a></span></footer>
+</main>
+<script>
+(() => {
+  const tracks = {
+    pop: {name: "Pop", meta: "22,050 Hz · 单声道 · 8.632s → 10.359s", short: "8.632 → 10.359 s"},
+    ambience_vocal: {name: "氛围人声", meta: "48,000 Hz · 双声道 · 26.390s → 31.668s", short: "26.390 → 31.668 s"}
+  };
+  const variants = {
+    original: {name: "原声", desc: "未拉伸参考 · 原始时长（仅转成同一监听编码）"},
+    slci_tsm: {name: "SLCI-TSM（本项目）", desc: "V17 · CPU · 时长×1.2、音高不变"},
+    rubberband_r3: {name: "Rubber Band R3", desc: "Rubber Band Library 4.0.0 · R3 finer 引擎 · 时长×1.2"},
+    ffmpeg_atempo: {name: "FFmpeg atempo", desc: "FFmpeg 9.0.2 · atempo=1/1.2 · 时长×1.2"}
+  };
+  const audio = document.getElementById("player");
+  const params = new URLSearchParams(location.search);
+  const state = {
+    track: Object.hasOwn(tracks, params.get("track")) ? params.get("track") : "pop",
+    variant: Object.hasOwn(variants, params.get("v")) ? params.get("v") : "original"
+  };
+  const initialAutoplay = params.get("autoplay") === "1";
+  function srcFor(track, variant) { return `audio/${track}_${variant}.mp3`; }
+  function paint() {
+    document.querySelectorAll("[data-track]").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.track === state.track)));
+    document.querySelectorAll("[data-v]").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.v === state.variant)));
+    document.getElementById("trackName").textContent = tracks[state.track].name;
+    document.getElementById("trackMeta").textContent = tracks[state.track].meta;
+    document.getElementById("versionName").textContent = variants[state.variant].name;
+    document.getElementById("versionDesc").textContent = variants[state.variant].desc;
+    document.getElementById("mp3Link").href = srcFor(state.track, state.variant);
+    document.getElementById("mp4Link").href = srcFor(state.track, state.variant).replace(/\.mp3$/, ".mp4");
+    document.title = `${tracks[state.track].name} · ${variants[state.variant].name} · SLCI-TSM 试听`;
+  }
+  function load(nextTrack, nextVariant, opts = {}) {
+    const sameTrack = nextTrack === state.track;
+    const offset = opts.preserve && sameTrack ? Math.max(0, audio.currentTime || 0) : 0;
+    const wasPlaying = opts.preserve && sameTrack && !audio.paused && !audio.ended;
+    state.track = nextTrack; state.variant = nextVariant; paint();
+    try { const clean = new URL(location.href); clean.search = `?track=${state.track}&v=${state.variant}`; history.replaceState(null, "", clean); } catch (_) {}
+    audio.src = srcFor(state.track, state.variant);
+    audio.load();
+    audio.addEventListener("loadedmetadata", () => {
+      if (offset > 0) { try { audio.currentTime = Math.min(offset, Math.max(0, audio.duration - 0.05)); } catch (_) {} }
+      if (opts.autoplay || wasPlaying) {
+        const p = audio.play();
+        if (p && typeof p.catch === "function") p.catch(() => {});
+      }
+    }, {once: true});
+  }
+  document.querySelectorAll("[data-track]").forEach(b => b.addEventListener("click", () => load(b.dataset.track, state.variant, {preserve: false})));
+  document.querySelectorAll("[data-v]").forEach(b => b.addEventListener("click", () => load(state.track, b.dataset.v, {preserve: true})));
+  paint();
+  load(state.track, state.variant, {autoplay: initialAutoplay, preserve: false});
+})();
+</script>
+</body>
+</html>
