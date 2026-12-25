@@ -380,7 +380,7 @@ licenses/                 第三方许可全文/SBOM
 
 **MPL-2.0只适用于本项目许可人有权许可的原创部分。** 当前CPU-only发布包同时捆绑PySide6-Essentials/shiboken6 6.12.1、Qt 6.12.1、PyAV 19.1.0、FFmpeg 9.1、x264 0.165.x、x265 4.3+1、libsndfile、NumPy、SciPy等第三方组件；具体许可以随附官方文本为准。其中FFmpeg实际DLL自报**GPL-3.0-or-later**，x264与x265为**GPL-2.0-or-later**（x265本发行选择GPL而非商业许可）；这些组件仍按各自条款提供，不因本项目源码改用MPL-2.0而变成MPL-2.0。PyTorch/CUDA/cuDNN不属于CPU-only Release。
 
-再次分发CPU-only二进制时，除保留本项目`LICENSE`、第三方通知和`licenses/`外，还必须同时履行随包GPL组件的对应源码等义务：把`THIRD_PARTY_SOURCES.md`列出的精确源码归档放在同一Release，或提供同等有效的源码获取方式。若只取用本项目原创源代码、不带这些第三方GPL组件，则按MPL-2.0遵守根目录`LICENSE`即可。
+再次分发CPU-only二进制时，除保留本项目`LICENSE`、第三方通知和`licenses/`外，还必须同时履行随包GPL组件的对应源码等义务：把`THIRD_PARTY_SOURCES.md`列出的精确源码归档放在同一Release，或提供同等有效的源码获取方式。**v0.1.0 Release已随附9份第三方源码归档及`SHA256SUMS.txt`**（见[Release附件](https://github.com/aestheticses/noodle-stretcher/releases/tag/v0.1.0)），GitHub也为tag自动提供本项目源码zip/tar.gz。若只取用本项目原创源代码、不带这些第三方GPL组件，则按MPL-2.0遵守根目录`LICENSE`即可。
 
 ## 参与/反馈
 

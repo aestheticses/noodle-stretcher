@@ -43,7 +43,7 @@ MPL-2.0而消失。**
 - Qt官方源码归档核验：qtbase 2026-12-25下载SHA256 `cd837bb9fd631e20439a04eaa0c2f252f19ad92fdf5adf10229d0fbc2fab2d53`；
   qtsvg SHA256 `6a7157a9a0556a129ae6582c7fbe57a0d6c0b83083cfcbd38d5d4a93b30c46e1`。
   qtimageformats SHA256 `20a40732228cf0734c5b2335d4a816c1cab97dcdcc6d13073c0b1065e1c6c608`。
-  PySide6源码归档路径在官方下载索引中已核对（未在本机下载全量归档）。
+  PySide6源码归档已从官方目录下载并核对：18,260,624B，SHA256 `0aa1cc6fccad1a3d326c01a793597d2c7cc9c81a9da2c2dd37e5d0bab04f2300`（来自官方同名`.sha256`文件）。
 - PySide6/shiboken6版本：`PySide6.__version__=6.12.1`、`shiboken6.__version__=6.12.1`、
   `QtCore.qVersion()=6.12.1`。官方wheel metadata许可表达式：
   `LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only`。
@@ -61,29 +61,22 @@ nv-codec-headers n13.0.19.1、AMF headers 1.5.3、nasm 3.02（构建工具）等
 `av.libs`还出现 libgcc/libstdc++/libwinpthread（MinGW/GCC运行时，GPLv3+GCC Runtime
 Library Exception）与 libz/libiconv。当前包不包含Windows系统驱动或CUDA运行时。
 
-## 3. GPL/LGPL对应源码如何交付
+## 3. GPL/LGPL对应源码交付（v0.1.0已执行）
 
-当前仓库已把**许可全文、官方第三方通知、SBOM、版本/构建配置证据和源码URL**补齐。
-这对GPL/GPLv3二进制分发还有“对应源码”的交付要求。最稳妥、与GitHub Release兼容的做法：
+**v0.1.0 Release：<https://github.com/aestheticses/noodle-stretcher/releases/tag/v0.1.0> 已随附下列9份归档，以及总清单`SHA256SUMS.txt`。** GitHub同时为该tag自动提供本项目源码`zip`/`tar.gz`；`pyav-ffmpeg`构建补丁也已在仓库`licenses/third_party/FFmpeg/pyav-ffmpeg-9.1-2/`。
 
-1. 把本文列出的精确源码归档（或官方不可变tag源码）上传到**同一GitHub Release**：
-   - `pyside-setup-everywhere-src-6.12.1.tar.xz`
-   - `qtbase-everywhere-src-6.12.1.tar.xz`
-   - `qtsvg-everywhere-src-6.12.1.tar.xz`
-   - `qtimageformats-everywhere-src-6.12.1.tar.xz`
-   - `ffmpeg-9.1.tar.xz`
-   - `x264-0480cb05fa188d37ae87e8f4fd8f1aea3711f7ee.tar.bz2`
-   - `x265_4.3.tar.gz`
-   - PyAV v19.1.0 source tarball
-   - `pyav-ffmpeg` 9.1-2 build tree/patches（`pkg.py`中其余依赖的源码也可一并附上）
-   - 本项目 v0.1.0 源码GitHub自动生成的 Source code (zip/tar.gz)
-2. 或提供长期可访问的镜像/书面要约，确保接收者能用与取得二进制相同的便利获取对应源码。
-3. 随二进制保留本项目MPL-2.0 `LICENSE`、`THIRD_PARTY_NOTICES.md`、`THIRD_PARTY_SOURCES.md`、
-   `licenses/third_party/`；Release notes注明CPU-only、版本、SHA256、项目源码许可MPL-2.0，
-   以及随包GPL组件（FFmpeg GPL-3.0-or-later、x264/x265 GPL-2.0-or-later等）仍适用各自GPL条款，
-   并给出本项目和对应第三方源码位置。
-4. 不改动第三方名称/版权声明；若分发修改过的Qt等LGPL库，则还需公开修改部分。
+| Release附件 | 字节 | SHA256 |
+|---|---:|---|
+| `pyside-setup-everywhere-src-6.12.1.tar.xz` | 18,260,624 | `0aa1cc6fccad1a3d326c01a793597d2c7cc9c81a9da2c2dd37e5d0bab04f2300` |
+| `qtbase-everywhere-src-6.12.1.tar.xz` | 51,507,200 | `cd837bb9fd631e20439a04eaa0c2f252f19ad92fdf5adf10229d0fbc2fab2d53` |
+| `qtsvg-everywhere-src-6.12.1.tar.xz` | 2,342,960 | `6a7157a9a0556a129ae6582c7fbe57a0d6c0b83083cfcbd38d5d4a93b30c46e1` |
+| `qtimageformats-everywhere-src-6.12.1.tar.xz` | 1,847,108 | `20a40732228cf0734c5b2335d4a816c1cab97dcdcc6d13073c0b1065e1c6c608` |
+| `ffmpeg-9.1.tar.xz` | 12,557,532 | `1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433` |
+| `x264-0480cb05fa188d37ae87e8f4fd8f1aea3711f7ee.tar.bz2` | 848,652 | `f05c59f2e83d494c36307025dca2d3afc6b4d185f3a3453d06cc4fecd7094057` |
+| `x265_4.3.tar.gz` | 2,052,112 | `83c53e4c8bbb8f1e33ed59e10a7d621d1d7801ca853910c3eb41f038b8ffb121` |
+| `av-19.1.0.tar.gz`（PyAV sdist） | 4,253,410 | `ad3b5d28670c1fe1ea8d4754f723ed9a05748fc882ff1af41455c9c76e6262b8` |
+| `pyav-ffmpeg-9.1-2-buildtree.tar.gz`（6个构建/补丁文件） | 12,550 | `14ea0bb96b9ae313a2700b9329d9e1ca73b7a577592e1f017986d1f8b89b5c0f` |
 
-**注意**：只贴链接不等同于完成所有GPL源码交付义务；正式发布建议把源码归档一并作为
-同一Release附件，或按GPLv3第6条提供有效替代方式。务必保留LICENSE/Notice文件不要被
-zip工具漏掉。此清单非法律意见。
+下载后可用Release里的`SHA256SUMS.txt`校验；已逐份核对官方来源/期望值：FFmpeg、x264、x265、PyAV的SHA256来自`pyav-ffmpeg/pkg.py`或PyPI `av==19.1.0` sdist摘要；PySide6来自Qt官方同名`.sha256`；Qt三包为已下载官方归档。归档均能正常遍历读取（8个上游包加本地打包的构建树）。
+
+**义务并不止于附件齐全**：再次分发CPU二进制仍须保留本项目MPL-2.0 `LICENSE`、`THIRD_PARTY_NOTICES.md`、`THIRD_PARTY_SOURCES.md`、`licenses/third_party/`与对应源码；不得用禁止替换/调试合规库的条款或技术措施覆盖GPL/LGPL权利；不改动第三方名称/版权声明，若分发修改过的Qt等LGPL库还需公开修改部分。随包GPL组件（FFmpeg GPL-3.0-or-later、x264/x265 GPL-2.0-or-later等）不因本项目源码采用MPL-2.0而改变许可，Release notes已注明。清单与校验为工程记录，不构成法律意见；正式商业发布仍建议律师复核。
