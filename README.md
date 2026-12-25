@@ -6,6 +6,8 @@
 
 当前版本：**v0.1.0** · 项目源码许可证：**MPL-2.0** · [下载CPU-only预编译包](https://github.com/aestheticses/noodle-stretcher/releases)
 
+> **2026-12-25 源码更新**：CPU主线（1–2 声道）已改为运行与默认GPU路径相同的 H46 合并频带、低频支路与数值口径。**Release 里的 v0.1.0 预编译包未重打**，仍是更新前的 CPU 路径；需要本次统一口径时请用当前源码。
+
 ---
 
 ## 算法：SLCI-TSM
@@ -14,7 +16,7 @@
 
 SLCI-TSM 做的事情很直接：**把音乐拉长或缩短，同时尽量保持原来的音高。**
 
-先把声音通过 **FFT 分成许多细频段**——CPU默认设置下是 **46 个活动频段**（GPU实验室路径略有合并，详见第2节）。每个频段都可以单独看成一条随时间起伏的波形；**相邻两个波峰之间的一段波形，我们叫它一个“局部周期”**。
+先把声音通过 **FFT 分成许多细频段**——当前默认的统一布局每声道是 **44 个 SLCI 活动频段 + 1 条 0–28.284 Hz 低频互补支路**（低频支路只做线性时间插值，不参与周期插删，详见第2节）。每个活动频段都可以单独看成一条随时间起伏的波形；**相邻两个波峰之间的一段波形，我们叫它一个“局部周期”**。
 
 - **想拉长**：原来的周期都保留，只复制出其中几个周期；把复制出来的副本稍微拉长或压短，再插回原位。多出来的时间由这些副本提供。
 - **想缩短**：保留大部分周期，均匀地拿掉几个完整的周期，再把剩下的在波峰处接上。时间就变短了。
@@ -80,25 +82,17 @@ SLCI-TSM 核心本身**只做保持音高的时间伸缩**。设输入帧数 `N`
 | 拉长2倍、降八度 | 2.0 | −12 | 0.5 | 1.00 | 核心不动→带限重采样把N帧变2N帧 |
 | 拉长1.5倍、升3.2半音 | 1.5 | +3.2 | ≈1.203 | ≈1.805 | 核心拉1.805倍→重采样落到1.5N帧 |
 
-输入采样率通常直接使用，频带边界、cleanup、后EQ都随 `fs` 取值，时间伸缩不做输入/输出重采样；只有**输入 `fs < 44100 Hz` 且目标 `p > 0`（向上升调）** 时先把输入带限上采样到48000 Hz，之后全程在48000 Hz运算与输出。单声道不经混合处理，多声道逐声道独立处理。
+输入采样率通常直接使用；当前统一引擎的频带边界固定按48 kHz H46底表定义，不随输入 `fs` 重建；cleanup与后EQ的滤波器仍按实际 `fs` 计算。时间伸缩不做输入/输出重采样；只有**输入 `fs < 44100 Hz` 且目标 `p > 0`（向上升调）** 时先把输入带限上采样到48000 Hz，之后全程在48000 Hz运算与输出。单声道不经混合处理，多声道逐声道独立处理（1–2声道走统一CPU路径，>2声道保留旧串行路径）。
 
-### 2. 分带：H46 频带布局与“互补高通之差”分解
+### 2. 分带：统一的 H46 合并频带与“互补高通之差”分解
 
-时间操作前，先把每个声道分成多个频带。默认布局叫 **H46**。**CPU主线与GPU实验室路径使用不同的低带处理，不能混成一张带表：**
+时间操作前，先把每个声道分成多个频带。**当前 CPU 主线（1–2 声道）与默认 GPU 路径 `gpu2pipe` 使用同一张固定频带表**，统一入口是 `gpu/gpu2pipe.py` 的 `_fixed_band_edges()`：
 
-**CPU主线（`core/v17.py`，按输入`fs`生成边界）**：
-
-- 48 kHz 下共47条原始频带；最低的`0–20 Hz`带默认不参与SLCI，**实际处理46带**；
-- `20–5120 Hz` 使用较稀疏的28带（原S41边界，密度0.50）；
-- `5120 Hz–Nyquist` 使用更密的18带（原C55边界，密度0.70）；
-- 这个低频/中频较疏、高频较密的折中是经过听测选出的，不是单纯按等带宽切分；其它采样率按同一规则随 `fs` 调整。
-
-**GPU实验室路径（`gpu/gpu2pipe.py`的`_fixed_band_edges()`，固定48k表+低带合并）**：
-
-- 取固定48k H46边界，删掉内部边界**20 Hz**和**40 Hz**，并把最高带上界写成`+∞`（实际只到输入Nyquist）。结果有46条边界、45段：**44条SLCI活动带 + 1条低频线性支路**，所以日志是`H46-merged edges=46 active=44 cut=27`，不是CPU的46条活动带。
-- **0–28.284 Hz：并不是不处理，而是不做SLCI。** 它由`low = x − z_first`提取成一条互补低频支路，只按时间做**线性插值（重采样）**；不做峰检测、SLCI周期插删、cleanup、单带RMS和静态后EQ。`low_band_linearised`事件里的`cleanup=False`、`rms=False`、`post_eq=False`正是指这条支路。
-- **28.284–56.568 Hz：合并为一条活动带**，由原来的`[28.284,40]`与`[40,56.568]`两带合成；它和其余`56.568 Hz–最高带`一起参与SLCI。
-- **最高带 `[22170.25 Hz, +∞)` 仍然经过cleanup**，不是跳过：`_cleanup_sos_and_edge()`对最高带只做4阶Butterworth高通（不是带通），margin按固定48k最高带的名义宽度计算；如果输入Nyquist还没到这个高通边界，该带恒为零，才会不滤波。最低的0–28.284 Hz线性支路才是GPU路径里明确不做cleanup的那一条。
+- 底表是固定 48 kHz 的 H46 混合密度边界：`20–5120 Hz` 用较稀疏的 28 带（原 S41 边界，密度 0.50），`5120 Hz–Nyquist` 用更密的 18 带（原 C55 边界，密度 0.70）。这个低频/中频较疏、高频较密的折中来自多轮听测，不是按等带宽切分。
+- 在底表上删除内部边界 **20 Hz** 和 **40 Hz**，并把最高带上界写成 `+∞`（实际只到输入 Nyquist）。结果有 **46 条边界、45 段 = 44 条 SLCI 活动带 + 1 条低频线性支路**，日志为 `H46-merged edges=46 active=44 cut=27`。CPU 与 GPU 对同一带表运算，不再各自一套频段数。
+- **0–28.284 Hz：并不是不处理，而是不做 SLCI。** 它由 `low = x − z_first` 提取成一条互补低频支路，只按时间做**线性插值（重采样）**；不做峰检测、周期插删、cleanup、单带RMS和静态后EQ。事件中的 `cleanup=False`、`rms=False`、`post_eq=False` 正是指这条支路。
+- **28.284–56.568 Hz：合并为一条活动带**，由原来的 `[28.284,40]` 与 `[40,56.568]` 两带合成；它和其余 `56.568 Hz–最高带` 一起参与 SLCI。
+- **最高带 `[22170.25 Hz, +∞)` 仍然经过 cleanup**，不是跳过：`_cleanup_sos_and_edge()` 对最高带只做4阶 Butterworth 高通（不是带通），margin 按固定48k最高带的名义宽度计算；如果输入 Nyquist 还没到这个高通边界，该带恒为零，才不滤波。最低的 0–28.284 Hz 线性支路才是明确不做 cleanup 的那一条。
 
 设完整声道信号做一次 `X = rfft(x)`。对每条带边界定义平滑的互补高通掩码 `h_k(f)`；第 `k` 带在频域是 `m_k = h_k − h_{k+1}`。直接算两条irfft也能做，但利用FFT线性性可写成望远镜求和：
 
@@ -107,7 +101,7 @@ z_k = irfft(X · h_k)
 band_k = irfft(X · (h_k − h_{k+1})) = z_k − z_{k+1}
 ```
 
-因此顺序滚动时，**同一边界的 `z_k` 只算一次、相邻两带共用**：高频窄带的掩码过渡宽度取 `max(4·df, 0.10×相邻较窄带宽)`，互补掩码在完整分解中相加能恢复原信号（CPU主线的0–20 Hz最低带被跳过；GPU则把极低频合并成线性支路）。这个恒等式既是分解方式，也是后面的CPU提速来源之一。
+因此顺序滚动时，**同一边界的 `z_k` 只算一次、相邻两带共用**：高频窄带的掩码过渡宽度取 `max(4·df, 0.10×相邻较窄带宽)`，互补掩码在完整分解中相加能恢复原信号。这里统一带表的低频支路 `x − z_first` 与所有活动带之和 `z_first` 相加也恒等于 `x`；区别只是极低频支路随后走线性时间插值，不进入 SLCI。这个恒等式既是分解方式，也是后面的提速来源之一。
 
 ### 3. 每个子带怎样找局部周期
 
@@ -159,13 +153,13 @@ band_k = irfft(X · (h_k − h_{k+1})) = z_k − z_{k+1}
 
 局部插删周期会让子带波形带外泄漏/产生周期边界伪影，所以每条带按原顺序做收尾：
 
-- **逐带零相位cleanup（SLCI活动带）**：4阶 Butterworth 带通 `sosfiltfilt`，通带在原带边界两侧各外扩 `0.25 × 带宽`；这是为了把插删后带外的泄漏清掉，同时用零相位双向滤波避免引入新的群延迟/相位偏移。CPU的46条活动带全部走此步；GPU的44条活动带也走此步（最高带按第2节只做高通）；GPU的0–28.284 Hz线性支路`cleanup=False`，不经过此步。
-- **相加**：所有参与处理的频带按同一目标帧数对齐后相加，回到全频带信号。
-- **RMS恢复**：每个声道恢复到输入该声道的RMS；插删和滤波后的能量不会偷偷变大或变小。
-- **静态后EQ**：用一张离线标定的 `4097` 点增益表（0–24 kHz，仅非负dB，最大约 `+6.73 dB`，主要在约4.2 kHz附近），做零相位FFT幅度均衡，抬回白噪声响应里由分带/cleanup形成的频带边界小谷；它只做“补谷”，不额外造峰/共振，均衡后再恢复一次RMS。
+- **逐带零相位cleanup（44 条SLCI活动带）**：4阶 Butterworth 的幅频平方 `|H_sos(e^jw)|²`，通带在原带边界两侧各外扩 `0.25 × 带宽`。当前 CPU 主线与默认 GPU 路径采用同一频域口径：两端做奇镜像延拓、补零到2的幂，在频域乘零相位响应后逆变换裁回原长；CPU用NumPy float32 FFT，GPU用cuFFT float32，增益系数仍用float64复数多项式计算。CPU和GPU的全部44条活动带都走此步（最高带只做高通）；0–28.284 Hz 线性支路不做cleanup。
+- **逐带能量校正**：每条活动带先记录拉伸前的输入均方 `pin`，cleanup后再计算 `pout`，以 `sqrt(pin/pout)` 作为带增益并限制在 ±12 dB 内，再进入相加。这样各带伸缩后的能量回到各自输入水平，而不是只靠一个全局RMS盖住。
+- **相加与RMS恢复**：所有活动带按同一目标帧数对齐后相加；该活动带合成支路恢复到输入该声道的RMS。
+- **静态后EQ**：用一张离线标定的 `4097` 点增益表（0–24 kHz，仅非负dB，最大约 `+6.73 dB`，主要在约4.2 kHz附近），做零相位FFT幅度均衡，抬回白噪声响应里由分带/cleanup形成的频带边界小谷。当前 CPU 与 GPU 同为 float32 频域EQ（RMS用float64计算），均衡后再恢复一次RMS。
 - **峰值保护**：若整段峰值 `> 1`，所有声道所有样点乘同一增益归一到0 dBFS，然后写 FLAC PCM24；否则保持原电平。声道间的相对比例不改变。
 
-所以最终输出不是某一个带的“听感”，而是多条处理后带的相干叠加：CPU路径是46条活动带；GPU路径是44条经过cleanup的SLCI活动带加1条0–28.284 Hz线性时间插值支路，两条路的低带处理不同，输出不保证逐样点相同。**局部周期决定怎么伸缩，cleanup/EQ决定伸缩后各带怎样重新合成。**
+所以最终输出不是某一个带的“听感”，而是多条处理后带的相干叠加：**当前 CPU 与默认 GPU 同为44条经过cleanup的SLCI活动带，加1条0–28.284 Hz线性时间插值支路**。两条路共用带表、计划与cleanup/EQ数值口径；由于CPU FFT与cuFFT的末位舍入不同，FLAC字节不承诺完全一致，实测差异见“加速优化”一节。**局部周期决定怎么伸缩，cleanup/EQ决定伸缩后各带怎样重新合成。**
 
 ### 7. 它与其它时间伸缩方法的区别
 
@@ -187,7 +181,7 @@ SLCI-TSM不是“想当然把波形拉长”。它的取舍是明确的：**尽�
 
 ### 9. 把整条链路串起来：伪代码与一个具体走例
 
-忽略输入条件的低采样率上采和独立变调，单声道、`R=1.2、pitch=0` 的主干可以压缩成下面的伪代码：
+忽略输入条件的低采样率上采；下面是当前统一 CPU/GPU 路径、`R=1.2、pitch=0` 主干（`λ≠1`）的压缩伪代码：
 
 ```text
 process(x[N], fs, R, p):
@@ -195,83 +189,90 @@ process(x[N], fs, R, p):
     S = 2^(p/12); L = round(M*S)         # 核心帧数
     λ = L/N                              # 核心倍率≈R*S
     if λ != 1:
-        edges = band_edges(fs)           # 默认H46
-        X = rfft(x)
+        edges = _fixed_band_edges()      # H46合并：44活动带 + 极低频支路
+        X = rfft(x); z_1 = irfft(X * h_1)
+        low = x - z_1
+        low_y = linear_time_resample(low, N -> L)  # 不做SLCI/cleanup/RMS/EQ
         y = zeros(L)
-        for k in active bands:
-            band = inverse_band_transform(X, edges, k)   # z_k - z_{k+1}
-            stretched = stretch_band(band, fs, λ)        # 插入/删除局部周期
-            cleaned = cleanup_band(stretched, low=edges[k], high=edges[k+1])
-            y += cleaned                 # 每带都对齐到L帧
-        y *= rms(x) / rms(y)             # 逐声道恢复RMS
-        y = post_eq(y)                   # 标定的静态谷补偿，保持RMS
+        for k in 1..44:
+            band = z_k - z_{k+1}
+            pin = mean(band * band)                  # 拉伸前输入带功率
+            stretched = stretch_band(band, fs, λ)    # 插入/删除局部周期
+            cleaned = cleanup_fft(stretched, edges[k], edges[k+1])  # float32频域|H|²
+            pout = mean(float64(cleaned)^2)
+            y += cleaned * clamp(sqrt(pin/pout), -12dB, +12dB)
+        y *= rms(x) / rms(y)             # 活动带合成支路恢复声道RMS
+        y = post_eq_float32(y)           # float32频域静态谷补偿，再保持RMS
     else:
-        y = x.copy()
+        y, low_y = split_at_first_boundary(x)  # 核心倍率=1：只在高/低支路分别重采样
     if L != M:
-        y = bandlimited_polyphase_resample(y, L -> M)  # 独立变调在这里发生
-        y *= per_channel_rms_gain
+        y = bandlimited_resample(y, L -> M)       # 独立变调在这里发生
+        low_y = bandlimited_resample(low_y, L -> M)
+        y *= rms(x) / rms(y)                      # 只恢复活动带支路RMS
+    y += low_y                           # 低频支路最后相加，不参与RMS/EQ
     if max(|y|) > 1: y *= 1/max(|y|)       # 整段统一归一，避免削波
     write_FLAC_PCM24(y); return y
 ```
 
-拿试听里的《氛围人声》做一次数字走例（以CPU V17路径为准；该试听也是CPU输出）：输入是 `N=1,266,728` 帧、48,000Hz、双声道、26.390s；要 `R=1.2、p=0`，于是
+拿试听里的《氛围人声》做一次数字走例（帧数计算对当前统一路径成立；试听页里的MP3是发布时旧 CPU V17 路径的输出）：输入是 `N=1,266,728` 帧、48,000Hz、双声道、26.390s；要 `R=1.2、p=0`，于是
 
 ```text
 M = round(1.2 × 1,266,728) = round(1,520,073.6) = 1,520,074 帧
 S = 1，L = M，λ = 1.2
 ```
 
-CPU路径每个声道在H46下拆成46条参与处理的带，双声道共92个“带”要各自找峰、各自走插入路径。以48kHz、V17金标准为例，分组目标约0.20s=9,600帧原始跨度；每组取接近该跨度的5的倍数个周期，每5周期块原样保留5个周期并插入1份第3周期的重采样副本。最终双声道都精确对齐到1,520,074帧（31.668s）；逐带cleanup、相加、RMS恢复和静态EQ之后，因为整段峰值超过1，再按所有声道共享的增益归一到0 dBFS，最后写FLAC PCM24。这个走例也说明了为什么帧数、目标时长和滤波器选择都按输入/输出采样率直接算，而不是固定成48k的硬编码常数。GPU路径在这个例子里则是每声道44条SLCI活动带加1条低频线性插值支路，数值是近似等价而不是逐bit同CPU。
+当前统一路径每个声道在H46-merged下是44条SLCI活动带加1条0–28.284Hz低频线性插值支路，双声道共88条活动带和2条低频支路；活动带各自找峰、各自走插入路径。以48kHz、V17金标准为例，分组目标约0.20s=9,600帧原始跨度；每组取接近该跨度的5的倍数个周期，每5周期块原样保留5个周期并插入1份第3周期的重采样副本。最终双声道都精确对齐到1,520,074帧（31.668s）；经逐带cleanup、逐带能量校正、相加、RMS恢复、静态后EQ，再与低频支路相加；因为整段峰值超过1，最后按所有声道共享的增益归一到0 dBFS并写FLAC PCM24。
 
 ### 10. 想读/改代码，从哪里进
 
-算法的全部核心在[`src/noodle_stretcher/core/v17.py`](src/noodle_stretcher/core/v17.py)，它不依赖PySide6、torch或PyAV，可以单独阅读/测试：
+当前统一 CPU 主线的实现入口在 [`src/noodle_stretcher/gpu/gpu2pipe.py`](src/noodle_stretcher/gpu/gpu2pipe.py)：`process_wav(device="cpu")`（1–2 声道）会转到 `process_wav_cpu_gpu_style()`，以纯 CPU 运行 `decomp_mode="fused2"` 的 tiled 参考路径，不需要torch/CUDA。`src/noodle_stretcher/core/v17.py` 保留帧计划、周期操作基础函数与 >2 声道兼容的旧串行路径。想读/改统一路径，按下面这张表：
 
 | 你要看的步骤 | 函数/常量 | 作用 |
 |---|---|---|
-| 时长/音高 → 帧计划 | `plan_controls()`、`ControlPlan` | `M`、`L`、`S`、`λ`、实际音高音分、整数帧保护 |
-| H46频带 | `band_edges()`、`band_transition_widths()`、`H46_*` | 按采样率生成边界与互补掩码宽度 |
-| 频带分解 | `stretch_signal()`、`_highpass_mask()` | `z_k`滚动、`band_k=z_k−z_{k+1}`；逐声道循环 |
-| V17×1.2金标准 | `stretch_band_v17()`、`_insert_lengths()`、`_resample_linear()` | 5周期组、第3周期副本、最大余数法长度分配 |
-| 通用λ>1 | `_stretch_band_insert_general()`、`_allocate_positive_lengths()` | 均匀选周期、副本重采样、累计位移写回 |
-| 通用λ<1 | `_choose_deletion_indices()`、`_stretch_band_delete_general()` | 分层选整周期、交换微调、余数带限重采样 |
-| cleanup与后EQ | `cleanup_band()`、`apply_power_equalizer()`、`load_eq_table()` | 4阶Butterworth零相位清理；标定谷补偿 |
-| 整文件入口 | `process_wav()`、`main()` | 读格式/采样率、上采条件、变调重采样、FLAC PCM24写出 |
+| 时长/音高 → 帧计划 | `v17.plan_controls()`、`ControlPlan` | `M`、`L`、`S`、`λ`、实际音高音分、整数帧保护 |
+| 统一H46-merged带表 | `gpu2pipe._fixed_band_edges()`、`v17.band_transition_widths()`、`v17._highpass_mask()` | 固定48k H46底表，删20/40Hz边界，44活动带+低频支路；CPU/GPU共用 |
+| 分带与极低频支路 | `gpu2pipe._front_task()`（CPU）、`_gpu_front_task()`（GPU） | `z_k`滚动、`band_k=z_k−z_{k+1}`；`low=x−z_first`只做线性时间插值 |
+| 找峰计划/渲染 | `_plan_v17_payloads()`、`_render_tile()`（CPU）、`_render_v17_gpu()`（GPU） | 5周期组、第3周期副本与最大余数法；CPU与GPU同计划，渲染精度由各自后端决定 |
+| 通用λ>1 / λ<1 | `_plan_insert_payloads()`、`_plan_delete_payloads()`、`_render_tile()` / `_render_tile_gpu()` | 均匀选周期、副本重采样、分层选整周期、余数带限重采样 |
+| cleanup | `_fft_cleanup_cpu()`、`_fft_cleanup_gpu()`、`_cleanup_sos_and_edge()` | 4阶Butterworth幅频平方的零相位频域清理，CPU用float32 NumPy FFT，GPU用cuFFT |
+| 后EQ | `_apply_power_equalizer_cpu_gpu_style()`、`_apply_power_equalizer_gpu()`、`v17.load_eq_table()` | 标定谷补偿；CPU与GPU同表、同float32频域口径 |
+| 整文件入口 | `v17.process_wav()` → `gpu2pipe.process_wav_cpu_gpu_style()` / `process_wav_lab()` | 读格式、上采条件、帧计划、独立变调与FLAC PCM24写出 |
 
-`gpu/gpu2pipe.py`是同族算法的GPU工程实现：复用H46谱系与周期插删思想，但低带合并/直通、精度与调度有差异（见第2、6节），**不能把它当作CPU路径的逐样点等价实现**；`core/long_cuts.py`只负责长文件分段位置，不参与单段SLCI数学；`ui/studio.py`只负责收集参数、显示状态与动效，不改变算法。想复现上面的数学走例，最短路径是直接调用`process_wav(input, output, ratio=1.2, pitch_semitones=0, device="cpu")`；想读某个分支，就按表中函数名从`v17.py`搜索。
+`core/long_cuts.py`只负责GPU外层长文件的分段位置，不参与单段SLCI数学；`ui/studio.py`只负责收集参数、显示状态与动效，不改变算法。想复现上面的数学走例，CPU最短路径仍是调用`process_wav(input, output, ratio=1.2, pitch_semitones=0, device="cpu")`；它会自动进入当前统一的纯CPU管线。`v17.stretch_signal()`等旧串行函数保留给多声道兼容和历史对照，不再承担1–2声道的正式CPU主线。
 
 ### 11. 默认算法参数速查（H46 / V17，48kHz）
 
 | 参数 | 默认值 | 含义/影响 |
 |---|---|---|
-| H46低频/中频带密度 | `0.50`（S41边界） | `<5120Hz`共28个活动带；较稀疏，优先稳定/自然 |
-| H46高频带密度 | `0.70`（C55边界） | `≥5120Hz`共18个活动带；更高频带密度保留更多谱细节 |
-| 最低跳过带（仅CPU V17） | `0–20Hz` | 48k下47个原始带中处理46个；边界由`band_edges(fs)`自适应。GPU路径把极低频/低带合并为线性支路，见第2节 |
+| H46底表低频/中频带密度 | `0.50`（S41边界） | 固定48k底表中原28带；删20/40Hz边界后，`<5120Hz`还剩26条SLCI活动带，另有0–28.284Hz线性支路（不参与SLCI） |
+| H46底表高频带密度 | `0.70`（C55边界） | `≥5120Hz`共18条SLCI活动带；更高频带密度保留更多谱细节；加上低频26带，共44条活动带 |
+| 极低频支路（CPU/GPU同为） | `0–28.284Hz` | 由`low=x−z_first`提取，只做线性时间插值；不做峰检测、周期插删、cleanup、单带RMS/后EQ |
 | V17分组目标原跨度 | `0.20 s` | 选接近该跨度的5的整数倍周期，避免局部长度过短/过长 |
 | V17金标准 | `R=1.2, pitch=0` | 每5个原周期保留全部原样样点，只插第3周期的重采样副本 |
-| cleanup滤波器 | 4阶Butterworth零相位，外扩`0.25×带宽` | 清理每带插删后的带外泄漏，不改变通带相位 |
+| cleanup滤波器 | 4阶Butterworth幅频平方，外扩`0.25×带宽` | 零相位频域清理；CPU用float32 NumPy FFT，GPU用cuFFT，增益构造用float64 |
+| 逐带能量校正 | `sqrt(pin/pout)`，限幅±12dB | cleanup后用输入带功率`pin`校正输出带功率`pout`，再相加 |
 | 掩码过渡宽度 | `max(4·df, 0.10×相邻较窄带宽)` | 平滑互补分带，避免硬切带边产生振铃 |
-| 后EQ表 | 4097点，0–24kHz，非负dB（最大≈`+6.73dB`） | 只抬白噪声响应标定的带边谷，随后恢复RMS |
+| 后EQ表 | 4097点，0–24kHz，非负dB（最大≈`+6.73dB`） | float32频域均衡；只抬白噪声响应标定的带边谷，RMS用float64计算并在均衡后再恢复 |
 | 输出/峰值 | FLAC PCM24；`pre_peak>1`时全段同一增益归一到0dBFS | 不引入声道间电平偏移；不经过有损编码 |
 
-这些常量集中在`v17.py`顶部（`DENSITY_SCALE`、`TARGET_BATCH_SECONDS`、`CLEANUP_MARGIN_RATIO`、`H46_*`、`INPUT_UPSAMPLE_*`）；它们不是“好看的名字”，而是直接改变带数、周期分组和清理边界的算法参数。GPU还有`gpu/gpu2pipe.py`的`MERGED_EDGE_INDICES=(1,3)`与`_fixed_band_edges()`：它产生44条活动带+1条低频线性支路，和本表的CPU默认值不同。修改前应先读第8节的验证状态并重新做数值/听感验证。
+这些常量集中在`v17.py`顶部（`DENSITY_SCALE`、`TARGET_BATCH_SECONDS`、`CLEANUP_MARGIN_RATIO`、`H46_*`、`INPUT_UPSAMPLE_*`）；它们不是“好看的名字”，而是直接改变带数、周期分组和清理边界的算法参数。统一带表由`gpu/gpu2pipe.py`的`MERGED_EDGE_INDICES=(1,3)`与`_fixed_band_edges()`唯一定义，CPU主线与默认GPU路径都调用它。修改前应先读第8节的验证状态并重新做数值/听感验证。
 
 ---
 
 ## 加速优化（次要：让算法跑得动的工程实现）
 
-算法是主体，加速只是把同一套SLCI-TSM送到CPU/GPU上跑。**下列耗时是在本机同一首《氛围人声》（26.39s、48kHz双声道、R=1.2、pitch=0、输出FLAC PCM24）上的完整墙钟**，包含 Python 启动、读文件、处理、写文件；三轮交替运行取平均。
+算法是主体，加速只是把同一套SLCI-TSM送到CPU/GPU上跑。**下列耗时是在本机同一首《氛围人声》（26.39s、48kHz双声道、R=1.2、pitch=0、输出FLAC PCM24）上的完整墙钟**，包含 Python 启动、读文件、处理、写文件；三轮交替运行取平均（2026-12-25，CPU统一路径改完后重测）：
 
 | 实现方式 | 三轮墙钟（秒） | 平均（秒） | 耗时 ÷ 音频时长 ↓ |
 |---|---:|---:|---:|
-| 原始串行基线（优化前实现，对齐同一H46/EQ） | 43.322 / 43.589 / 43.774 | **43.562** | **1.65×** |
-| **CPU优化（当前官方CPU路径）** | 27.877 / 27.478 / 27.851 | **27.735** | **1.05×** |
-| **GPU优化（当前gpu2pipe）** | 14.918 / 13.651 / 13.964 | **14.178** | **0.54×** |
+| **CPU统一路径（当前源码，纯CPU tiled参考）** | 32.819 / 32.826 / 32.907 | **32.851** | **1.24×** |
+| **GPU默认路径（当前源码，gpu2pipe）** | 15.235 / 15.330 / 14.194 | **14.920** | **0.57×** |
 
-**数值越小越好**；`<1`表示比素材播放更快（实时率<1）。例如GPU优化这一行是“26.39秒的音频，平均14.18秒处理完”，约`0.54×`。本机：Intel i5-12600KF（10核16线程）、31.8GB RAM、NVIDIA RTX 4060 Ti 16GB、Windows 64位；这是单机单次素材实测，**不是所有电脑/所有曲风的保证值**。短文件的Python/torch导入等固定开销明显；更长的208.13秒曲目在R=1.1034/pitch+1的历史最终GPU记录为约13.5秒（约0.065×），与上表参数不同，仅作量级参考。
+**数值越小越好**；`<1`表示比素材播放更快（实时率<1）。当前实测 GPU 平均14.92秒处理完26.39秒音频（约0.57×），CPU统一路径平均32.85秒（约1.24×），GPU约快 **2.20×**。本机：Intel i5-12600KF（10核16线程）、31.8GB RAM、NVIDIA RTX 4060 Ti 16GB、Windows 64位；这是单机单素材实测，**不是所有电脑/所有曲风的保证值**。短文件的 Python/torch 导入等固定开销明显。v0.1.0 预编译包未重打，仍在旧 CPU 口径（旧CPU在历史测试中平均27.735秒）；本表只适用于当前源码。
 
-- **串行 → CPU优化（同算法、同H46/EQ）**：把逐块拼接/逐周期插值改成累计位移索引 + 整组批量线性插值；分带用 `band_k=z_k−z_{k+1}` 共用边界响应；整数峰位置查找避免float转换。结果与原始串行实现的FLAC PCM24输出SHA256一致；本机同一首素材快约 **1.57×**。
-- **CPU优化 → GPU优化**：当前GPU路径 `gpu2pipe`：2个合并的“前置+分解”worker（每声道1个）→ 6个GPU tile worker（15秒分块）→ 2个合成worker（每声道1个，负责cleanup/累加/后EQ）。前置/分解的FFT和带间累加保持float64（压到float32会严重失真），tile渲染/cleanup/EQ用float32，RMS/汇总仍float64；cleanup增益缓存、GPU内累加、批处理与分段复用减少同步/显存开销。本机同一首短素材比当前CPU优化版再快约 **1.96×**；相对原始串行合计约 **3.07×**。GPU输出是另一条数值近似路径（低带还按第2节合并成线性支路），与CPU不保证逐bit一致。
+- **CPU统一路径（1–2声道）**：`v17.process_wav(device="cpu")` 转到 `gpu2pipe.process_wav_cpu_gpu_style()`，以 `decomp_mode="fused2"` 在纯CPU上运行新式 tiled 管线。它不导入torch/CUDA；分带用GPU同表的固定H46-merged边界；cleanup与后EQ用与GPU同式的float32频域算法；逐带能量校正、累加、RMS与峰值处理保持float64。
+- **GPU默认路径**：`gpu2pipe`：2个合并的“前置+分解”worker（每声道1个）→ 6个GPU tile worker（15秒分块）→ 2个合成worker（每声道1个，负责cleanup/累加/后EQ）。前置/分解的FFT和带间累加保持float64（压到float32会严重失真），tile渲染/cleanup/EQ用float32，RMS/汇总仍float64；cleanup增益缓存、GPU内累加、批处理与分段复用减少同步/显存开销。
+- **CPU与GPU数值对拍**：当前源码在同一26.39s输入上，CPU与GPU各轮内部FLAC SHA256均稳定复现。CPU与GPU之间不再有频带表或cleanup算法的差异，仅剩CPU FFT与cuFFT、GPU归约/累加顺序造成的浮点末位差：实测最大绝对样点差 `9.54e-7`、RMS差 `1.41e-7`、相关系数 `0.99999999999973`，PCM24 最大差8个LSB。3s合成音频、36s真实音频、R=1.5、R=1.0/p=+2 等对拍也均为 float32 舍入量级。因此应表述为**同数值口径、浮点误差内一致**，不宣称逐字节相同。旧CPU路径（另一种实现）与GPU的显著差异已不适用于当前源码。
 - **长文件**：`auto`模式下若整首全长处理预计超显存，会先在低响度位置找零交叉剪口（首目标120s，之后递推），20ms等功率交叉淡化；每段可独立子进程释放CUDA上下文。分段结果与“整首一次处理”**不是逐样点等价**（各段cleanup/EQ边界、逐段RMS不同），已在限制中说明。
 
 ---
@@ -287,7 +288,7 @@ CPU路径每个声道在H46下拆成46条参与处理的带，双声道共92个�
 
 ### 下载预编译包（Windows x64，免安装）
 
-前往 [GitHub Releases](https://github.com/aestheticses/noodle-stretcher/releases) 下载 **CPU-only预编译包**（V4约120MiB压缩/约291MiB解压）：
+前往 [GitHub Releases](https://github.com/aestheticses/noodle-stretcher/releases) 下载 **CPU-only预编译包**（约120MiB压缩/约291MiB解压）：
 
 `stretch_studio_H46_CPU_JELLY_V5_MPL2_20261225.zip`
 
@@ -328,7 +329,7 @@ CPU-only发布包由 `packaging\noodle_stretcher_cpu.spec` 构建（排除了tor
 ### 命令行
 
 ```powershell
-# 当前CPU路径（V17，含H46/EQ）
+# 当前CPU统一路径（1–2声道；内部转到gpu2pipe纯CPU数值路径）
 python -m noodle_stretcher.core.v17 input.wav output.flac --ratio 1.2 --pitch 0 --device cpu
 
 # 当前GPU路径（gpu2pipe）
@@ -345,9 +346,9 @@ python -m noodle_stretcher.gpu.gpu2pipe input.flac output.flac `
 
 ```text
 src/noodle_stretcher/
-  core/v17.py             SLCI-TSM核心、H46、通用插入/删除、变调重采样、EQ
+  core/v17.py             CPU入口、帧计划、周期操作基础函数（>2声道保留旧串行路径）
   core/long_cuts.py       长文件低响度剪口规划
-  gpu/gpu2pipe.py          GPU 2+6+2流水线、GPU尾段/cleanup/EQ
+  gpu/gpu2pipe.py         统一H46合并带表；CPU纯NumPy参考与GPU 2+6+2流水线
   gpu/long_mode.py         分段、等功率交叉淡化、流式拼接
   export/audio.py         Opus/AAC直出编码
   ui/studio.py            PySide6界面、果冻动效
@@ -362,12 +363,13 @@ licenses/                 第三方许可全文/SBOM
 ## 已知限制
 
 - **高倍率GPU显存风险（时长倍率4×，现行版暂未修复）**：外层长文件分段只按输入侧时长切段，输入段不会因为输出倍率变大而缩短；现有显存预检也按输入帧数估算，没有按放大后的输出工作集收紧。指定**4×**时长时，单个外层段的输出可达约**8分钟（480秒，48kHz约2304万帧）**。按当前GPU路径的显存经验模型外推到这一输出规模，峰值需求约**24GiB**（这是模型估算，不是实测峰值；会受曲目、分段位置、驱动与缓存等影响）。这已超过16GB显卡的物理显存，实际运行可能显存不足/OOM。**现行版本暂未修复该问题**，不要把“自动分段”当作高倍率长文件的安全保证；处理此类素材前请先评估显存，并保留原始文件。
-- 当前预编译Release是**CPU-only、Windows x64**；GPU需自行从源码安装/构建。CPU版比GPU慢（上表），请按素材长度预留时间。
+- 当前预编译Release是**CPU-only、Windows x64**；GPU需自行从源码安装/构建。CPU版比GPU慢（上表），请按素材长度预留时间。**v0.1.0预编译包未重打**，其内部仍是旧的46活动带CPU路径；当前仓库源码的CPU统一路径需要重新打包才会进入exe。
 - 新版`gpu2pipe`默认覆盖**双声道、采样率≥44.1kHz、时长倍率≥1**；其他配置由界面回退旧后端。
+- 当前统一CPU路径支持1–2声道（与默认GPU路径的声道范围一致，且额外支持单声道、任意倍率/变调）；>2声道暂回退到旧的串行CPU路径（原46带算法），尚未统一。GPU的极低频线性支路与CPU一样不做cleanup/EQ。
 - `R=1.2、pitch=0` 是听测最多的金标准路径；通用倍率/变调支路经数值与流程验证，但不对所有素材/参数承诺同等听感优势。
 - Opus只允许输入采样率<88.2kHz；AAC纯质量VBR q3为FFmpeg实验性模式，实际码率不固定，请试听验收。
 - 长文件分段做20ms等功率交叉淡化，使用了逐段RMS/全长FFT，与“整首一次处理”**不是逐样点等价**；极短素材的实际音高/时长受整数帧取整影响更大。
-- GPU路径的front/decompose保持float64，其余部分混合精度；与CPU输出不完全逐bit一致。GPU失败不会偷偷回退CPU，界面会明确报错。
+- CPU与GPU现在共用带表和cleanup/EQ数值口径；由于CPU FFT与cuFFT的末位舍入，PCM24仍可能有个位LSB差异，不承诺逐字节一致（实测差异见加速章节）。GPU失败不会偷偷回退CPU，界面会明确报错。
 - 这是v0.1.0初版，算法/接口仍可能改进；原始素材请自行备份。
 
 ## 许可与第三方

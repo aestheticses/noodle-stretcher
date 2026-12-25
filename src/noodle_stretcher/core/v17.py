@@ -894,7 +894,20 @@ def process_wav(input_path, output_path, verbose=True,
     先带限上采样到48000Hz，再全程48000Hz处理并输出48000Hz。
     pitch≠0 时流程末端按 L→M 做一次带限变调重采样。
     输出峰值 >1 时对所有样点乘同一增益，归一到 0 dBFS。返回输出信息字典。
+
+    当前 CPU 主线（1–2 声道）委托 gpu2pipe.process_wav_cpu_gpu_style()：
+    与默认 GPU gpu2pipe 共用 H46 合并带表、极低频线性支路及 GPU 同式 cleanup/EQ。
+    >2 声道没有 GPU 对应布局，保留旧的46带串行 CPU 路径。
     """
+    if device not in ("cpu", "gpu"):
+        raise ValueError("device 必须是 cpu 或 gpu")
+    # 统一 CPU 主线：1–2 声道走 gpu2pipe 的纯 CPU 数值实现（固定 H46 合并频带、
+    # 极低频线性支路、GPU 同式 cleanup/EQ）。>2 声道没有 GPU 对应路径，保留旧串行路径。
+    if device == "cpu" and int(sf.info(str(input_path)).channels) <= 2:
+        from ..gpu.gpu2pipe import process_wav_cpu_gpu_style
+        return process_wav_cpu_gpu_style(
+            input_path, output_path, ratio=ratio,
+            pitch_semitones=pitch_semitones, verbose=verbose)
     input_data, fs_read = sf.read(input_path, always_2d=True, dtype="float64")
     n_input, nch = input_data.shape
     if n_input < 1:
@@ -919,8 +932,6 @@ def process_wav(input_path, output_path, verbose=True,
     plan = plan_controls(n, fs_int, ratio, pitch_semitones)
     out_frames = plan.frames_out
     core_frames = plan.frames_core
-    if device not in ("cpu", "gpu"):
-        raise ValueError("device 必须是 cpu 或 gpu")
     if device == "gpu" and plan.needs_core:
         try:
             import torch as _torch_probe

@@ -21,9 +21,12 @@ RMS、峰值与逐带累加保持float64。cleanup频率响应LRU跨声道用CUD
 EQ gain在worker启动后预热。批处理用
 --batch-manifest（JSON数组）同一进程连续处理，复用torch/CUDA上下文。
 
-本模块是桌面界面和命令行默认使用的 GPU 后端。当前默认流程只覆盖
-双声道、io_mode=direct、ratio>=1；CPU参考基线用 decomp_mode="fused2"（旧默认），
-仍可显式选择。gpu8/gpu8stack/gpu8full/gpu4full/gpu4pipe保留为历史对照。
+本模块是桌面界面和命令行默认使用的 GPU 后端，也为正式 CPU 主线（1–2 声道）提供
+纯 CPU 的 gpu2pipe 数值实现：`v17.process_wav(device="cpu")` 调用
+`process_wav_cpu_gpu_style()` → `decomp_mode="fused2"`。CPU 与默认 GPU 路径共用
+固定 H46 合并带表、极低频线性支路、逐带能量校正以及 GPU 同式的 float32 cleanup/EQ；
+CPU 侧不导入 torch/CUDA。当前 GPU 默认流程只覆盖双声道、io_mode=direct、ratio>=1。
+gpu8/gpu8stack/gpu8full/gpu4full/gpu4pipe保留为历史对照。
 """
 from __future__ import annotations
 
@@ -35,6 +38,7 @@ import pickle
 import queue
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import uuid
@@ -2233,7 +2237,7 @@ def _channel_stream_finalize(rt, ch, active, target, xch, fs, low_records,
              input_energy_eq_min=round(min(band_gain.values()), 6),
              input_energy_eq_max=round(max(band_gain.values()), 6),
              input_energy_eq_bands=len(band_gain), streamed=True)
-    high = v17.apply_power_equalizer(y, fs)
+    high = _apply_power_equalizer_cpu_gpu_style(y, fs)
     return {"ch": int(ch), "high": high, "low": low}
 
 
@@ -2455,7 +2459,7 @@ def _channel_synthesis_finalize(rt, ch, active, target, xch, fs, low_records,
              input_energy_eq_max=round(max(band_gain.values()), 6),
              input_energy_eq_bands=len(band_gain), streamed=True,
              synthesis_stage=True)
-    high = v17.apply_power_equalizer(y, fs)
+    high = _apply_power_equalizer_cpu_gpu_style(y, fs)
     return {"ch": int(ch), "high": high, "low": low}
 
 
@@ -2985,8 +2989,8 @@ def _cleanup_sos_and_edge(lo, hi, fs):
     return sos, 3 * ntaps
 
 
-def _cleanup_task(rt, raw_paths, out_path, lo, hi, fs, ch, k):
-    """无前向盘的零相位 cleanup：前向块暂存在本任务内存，再倒序做反向滤波。
+def _cleanup_task_sosfilt_legacy(rt, raw_paths, out_path, lo, hi, fs, ch, k):
+    """旧 CPU 时域 sosfilt 清理实现，仅保留作历史诊断，不再被正式路径调用。
 
     与旧两遍逐块接续 sosfilt 同序（同一块、同一state、同一舍入），省去整条 .fwd
     的写入/回读，也不多做一遍前向滤波。临时缓冲按块保存在cleanup任务内，任务结束
@@ -3106,6 +3110,114 @@ def _cleanup_task(rt, raw_paths, out_path, lo, hi, fs, ch, k):
             "power": energy_out / total if total else 0.0}
 
 
+def _cpu_gpu_cleanup_gain(sos, nfft):
+    """CPU 版 GPU cleanup 增益：float64 复数多项式求 |H_sos|^2，结果存 float32。"""
+    w = np.arange(nfft // 2 + 1, dtype=np.float64) * (2.0 * math.pi / nfft)
+    z = np.exp(-1j * w)
+    gain = np.ones(nfft // 2 + 1, dtype=np.float64)
+    for row in np.asarray(sos, dtype=np.float64):
+        b0, b1, b2, a0, a1, a2 = map(float, row)
+        num = b0 + b1 * z + b2 * z * z
+        den = a0 + a1 * z + a2 * z * z
+        gain *= ((num.real * num.real + num.imag * num.imag)
+                 / np.maximum(den.real * den.real + den.imag * den.imag, 1e-300))
+    return gain.astype(np.float32)
+
+
+def _fft_cleanup_cpu(x, lo, hi, fs):
+    """CPU 版 GPU 频域 cleanup：同奇镜像延拓、同 float32 响应、同幅频平方。
+
+    与 `_fft_cleanup_gpu` 同式；不依赖 torch/CUDA，供 CPU 主线与 CPU-only 构建使用。
+    cuFFT 与 CPU FFT 的末位舍入可能不同，结果在 float32 精度内一致。
+    """
+    x = np.asarray(x, dtype=np.float32)
+    total = int(x.size)
+    sos, edge = _cleanup_sos_and_edge(lo, hi, fs)
+    if sos is None or edge == 0 or total < 64:
+        return x, {"filtered": False, "edge": int(edge), "fft_len": total}
+    pad = min(max(int(edge), 4096), max(0, total // 4))
+    prefix = np.float32(2.0) * x[0] - x[1:pad + 1][::-1]
+    suffix = np.float32(2.0) * x[-1] - x[-(pad + 1):-1][::-1]
+    padded = np.concatenate((prefix, x, suffix)).astype(np.float32, copy=False)
+    nfft = 1 << max(0, (int(padded.size) - 1).bit_length())
+    gain = _cpu_gpu_cleanup_gain(sos, nfft)
+    spec = np.fft.rfft(padded, n=nfft) * gain
+    y = np.fft.irfft(spec, n=nfft)[pad:pad + total].astype(np.float32, copy=False)
+    return y, {"filtered": True, "edge": int(edge), "fft_len": int(nfft),
+               "pad": int(pad), "pad_kind": "odd_reflection"}
+
+
+def _apply_power_equalizer_cpu_gpu_style(y, fs):
+    """CPU 仿 GPU 后 EQ：float32 FFT、同表同增益、RMS 用 float64 计算。"""
+    y64 = np.asarray(y, dtype=np.float64)
+    n = int(y64.size)
+    if n == 0:
+        return y64.copy()
+    table = v17.load_eq_table()
+    freqs = np.fft.rfftfreq(n, 1.0 / float(fs))
+    gain_db = np.interp(freqs, table[:, 0], table[:, 1], left=0.0, right=0.0)
+    gain = (10.0 ** (gain_db / 20.0)).astype(np.float32)
+    out = np.fft.irfft(np.fft.rfft(y64.astype(np.float32)) * gain, n=n).astype(np.float32, copy=False)
+    rms_before = float(np.linalg.norm(y64) / math.sqrt(n))
+    rms_after = float(np.linalg.norm(out.astype(np.float64)) / math.sqrt(n))
+    if rms_before > 0.0 and rms_after > 0.0:
+        out = (out * np.float32(rms_before / rms_after)).astype(np.float32, copy=False)
+    return out.astype(np.float64)
+
+
+def _cleanup_task(rt, raw_paths, out_path, lo, hi, fs, ch, k):
+    """CPU 主线 cleanup：按 GPU 路径的频域 float32 数值口径处理并落盘 float64。"""
+    t0 = time.perf_counter()
+    c0 = time.thread_time()
+    memory_input = bool(raw_paths) and isinstance(raw_paths[0], np.ndarray)
+    if memory_input:
+        raw_items = [np.asarray(a, dtype=np.float32).ravel() for a in raw_paths]
+        total = int(sum(int(a.size) for a in raw_items))
+        x = (raw_items[0] if len(raw_items) == 1 else
+             np.concatenate(raw_items) if raw_items else np.zeros(0, dtype=np.float32))
+        raw_items = None
+    else:
+        raw_items = [str(p) for p in raw_paths]
+        sizes = [Path(p).stat().st_size // 8 for p in raw_items]
+        total = int(sum(sizes))
+        pieces = []
+        for p, n in zip(raw_items, sizes):
+            a = np.fromfile(p, dtype="<f8", count=n)
+            if a.size != n:
+                raise RuntimeError("short raw %s" % p)
+            pieces.append(a.astype(np.float32, copy=False))
+        x = (pieces[0] if len(pieces) == 1 else
+             np.concatenate(pieces) if pieces else np.zeros(0, dtype=np.float32))
+        pieces = None
+    if int(x.size) != total:
+        raise RuntimeError("bad cleanup sizes")
+    cleaned, cmeta = _fft_cleanup_cpu(x, lo, hi, fs)
+    del x
+    y64 = cleaned.astype(np.float64, copy=False)
+    out_path = Path(out_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    y64.tofile(str(out_path))
+    if not memory_input:
+        for p in raw_items:
+            try:
+                os.remove(p)
+            except OSError:
+                pass
+    power = float(np.dot(y64, y64) / total) if total else 0.0
+    rt.event("cleanup_done", ch=ch, k=k, worker=threading.current_thread().name,
+             frames=total, seconds=round(time.perf_counter() - t0, 3),
+             wall_s=round(time.perf_counter() - t0, 6),
+             cpu_s=round(time.thread_time() - c0, 6),
+             unbounded=not math.isfinite(hi), raw_in_memory=memory_input,
+             cleanup_impl="cpu_emulated_gpu_fft_zerophase_butterworth_magnitude_squared",
+             fft_len=int(cmeta.get("fft_len", total)),
+             pad=int(cmeta.get("pad", 0)),
+             filtered=bool(cmeta.get("filtered", False)))
+    return {"path": str(out_path), "frames": total,
+            "edge": int(cmeta.get("edge", 0)),
+            "seconds": time.perf_counter() - t0, "power": power}
+
+
 def _cleanup_worker(rt, raw_paths, out_path, lo, hi, fs, ch, k, band_slots):
     _pin_worker_thread(rt, "tile")
     try:
@@ -3155,7 +3267,7 @@ def _accumulate_channel(rt, ch, active, target, xch, fs, run_dir):
              input_energy_eq_min=round(min(band_gain.values()), 6),
              input_energy_eq_max=round(max(band_gain.values()), 6),
              input_energy_eq_bands=len(band_gain))
-    return v17.apply_power_equalizer(y, fs)
+    return _apply_power_equalizer_cpu_gpu_style(y, fs)
 
 
 def _accumulate_low(rt, ch, records, target):
@@ -4022,6 +4134,29 @@ def process_wav_lab(input_path, output_path, ratio=1.2, pitch_semitones=0.0,
             print("[lab] written %s format=%s direct_from_pcm=True peak=%.9f bytes=%d" %
                   (output_path, output_format, post, int(Path(output_path).stat().st_size)),
                   file=sys.stderr)
+    return info
+
+
+def process_wav_cpu_gpu_style(input_path, output_path, ratio=1.2,
+                              pitch_semitones=0.0, verbose=True):
+    """正式 CPU 入口：纯 CPU 运行与默认 GPU 路径同式的 gpu2pipe 数值管线。
+
+    1–2 声道：CPU tiled 参考路径（fused2），固定 H46 合并频带、极低频线性支路、
+    GPU 同式 float32 cleanup/EQ，以及同一逐带能量校正；不导入或初始化 CUDA。
+    临时文件放在目标文件同盘目录，结束后自动清理。
+    """
+    probe = sf.info(str(input_path))
+    if int(probe.channels) not in (1, 2):
+        raise ValueError("CPU统一路径只支持1/2声道；当前%d声道" % int(probe.channels))
+    parent = Path(output_path).resolve().parent
+    parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".noodle_stretcher_cpu_", dir=str(parent)) as td:
+        info = process_wav_lab(
+            input_path, output_path, ratio=ratio, pitch_semitones=pitch_semitones,
+            workdir=td, keep_work=False, verbose=verbose, io_mode="direct",
+            decomp_mode="fused2", long_mode="full")
+    info["device"] = "cpu"
+    info["cpu_numeric"] = "gpu2pipe_float32_emulation"
     return info
 
 

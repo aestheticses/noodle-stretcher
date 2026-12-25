@@ -14,7 +14,7 @@
 每个样本四个版本：**8个MP3 + 8个MP4**（另已上传为GitHub官方附件，供README的小播放按钮指向）。
 
 - `*_original.mp3` / `.mp4`：原声（仅转成同一监听编码；时长不变）
-- `*_slci_tsm.mp3` / `.mp4`：本项目当前 V17 CPU 路径，FLAC PCM24 母版转码
+- `*_slci_tsm.mp3` / `.mp4`：本项目发布时 V17 CPU 路径（旧的46活动带实现），FLAC PCM24 母版转码
 - `*_rubberband_r3.mp3` / `.mp4`：Rubber Band Library 4.0.0 的 **R3 (finer)** 引擎
 - `*_ffmpeg_atempo.mp3` / `.mp4`：FFmpeg 9.0.2 `atempo` 滤波器
 
@@ -25,7 +25,7 @@
 ## 公平条件
 
 - **任务相同**：时长倍率 R=1.2、pitch=0、不要求变调；输出时长严格 `round(1.2×N)` 帧。
-- **本项目**：`core.v17.process_wav(..., ratio=1.2, pitch_semitones=0, device="cpu")`，V17金标准路径，H46频带，FLAC PCM24。
+- **本项目**：这批试听附件在源码统一 CPU/GPU 频带前生成，母版来自旧 V17 CPU 路径；帧规格与对照流程不变。当前源码的 `core.v17.process_wav(..., device="cpu")` 已改为统一的 H46 合并频带（44条SLCI活动带 + 1条低频线性支路），重新生成时不会与这批旧母版逐样点相同。
 - **Rubber Band**：官方预编译 `rubberband-r3.exe` 4.0.0，`-t 1.2`（R3 finer engine），频率比1；WAV PCM16，帧数与目标完全一致。
 - **FFmpeg**：`ffmpeg-win-x86_64-v9.0.2.exe`，`-af atempo=0.8333333333333334`（输出时间×1.2），PCM float。atempo 的自然输出比目标短：Pop短344帧、氛围人声短465帧；按原实验的等长做法在末尾补零到精确目标帧数（均为不足0.04%的尾差）。
 - **统一响度**：先计算原声、SLCI-TSM、Rubber Band、FFmpeg 四版整体RMS，取最小值的0.95倍作为共同目标（留少量余量以免峰值过载），四版乘各自标量增益到完全相同RMS：
@@ -39,7 +39,7 @@
 只示意单文件；两首素材同理，氛围人声第2步不加任何变调处理。
 
 ```powershell
-# 本项目当前V17（默认CPU；也可加 --device gpu 走纯torch旧后端）
+# 本项目当前CPU主线（内部走统一gpu2pipe纯CPU数值路径；旧试听附件由更新前的V17 CPU生成）
 python -m noodle_stretcher.core.v17 Pop_ORIG.wav pop_v17.flac --ratio 1.2 --pitch 0 --device cpu
 
 # Rubber Band Library 4.0.0 R3

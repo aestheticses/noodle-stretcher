@@ -5,11 +5,13 @@
 """不依赖 GPU/桌面的轻量回归测试：python -m unittest discover -s tests -v"""
 from __future__ import annotations
 
+import math
 import unittest
 from pathlib import Path
 
 from noodle_stretcher.core import v17
 from noodle_stretcher.export.audio import OUTPUT_FORMAT_SPECS, opus_input_rate_allowed
+from noodle_stretcher.gpu import gpu2pipe
 
 
 class PackageSmokeTest(unittest.TestCase):
@@ -31,6 +33,17 @@ class PackageSmokeTest(unittest.TestCase):
         self.assertEqual(OUTPUT_FORMAT_SPECS["opus"]["complexity"], 9)
         self.assertEqual(OUTPUT_FORMAT_SPECS["aac"]["quality"], 3)
         self.assertIsNone(OUTPUT_FORMAT_SPECS["aac"]["bitrate"])
+
+    def test_cpu_uses_same_merged_h46_band_table_as_gpu(self):
+        edges = gpu2pipe._fixed_band_edges()
+        self.assertEqual(len(edges), 46)          # 45段 = 44活动带 + 1低频支路
+        self.assertEqual(len(edges) - 2, 44)
+        self.assertEqual(edges[0], 0.0)
+        self.assertAlmostEqual(edges[1], 28.284271247461902, places=12)
+        self.assertAlmostEqual(edges[2], 56.568542494923804, places=12)
+        self.assertNotIn(20.0, edges)
+        self.assertNotIn(40.0, edges)
+        self.assertTrue(math.isinf(edges[-1]))
 
 
 if __name__ == "__main__":
