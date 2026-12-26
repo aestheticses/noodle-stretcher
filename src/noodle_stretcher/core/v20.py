@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 
 import numpy as np
 
@@ -35,11 +36,16 @@ def _make_band_edges():
 
 
 V20_BAND_EDGES = _make_band_edges()
+V20_WORKERS = int(os.environ.get("V20_WORKERS", "8"))
 
 
-def stretch_signal_v20_components(data, fs, target_frames, verbose=False):
+def stretch_signal_v20_components(data, fs, target_frames, verbose=False,
+                                  workers=None):
+    if workers is None:
+        workers = V20_WORKERS
     return v19.stretch_signal_v19_components(
-        data, fs, target_frames, verbose=verbose, edges=V20_BAND_EDGES)
+        data, fs, target_frames, verbose=verbose, edges=V20_BAND_EDGES,
+        workers=int(workers))
 
 
 def process_wav(input_path, output_path, ratio=1.038, pitch_semitones=0.0,

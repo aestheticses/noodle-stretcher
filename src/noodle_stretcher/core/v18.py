@@ -9,12 +9,14 @@ import argparse
 import json
 import math
 import sys
+import threading
 import time
 from collections import OrderedDict
 from fractions import Fraction
 from pathlib import Path
 
 import numpy as np
+import scipy.fft as _sfft
 from scipy import signal as _sp_signal
 import soundfile as sf
 
@@ -38,8 +40,10 @@ K_INS_MULTI = 5
 # 缓存未加 up 增益的 h（resample_poly 内部自己乘 up）即可逐样本等价提速。
 _RESAMPLE_FIR_CACHE = OrderedDict()
 _RESAMPLE_FIR_CACHE_MAX = 1024
+_RESAMPLE_FIR_LOCK = threading.Lock()
 _CLEANUP_COS_CACHE = OrderedDict()
 _CLEANUP_COS_CACHE_MAX = 2
+_CLEANUP_COS_LOCK = threading.Lock()
 # 简化版 V18 的分段间隔：段目标长度 = SIMPLE_SEGMENT_SECONDS*fs + T_s。
 # 2026-12-26 用户为对比气声顺滑度，可临时调成 0.01（默认仍 0.1）。
 SIMPLE_SEGMENT_SECONDS = 0.1
@@ -588,15 +592,16 @@ def _v18_cleanup_gain_cos(sos, nfft):
     不再对4个二阶节各算多次复数乘加；数值与复数路径仅差 float64 舍入。
     """
     M = int(nfft) // 2 + 1
-    x = _CLEANUP_COS_CACHE.get(int(nfft))
-    if x is None:
-        w = np.arange(M, dtype=np.float64) * (2.0 * math.pi / float(nfft))
-        x = np.cos(w)
-        if len(_CLEANUP_COS_CACHE) >= _CLEANUP_COS_CACHE_MAX:
-            _CLEANUP_COS_CACHE.popitem(last=False)
-        _CLEANUP_COS_CACHE[int(nfft)] = x
-    else:
-        _CLEANUP_COS_CACHE.move_to_end(int(nfft))
+    with _CLEANUP_COS_LOCK:
+        x = _CLEANUP_COS_CACHE.get(int(nfft))
+        if x is None:
+            w = np.arange(M, dtype=np.float64) * (2.0 * math.pi / float(nfft))
+            x = np.cos(w)
+            if len(_CLEANUP_COS_CACHE) >= _CLEANUP_COS_CACHE_MAX:
+                _CLEANUP_COS_CACHE.popitem(last=False)
+            _CLEANUP_COS_CACHE[int(nfft)] = x
+        else:
+            _CLEANUP_COS_CACHE.move_to_end(int(nfft))
     gain = np.ones(M, dtype=np.float64)
     for row in np.asarray(sos, dtype=np.float64):
         b0, b1, b2, a0, a1, a2 = map(float, row)
@@ -634,8 +639,8 @@ def _fft_cleanup_cpu_cached(x, lo, hi, fs, cache):
         gain = _v18_cleanup_gain_cos(sos, nfft)
         if cache is not None:
             cache[key] = gain
-    spec = np.fft.rfft(padded, n=nfft) * gain
-    y = np.fft.irfft(spec, n=nfft)[pad:pad + total].astype(np.float32, copy=False)
+    spec = _sfft.rfft(padded, n=nfft) * gain
+    y = _sfft.irfft(spec, n=nfft)[pad:pad + total].astype(np.float32, copy=False)
     return y, {"filtered": True, "edge": int(edge), "fft_len": int(nfft),
                "pad": int(pad), "pad_kind": "odd_reflection"}
 
@@ -1199,17 +1204,18 @@ def _v18_resample_bandlimited_cached(x, target, axis=0):
         y = x.copy()
     else:
         key = (up, down)
-        h = _RESAMPLE_FIR_CACHE.get(key)
-        if h is None:
-            max_rate = max(up, down)
-            h = _sp_signal.firwin(
-                2 * 10 * max_rate + 1, 1.0 / max_rate,
-                window=("kaiser", 5.0))
-            if len(_RESAMPLE_FIR_CACHE) >= _RESAMPLE_FIR_CACHE_MAX:
-                _RESAMPLE_FIR_CACHE.popitem(last=False)
-            _RESAMPLE_FIR_CACHE[key] = h
-        else:
-            _RESAMPLE_FIR_CACHE.move_to_end(key)
+        with _RESAMPLE_FIR_LOCK:
+            h = _RESAMPLE_FIR_CACHE.get(key)
+            if h is None:
+                max_rate = max(up, down)
+                h = _sp_signal.firwin(
+                    2 * 10 * max_rate + 1, 1.0 / max_rate,
+                    window=("kaiser", 5.0))
+                if len(_RESAMPLE_FIR_CACHE) >= _RESAMPLE_FIR_CACHE_MAX:
+                    _RESAMPLE_FIR_CACHE.popitem(last=False)
+                _RESAMPLE_FIR_CACHE[key] = h
+            else:
+                _RESAMPLE_FIR_CACHE.move_to_end(key)
         y = _sp_signal.resample_poly(x, up, down, axis=axis, window=h)
     m = int(y.shape[axis])
     if m > target:

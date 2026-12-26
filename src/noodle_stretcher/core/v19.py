@@ -12,11 +12,13 @@
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import math
 import sys
 import time
 
 import numpy as np
+import scipy.fft as _sfft
 
 from . import v17, v18
 from ..gpu import gpu2pipe
@@ -211,7 +213,8 @@ def stretch_band_v19(x, fs, target_frames, lo_hz, hi_hz):
     return y[:, 0]
 
 
-def stretch_signal_v19_components(data, fs, target_frames, verbose=False, edges=None):
+def stretch_signal_v19_components(data, fs, target_frames, verbose=False, edges=None,
+                                    workers=1):
     """双声道联合的 H46 分带→V19→cleanup/逐带能量→整声道 EQ。"""
     data = np.asarray(data, dtype=np.float64)
     if data.ndim != 2:
@@ -220,6 +223,10 @@ def stretch_signal_v19_components(data, fs, target_frames, verbose=False, edges=
     T = int(target_frames)
     if edges is None:
         edges = gpu2pipe._fixed_band_edges()
+    if int(workers or 1) > 1:
+        return _stretch_signal_v19_components_parallel(
+            data, fs, target_frames, verbose=verbose, edges=edges,
+            workers=int(workers))
     last = len(edges) - 1
     freqs = np.fft.rfftfreq(N, 1.0 / float(fs))
     df = gpu2pipe.STANDARD_BAND_FS / float(N)
@@ -230,9 +237,9 @@ def stretch_signal_v19_components(data, fs, target_frames, verbose=False, edges=
     low_out = np.empty((T, nc), dtype=np.float64)
     for ch in range(nc):
         xch = data[:, ch]
-        X = np.fft.rfft(xch)
+        X = _sfft.rfft(xch)
         h = v17._highpass_mask(freqs, edges[1], df, nyq, widths[1])
-        zp = np.fft.irfft(X * h, n=N)
+        zp = _sfft.irfft(X * h, n=N)
         Xs.append(X)
         zprevs.append(zp)
         low = xch - zp
@@ -246,7 +253,7 @@ def stretch_signal_v19_components(data, fs, target_frames, verbose=False, edges=
             h = v17._highpass_mask(freqs, edges[k + 1], df, nyq, widths[k + 1])
             bands = np.empty((N, nc), dtype=np.float64)
             for ch in range(nc):
-                zn = np.fft.irfft(Xs[ch] * h, n=N)
+                zn = _sfft.irfft(Xs[ch] * h, n=N)
                 bands[:, ch] = zprevs[ch] - zn
                 zprevs[ch] = zn
             del h
@@ -276,6 +283,88 @@ def stretch_signal_v19_components(data, fs, target_frames, verbose=False, edges=
             print("[v19] band %d/%d done %.1fs"
                   % (k, last - 1, time.perf_counter() - t0),
                   file=sys.stderr, flush=True)
+    high = np.empty_like(acc)
+    for ch in range(nc):
+        rms_in = float(np.sqrt(np.mean(data[:, ch] * data[:, ch])))
+        rms_raw = float(np.sqrt(np.mean(acc[:, ch] * acc[:, ch])))
+        if rms_in > 0.0 and rms_raw > 0.0:
+            acc[:, ch] *= rms_in / rms_raw
+        high[:, ch] = gpu2pipe._apply_power_equalizer_cpu_gpu_style(acc[:, ch], fs)
+    return high, low_out
+
+
+def _stretch_signal_v19_components_parallel(data, fs, target_frames, verbose,
+                                              edges, workers):
+    """V20用的线程并行外层。
+
+    每个worker处理一组交错的活动带（k = 1+w, 1+w+workers,...），各自按
+    频带升序累加到线程本地acc，最后按worker编号顺序相加，保证结果确定。
+    每个频带独立做 irfft(X*(H_k-H_{k+1}))（实数FFT线性性），省掉全局z链。
+    相比顺序telescoping仍是一次irfft/带/声道；scipy.fft比np.fft快数倍。
+    """
+    N, nc = data.shape
+    T = int(target_frames)
+    last = len(edges) - 1
+    freqs = np.fft.rfftfreq(N, 1.0 / float(fs))
+    df = gpu2pipe.STANDARD_BAND_FS / float(N)
+    widths = _v19_transition_widths(edges, df)
+    nyq = float(fs) / 2.0
+    t0 = time.perf_counter()
+    Xs = []
+    low_out = np.empty((T, nc), dtype=np.float64)
+    for ch in range(nc):
+        xch = data[:, ch]
+        X = _sfft.rfft(xch)
+        h = v17._highpass_mask(freqs, edges[1], df, nyq, widths[1])
+        zp = _sfft.irfft(X * h, n=N)
+        Xs.append(X)
+        low = xch - zp
+        low_out[:, ch] = v17._resample_linear(low, T)
+        del h, low
+    del zp
+
+    def worker(w):
+        acc_w = np.zeros((T, nc), dtype=np.float64)
+        local_cleanup_cache = {}
+        for k in range(1 + w, last, workers):
+            hlo = v17._highpass_mask(freqs, edges[k], df, nyq, widths[k])
+            hhi = v17._highpass_mask(freqs, edges[k + 1], df, nyq,
+                                     widths[k + 1])
+            hlo -= hhi
+            del hhi
+            bands = np.empty((N, nc), dtype=np.float64)
+            for ch in range(nc):
+                bands[:, ch] = _sfft.irfft(Xs[ch] * hlo, n=N)
+            del hlo
+            if np.any(bands != 0.0):
+                y = stretch_band_v19_joint(bands, fs, T, edges[k], edges[k + 1])
+                for ch in range(nc):
+                    in_power = float(np.dot(bands[:, ch], bands[:, ch]) / max(1, N))
+                    cleaned, _ = v18._fft_cleanup_cpu_cached(
+                        y[:, ch].astype(np.float32), edges[k], edges[k + 1],
+                        fs, local_cleanup_cache)
+                    yclean = cleaned.astype(np.float64, copy=False)
+                    out_power = float(np.dot(yclean, yclean) / max(1, yclean.size))
+                    gain = 1.0
+                    if out_power > 0.0 and in_power > 0.0:
+                        ratio = in_power / out_power
+                        if ratio > 0.0 and math.isfinite(ratio):
+                            gain = min(max(math.sqrt(ratio), 10.0 ** (-12.0 / 20.0)),
+                                       10.0 ** (12.0 / 20.0))
+                    acc_w[:, ch] += yclean * gain
+                    del cleaned, yclean
+                del y
+            del bands
+        return acc_w
+
+    with ThreadPoolExecutor(max_workers=workers) as ex:
+        futs = [ex.submit(worker, w) for w in range(workers)]
+        acc = futs[0].result()
+        for f in futs[1:]:
+            acc += f.result()
+    if verbose:
+        print("[v19] parallel bands done workers=%d elapsed=%.1fs"
+              % (workers, time.perf_counter() - t0), file=sys.stderr, flush=True)
     high = np.empty_like(acc)
     for ch in range(nc):
         rms_in = float(np.sqrt(np.mean(data[:, ch] * data[:, ch])))
