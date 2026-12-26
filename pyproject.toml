@@ -8,8 +8,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "noodle-stretcher"
-version = "0.2.0"
-description = "音乐拉面师傅 — SLCI-TSM 子带局部周期插值时间尺度修正算法与桌面界面"
+version = "1.0.0"
+description = "音乐拉面师傅 V1 — 左右独立、正反自然周期零缩放时间伸缩与桌面界面"
 readme = "README.md"
 requires-python = ">=3.10"
 license = "MPL-2.0"
@@ -35,4 +35,4 @@ package-dir = { "" = "src" }
 where = ["src"]
 
 [tool.setuptools.package-data]
-noodle_stretcher = ["core/*.csv"]
+noodle_stretcher = ["core/*.csv", "core/*.npz"]

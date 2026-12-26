@@ -1,4 +1,4 @@
-"""V21-free：左右声道独立事件、整自然周期零缩放插入/删除、时间误差定位。"""
+"""V1：左右声道独立事件、整自然周期零缩放插入/删除、时间误差定位。"""
 from __future__ import annotations
 
 import os
@@ -8,10 +8,10 @@ import unittest
 import numpy as np
 import soundfile as sf
 
-from noodle_stretcher.core import v18, v19, v20, v21_free
+from noodle_stretcher.core import v18, v19, v20, v1
 
 
-class V21FreeTest(unittest.TestCase):
+class V1Test(unittest.TestCase):
     def test_independent_channels_insert_exact_natural_periods(self):
         fs = 48000
         n = 24000
@@ -20,8 +20,8 @@ class V21FreeTest(unittest.TestCase):
         L = 0.2 * np.sin(2 * np.pi * 440.0 * t + 0.1) + 0.01 * np.sin(2 * np.pi * 1234 * t)
         R = 0.18 * np.sin(2 * np.pi * 587.3 * t + 0.7) + 0.01 * np.sin(2 * np.pi * 987 * t)
         T = int(round(1.2 * n))
-        pL = v21_free.plan_events_v21_free(L, T)
-        pR = v21_free.plan_events_v21_free(R, T)
+        pL = v1.plan_events_v1(L, T)
+        pR = v1.plan_events_v1(R, T)
         self.assertEqual(pL["kind"], "insert")
         self.assertEqual(pR["kind"], "insert")
         # 当前默认：时间误差超过当前自然周期的一半才触发（整数比较2*err>N*c）。
@@ -30,12 +30,12 @@ class V21FreeTest(unittest.TestCase):
         self.assertEqual(pL["tolerance_rule"], "half_current_natural_period")
         self.assertEqual(pR["tolerance_rule"], "half_current_natural_period")
         # 旧零阈值规则仍可经开关切回，且确实使用另一套判据。
-        old_rule = v21_free.V21_FREE_TRIGGER_RULE
-        v21_free.V21_FREE_TRIGGER_RULE = "zero_sign"
+        old_rule = v1.V1_TRIGGER_RULE
+        v1.V1_TRIGGER_RULE = "zero_sign"
         try:
-            pz = v21_free.plan_events_v21_free(L, T)
+            pz = v1.plan_events_v1(L, T)
         finally:
-            v21_free.V21_FREE_TRIGGER_RULE = old_rule
+            v1.V1_TRIGGER_RULE = old_rule
         self.assertEqual(pz["trigger_rule"], "zero_sign")
         self.assertEqual(pz["tolerance"], 0.0)
         self.assertEqual(pz["tolerance_rule"], "sign_of_exact_integer_time_error")
@@ -55,10 +55,10 @@ class V21FreeTest(unittest.TestCase):
         # 单带核心绝不调用 v18 带限重采样（插入副本没有缩放，也没有末端整带微重采样）。
         orig = v18._v18_resample_bandlimited_cached
         def boom(*a, **k):
-            raise AssertionError("v21_free band core must not resample")
+            raise AssertionError("v1 band core must not resample")
         v18._v18_resample_bandlimited_cached = boom
         try:
-            y = v21_free.stretch_band_v21_free(L, T)
+            y = v1.stretch_band_v1(L, T)
             self.assertEqual(y.shape, (T,))
             self.assertTrue(np.isfinite(y).all())
             # 每个 inserted copy 与源自然周期逐样本相同，且位于按插入位移推得的位置。
@@ -79,15 +79,15 @@ class V21FreeTest(unittest.TestCase):
             # 同一立体声输入按声道独立输出，等于各声道单独跑核心。
             x2 = np.stack([L, R], axis=1)[:6000]
             T2 = int(round(1.2 * len(x2)))
-            joint = v21_free.stretch_band_v21_free_joint(x2, fs, T2, 300.0, 6000.0)
+            joint = v1.stretch_band_v1_joint(x2, fs, T2, 300.0, 6000.0)
             self.assertTrue(np.array_equal(joint[:, 0],
-                                           v21_free.stretch_band_v21_free(
+                                           v1.stretch_band_v1(
                                                x2[:, 0], T2,
-                                               dither_seed=v21_free.V21_FREE_DITHER_SEED)))
+                                               dither_seed=v1.V1_DITHER_SEED)))
             self.assertTrue(np.array_equal(joint[:, 1],
-                                           v21_free.stretch_band_v21_free(
+                                           v1.stretch_band_v1(
                                                x2[:, 1], T2,
-                                               dither_seed=v21_free.V21_FREE_DITHER_SEED + 1)))
+                                               dither_seed=v1.V1_DITHER_SEED + 1)))
         finally:
             v18._v18_resample_bandlimited_cached = orig
 
@@ -97,7 +97,7 @@ class V21FreeTest(unittest.TestCase):
         t = np.arange(n) / fs
         x = 0.2 * np.sin(2 * np.pi * 440 * t + 0.1) + 0.01 * np.sin(2 * np.pi * 1234 * t)
         T = int(round(0.8 * n))
-        p = v21_free.plan_events_v21_free(x, T)
+        p = v1.plan_events_v1(x, T)
         self.assertEqual(p["kind"], "delete")
         self.assertGreater(int(p["skip"].sum()), 0)
         skipped_s = p["anchors"][p["skip"]]
@@ -109,7 +109,7 @@ class V21FreeTest(unittest.TestCase):
             raise AssertionError("delete path must not resample")
         v18._v18_resample_bandlimited_cached = boom
         try:
-            y, st = v21_free.stretch_band_v21_free(x, T, return_stats=True)
+            y, st = v1.stretch_band_v1(x, T, return_stats=True)
         finally:
             v18._v18_resample_bandlimited_cached = orig
         # 手写预期：仅整周期原样跳过，末端只裁/补；不做任何重采样。
@@ -146,10 +146,10 @@ class V21FreeTest(unittest.TestCase):
         orig = v19.stretch_band_v19_joint
         orig_std_targets = v20.V20_CORE_BAND_TARGET_FS
         orig_fast_targets = v20.V20_FAST_BAND_TARGET_FS
-        self.assertAlmostEqual(v21_free.V21_FREE_CORE_ADMISSION_RATIO, 0.11)
+        self.assertAlmostEqual(v1.V1_CORE_ADMISSION_RATIO, 0.11)
         # 第55带（3419.8–3623.1Hz）由24k逐出，升到44.1k原生档。
-        self.assertEqual(int(v21_free.V21_FREE_STD_TARGET_FS[54]), 48000)
-        hi, lo = v21_free.stretch_signal_v21_free_components(
+        self.assertEqual(int(v1.V1_STD_TARGET_FS[54]), 48000)
+        hi, lo = v1.stretch_signal_v1_components(
             x, fs, T, verbose=False, workers=2, profile="fast")
         self.assertEqual(hi.shape, (T, 2))
         self.assertEqual(lo.shape, (T, 2))
@@ -159,10 +159,10 @@ class V21FreeTest(unittest.TestCase):
         self.assertIs(v20.V20_CORE_BAND_TARGET_FS, orig_std_targets)
         self.assertIs(v20.V20_FAST_BAND_TARGET_FS, orig_fast_targets)
         with tempfile.TemporaryDirectory() as td:
-            inp = os.path.join(td, "v21free_in.wav")
-            out = os.path.join(td, "v21free_out.flac")
+            inp = os.path.join(td, "v1_in.wav")
+            out = os.path.join(td, "v1_out.flac")
             sf.write(inp, x, fs, subtype="PCM_24")
-            info = v21_free.process_wav(inp, out, ratio=1.2, pitch_semitones=0.0,
+            info = v1.process_wav(inp, out, ratio=1.2, pitch_semitones=0.0,
                                         verbose=False, output_format="flac",
                                         profile="fast")
             y, sr = sf.read(out, dtype="float64", always_2d=True)
@@ -170,7 +170,9 @@ class V21FreeTest(unittest.TestCase):
             self.assertEqual(y.shape, (T, 2))
             self.assertTrue(np.isfinite(y).all())
             self.assertGreater(float(np.sqrt(np.mean(y * y))), 0.01)
-            self.assertEqual(info.get("device"), "cpu_v21_free_perchannel_no_scale")
+            self.assertEqual(info.get("device"), "cpu_v1")
+            self.assertEqual(info.get("version"), "V1")
+            self.assertEqual(info.get("algorithm_label"), "V1")
             self.assertFalse(info.get("stereo_linked"))
             self.assertFalse(info.get("inserted_cycle_scaled"))
             self.assertIs(v19.stretch_band_v19_joint, orig)
@@ -189,9 +191,9 @@ class V21FreeTest(unittest.TestCase):
         t = np.arange(n) / fs
         x = 0.2 * np.sin(2 * np.pi * 440.0 * t + 0.1) + 0.01 * np.sin(2 * np.pi * 1234 * t)
         T = int(round(1.2 * n))
-        p1 = v21_free.plan_events_v21_free(x, T, dither_seed=12345)
-        p2 = v21_free.plan_events_v21_free(x, T, dither_seed=12345)
-        p3 = v21_free.plan_events_v21_free(x, T, dither_seed=12346)
+        p1 = v1.plan_events_v1(x, T, dither_seed=12345)
+        p2 = v1.plan_events_v1(x, T, dither_seed=12345)
+        p3 = v1.plan_events_v1(x, T, dither_seed=12346)
         self.assertTrue(np.array_equal(p1["counts"], p2["counts"]))
         self.assertTrue(np.array_equal(p1["dither_frames"], p2["dither_frames"]))
         self.assertFalse(np.array_equal(p1["dither_frames"], p3["dither_frames"]))
@@ -200,12 +202,12 @@ class V21FreeTest(unittest.TestCase):
         self.assertTrue(np.all(p1["dither_frames"] < 1.0))
         self.assertLessEqual(np.max(np.abs(p1["dither_frames"])), 0.1)
         self.assertFalse(np.array_equal(p1["counts"], p3["counts"]))
-        old_mode = v21_free.V21_FREE_DITHER_MODE
-        v21_free.V21_FREE_DITHER_MODE = "off"
+        old_mode = v1.V1_DITHER_MODE
+        v1.V1_DITHER_MODE = "off"
         try:
-            p0 = v21_free.plan_events_v21_free(x, T)
+            p0 = v1.plan_events_v1(x, T)
         finally:
-            v21_free.V21_FREE_DITHER_MODE = old_mode
+            v1.V1_DITHER_MODE = old_mode
         self.assertTrue(np.all(p0["dither_frames"] == 0.0))
         self.assertFalse(np.array_equal(p1["counts"], p0["counts"]))
 
@@ -221,14 +223,14 @@ class V21FreeTest(unittest.TestCase):
         quiet_gap = (14400, 33600)
         for ratio in (1.2, 0.8):
             T = int(round(ratio * n))
-            p = v21_free.plan_events_v21_free(x, T)
+            p = v1.plan_events_v1(x, T)
             self.assertEqual(p["silence_gap_count"], 1)
             self.assertGreaterEqual(p["silence_gap_min_samples"], 4)
             self.assertGreaterEqual(p["gap_starts"][0], quiet_gap[0])
             self.assertLessEqual(p["gap_ends"][0], quiet_gap[1] + 1)
             # 静音前后两个活动岛各自成周期，没有一个周期跨过0.4 s静音平台。
             self.assertLess(int(p["periods"].max()), 2 * p["typical_period"])
-            y, st = v21_free.stretch_band_v21_free(x, T, return_stats=True)
+            y, st = v1.stretch_band_v1(x, T, return_stats=True)
             self.assertEqual(y.shape, (T,))
             self.assertTrue(np.isfinite(y).all())
             self.assertEqual(st["silence_gap_count"], 1)
@@ -252,7 +254,7 @@ class V21FreeTest(unittest.TestCase):
                 self.assertGreater(d0, p["gap_starts"][0])
                 self.assertLessEqual(d0 + dlen, p["gap_ends"][0])
                 self.assertTrue(np.all(np.abs(x[d0:d0 + dlen]) <=
-                                       np.max(np.abs(x)) * v21_free.V21_FREE_SILENCE_REL))
+                                       np.max(np.abs(x)) * v1.V1_SILENCE_REL))
 
 
 if __name__ == "__main__":

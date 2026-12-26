@@ -26,6 +26,7 @@ a = Analysis(
         "noodle_stretcher.core.v18",
         "noodle_stretcher.core.v19",
         "noodle_stretcher.core.v20",
+        "noodle_stretcher.core.v1",
         "scipy.fft",
         "scipy.signal",
         "noodle_stretcher.core.long_cuts",

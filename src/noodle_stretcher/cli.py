@@ -4,7 +4,7 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-"""统一入口：无参数启动桌面界面；内部子命令供界面和冻结 exe 调用。"""
+"""统一入口：V1命令行后端已接入；现有桌面界面暂保留旧后端，待性能优化后再切V1。"""
 from __future__ import annotations
 
 import os
@@ -14,6 +14,10 @@ import sys
 def main(argv=None):
     argv = list(sys.argv if argv is None else argv)
     args = argv[1:]
+    if args and args[0] == "--backend-v1":
+        from noodle_stretcher.core.v1 import main as backend_v1_main
+        return backend_v1_main(args[1:])
+    # 现有界面/旧冻结包暂继续使用以下旧后端；V1界面接入待性能优化后单独进行。
     if args and args[0] == "--backend":
         from noodle_stretcher.core.v17 import main as backend_main
         return backend_main(args[1:])

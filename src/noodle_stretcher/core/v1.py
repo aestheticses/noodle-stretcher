@@ -1,4 +1,4 @@
-"""V21（用户定义的新事件算法）：左右独立 + 纯累计时间误差 + 零周期缩放。
+"""V1（正式对外版本，由原V21-free事件算法晋升）：左右独立 + 累计时间误差 + 零周期缩放。
 
 与 V19/V20 的核心区别（只换事件计划/装配，其他 V20 表与后处理沿用）：
 1. **左右声道不再对齐，正向/反向周期都可作事件**：每个声道用自己的全部
@@ -18,14 +18,14 @@
    - 默认 `half_period`：R>1 当 ``2*err_num > N*period``（误差>当前自然周期一半）
      就原样插入当前整周期，每插一份误差减 ``period``；R<1 对称地
      ``2*err_num < −N*period``（输出超前超过半周期）就删掉当前整周期。
-   - 兼容旧规则 `zero_sign`（设环境变量 `V21_FREE_TRIGGER_RULE=zero_sign`）：
+   - 兼容旧规则 `zero_sign`（设环境变量 `V1_TRIGGER_RULE=zero_sign`）：
      R>1 仅 `err_num>0` 插，R<1仅 `err_num<0` 删。
    阈值用了当前周期的半长，短周期会比长周期更容易触发（这是本规则的代价，
    实测对比见交接文档）。没有固定每5周期规则、无最大余数分配。
    默认再给**归一化帧误差**加确定性均匀抖动 d∈(-0.1,+0.1)帧：比较用
    `err_num + N*d`（不是给整数分子直接加±1）；每声道固定种子独立流
-   （base seed+ch）。`V21_FREE_DITHER_MODE=off`可关；种子/幅度可经
-   `V21_FREE_DITHER_SEED`/`V21_FREE_DITHER_AMPLITUDE`覆盖。
+   （base seed+ch）。`V1_DITHER_MODE=off`可关；种子/幅度可经
+   `V1_DITHER_SEED`/`V1_DITHER_AMPLITUDE`覆盖。
    没有 V17 的固定“每5周期/每组”、没有“按块补齐总长”的最大余数分配。
 5. **整数取整余量只在末端处理**：事件全做完后的自然长度若与 T 差少量帧，
    只允许在输出末尾裁剪或补零；绝不重采样相邻周期/整带。
@@ -38,11 +38,12 @@
 保留 V20 不变的部分：H46 / V20 87带等频带边界、六区核心降采样、每个自然
 周期只升采样一次的六区累加、固定逐带增益、cleanup、逐声道 RMS 恢复、后EQ、
 低通互补支路（0–首边界仍是 V20 的线性时间插值）以及末端条件升调/输入升采样。
-**V21-free 自己的六区核心准入系数为0.11**（V20原0.22再降50%）：带的上界
+**V1 自己的六区核心准入系数为0.11**（V20原0.22再降50%）：带的上界
 须 <= 0.11×目标核心采样率才准入该低rate区，否则升到更高rate；standard有
 31条带、fast有13条带因此升档（例：standard第55带 3.42–3.62kHz 由24k升到
-44.1k原生）。只覆盖 V21-free 运行期间的 v20 目标表，退出即恢复，不改V20默认。
-当前没有接入 V21 第二阶段的 tile spool，也没有改 V20 的默认入口。
+44.1k原生）。只覆盖 V1 运行期间的 v20 目标表，退出即恢复，不改V20默认。
+V1是UI/CLI唯一对外算法版本；内部复用v17–v20的频带/渲染数学库（旧版本不再作为
+可选后端对外暴露）。V21阶段的tile spool仍只是内部历史实验，不接入V1默认路径。
 """
 from __future__ import annotations
 
@@ -56,35 +57,35 @@ import numpy as np
 from . import v17, v18, v19, v20
 
 
-V21_FREE_WORKERS = int(os.environ.get("V21_FREE_WORKERS", "8"))
-V21_FREE_SILENCE_REL = 1e-8  # 同 V18：相对带峰值低于 -160 dB 视为静音
-V21_FREE_TRIGGER_RULE = os.environ.get("V21_FREE_TRIGGER_RULE", "half_period")
-if V21_FREE_TRIGGER_RULE not in ("half_period", "zero_sign"):
-    raise ValueError("V21_FREE_TRIGGER_RULE must be half_period or zero_sign")
+V1_WORKERS = int(os.environ.get("V1_WORKERS", "8"))
+V1_SILENCE_REL = 1e-8  # 同 V18：相对带峰值低于 -160 dB 视为静音
+V1_TRIGGER_RULE = os.environ.get("V1_TRIGGER_RULE", "half_period")
+if V1_TRIGGER_RULE not in ("half_period", "zero_sign"):
+    raise ValueError("V1_TRIGGER_RULE must be half_period or zero_sign")
 # 归一化误差（帧）上的确定性均匀抖动：默认 d∈(-0.1,+0.1) 帧，比较 err_num + N*d。
-# 每个声道用固定种子的独立流；关掉用 V21_FREE_DITHER_MODE=off。
-V21_FREE_DITHER_MODE = os.environ.get("V21_FREE_DITHER_MODE", "uniform")
-if V21_FREE_DITHER_MODE not in ("uniform", "off"):
-    raise ValueError("V21_FREE_DITHER_MODE must be uniform or off")
-V21_FREE_DITHER_SEED = int(os.environ.get("V21_FREE_DITHER_SEED", "20261227"))
-V21_FREE_DITHER_AMPLITUDE = float(os.environ.get("V21_FREE_DITHER_AMPLITUDE", "0.1"))
+# 每个声道用固定种子的独立流；关掉用 V1_DITHER_MODE=off。
+V1_DITHER_MODE = os.environ.get("V1_DITHER_MODE", "uniform")
+if V1_DITHER_MODE not in ("uniform", "off"):
+    raise ValueError("V1_DITHER_MODE must be uniform or off")
+V1_DITHER_SEED = int(os.environ.get("V1_DITHER_SEED", "20261227"))
+V1_DITHER_AMPLITUDE = float(os.environ.get("V1_DITHER_AMPLITUDE", "0.1"))
 # 六区核心的大区准入：带的上界 <= ratio × 目标核心采样率才准入该低rate区。
-# V20原为0.22；V21-free本轮按要求再降50% → 0.11（更多带升到高采样率核心）。
+# V20原为0.22；V1本轮按要求再降50% → 0.11（更多带升到高采样率核心）。
 # 可用环境变量覆盖以做对照；不影响 v20 自己的默认表。
-V21_FREE_CORE_ADMISSION_RATIO = float(
-    os.environ.get("V21_FREE_CORE_ADMISSION_RATIO", "0.11"))
-V21_FREE_CORE_RATES = (8000, 9600, 12000, 16000, 24000)
+V1_CORE_ADMISSION_RATIO = float(
+    os.environ.get("V1_CORE_ADMISSION_RATIO", "0.11"))
+V1_CORE_RATES = (8000, 9600, 12000, 16000, 24000)
 
 
 def make_core_target_fs(edges, admission_ratio=None):
     """按准入系数生成与V20同格式的逐带核心目标采样率（最低合格档，否则48000）。"""
     if admission_ratio is None:
-        admission_ratio = V21_FREE_CORE_ADMISSION_RATIO
+        admission_ratio = V1_CORE_ADMISSION_RATIO
     out = []
     for k in range(1, len(edges) - 1):
         hi = float(edges[k + 1])
         rate = 48000
-        for cand in V21_FREE_CORE_RATES:
+        for cand in V1_CORE_RATES:
             if hi <= float(admission_ratio) * cand:
                 rate = cand
                 break
@@ -92,8 +93,8 @@ def make_core_target_fs(edges, admission_ratio=None):
     return np.asarray(out, dtype=np.int32)
 
 
-V21_FREE_STD_TARGET_FS = make_core_target_fs(v20.V20_BAND_EDGES)
-V21_FREE_FAST_TARGET_FS = make_core_target_fs(v20.V20_FAST_BAND_EDGES)
+V1_STD_TARGET_FS = make_core_target_fs(v20.V20_BAND_EDGES)
+V1_FAST_TARGET_FS = make_core_target_fs(v20.V20_FAST_BAND_EDGES)
 
 
 def _quiet_runs_at_least(quiet, min_len):
@@ -107,7 +108,7 @@ def _quiet_runs_at_least(quiet, min_len):
     return st[keep], en[keep]
 
 
-def plan_events_v21_free(x, target_frames, dither_seed=None):
+def plan_events_v1(x, target_frames, dither_seed=None):
     """单声道单带的纯时间误差事件计划（不缩放、不重采样）。
 
     返回 dict；insert 时 counts 为每个锚点原样复制的份数，delete 时 skip 为跳过标记。
@@ -118,18 +119,18 @@ def plan_events_v21_free(x, target_frames, dither_seed=None):
     """
     x = np.asarray(x, dtype=np.float64)
     if x.ndim != 1:
-        raise ValueError("plan_events_v21_free expects 1-D signal")
+        raise ValueError("plan_events_v1 expects 1-D signal")
     N = int(x.size)
     T = int(target_frames)
     if N < 1 or T < 1:
         raise ValueError("x and target_frames must be non-empty")
-    rule = V21_FREE_TRIGGER_RULE
-    seed = V21_FREE_DITHER_SEED if dither_seed is None else int(dither_seed)
+    rule = V1_TRIGGER_RULE
+    seed = V1_DITHER_SEED if dither_seed is None else int(dither_seed)
     plan = {"N": N, "T": T, "ratio": T / float(N), "silence_gap_count": 0,
             "trigger_rule": rule,
-            "dither_mode": V21_FREE_DITHER_MODE,
+            "dither_mode": V1_DITHER_MODE,
             "dither_seed": seed,
-            "dither_amplitude_frames": V21_FREE_DITHER_AMPLITUDE,
+            "dither_amplitude_frames": V1_DITHER_AMPLITUDE,
             "dither_units": "frames (added to err_num/N as err_num + N*dither)",
             "tolerance": 0.0 if rule == "zero_sign" else "period/2",
             "tolerance_rule": ("sign_of_exact_integer_time_error" if rule == "zero_sign"
@@ -142,7 +143,7 @@ def plan_events_v21_free(x, target_frames, dither_seed=None):
         # 全零数字静音：任何长度都由零组成，直接给目标长度的零，无需事件。
         plan.update(kind="silence_all", natural_len=N)
         return plan
-    quiet = np.abs(x) <= scale * V21_FREE_SILENCE_REL
+    quiet = np.abs(x) <= scale * V1_SILENCE_REL
     x_clean = np.where(quiet, 0.0, x)
     cz, upfull = v18.zero_crossings(x_clean)
     if cz.size < 4:
@@ -163,7 +164,7 @@ def plan_events_v21_free(x, target_frames, dither_seed=None):
     plan["silence_gap_count"] = ng
     plan["typical_period"] = typical_period
     plan["silence_gap_min_samples"] = int(gap_min)
-    plan["silence_rel_threshold"] = V21_FREE_SILENCE_REL
+    plan["silence_rel_threshold"] = V1_SILENCE_REL
     if ng:
         # 从长静音平台处切断：自然周期只在非静音活动岛的内部寻找，绝不跨静音取周期。
         a_list = []
@@ -205,10 +206,10 @@ def plan_events_v21_free(x, target_frames, dither_seed=None):
     periods = (ends - anchors).astype(np.int64)
     m = int(anchors.size)
     plan["rising_anchor"] = rising
-    if V21_FREE_DITHER_MODE == "uniform" and V21_FREE_DITHER_AMPLITUDE != 0.0:
+    if V1_DITHER_MODE == "uniform" and V1_DITHER_AMPLITUDE != 0.0:
         rng = np.random.Generator(np.random.PCG64(int(seed)))
-        dither = rng.uniform(-abs(V21_FREE_DITHER_AMPLITUDE),
-                             abs(V21_FREE_DITHER_AMPLITUDE), size=m)
+        dither = rng.uniform(-abs(V1_DITHER_AMPLITUDE),
+                             abs(V1_DITHER_AMPLITUDE), size=m)
     else:
         dither = np.zeros(m, dtype=np.float64)
     plan["dither_frames"] = dither
@@ -320,7 +321,7 @@ def _endpoint_fit(out, T):
     return np.pad(out, (0, T - n), mode="constant")
 
 
-def _assemble_plan_v21_free(x, plan):
+def _assemble_plan_v1(x, plan):
     """按计划把原样整自然周期插入/跳过；只做原样复制，绝不重采样。"""
     x = np.asarray(x, dtype=np.float64)
     N = int(x.size)
@@ -406,15 +407,15 @@ def _assemble_plan_v21_free(x, plan):
     else:
         raise ValueError("unknown event plan kind: %r" % kind)
     if op != natural_len:
-        raise RuntimeError("v21_free natural length mismatch: %d != %d" %
+        raise RuntimeError("v1 natural length mismatch: %d != %d" %
                            (op, natural_len))
     return _endpoint_fit(out, T)
 
 
-def stretch_band_v21_free(x, target_frames, return_stats=False, dither_seed=None):
+def stretch_band_v1(x, target_frames, return_stats=False, dither_seed=None):
     """单声道单带：纯自然周期整块插/删 + 末端裁/补，无任何周期缩放。"""
-    plan = plan_events_v21_free(x, target_frames, dither_seed=dither_seed)
-    y = _assemble_plan_v21_free(x, plan)
+    plan = plan_events_v1(x, target_frames, dither_seed=dither_seed)
+    y = _assemble_plan_v1(x, plan)
     if not return_stats:
         return y
     kind = plan["kind"]
@@ -442,7 +443,7 @@ def stretch_band_v21_free(x, target_frames, return_stats=False, dither_seed=None
     }
 
 
-def stretch_band_v21_free_joint(x, fs, target_frames, lo_hz, hi_hz):
+def stretch_band_v1_joint(x, fs, target_frames, lo_hz, hi_hz):
     """替换 v19.stretch_band_v19_joint 的 V20 兼容单带入口。
 
     x 是 (Nds, nc)。对每个声道独立跑 plan/assemble；两声道不做任何同步。
@@ -456,20 +457,20 @@ def stretch_band_v21_free_joint(x, fs, target_frames, lo_hz, hi_hz):
     out = np.empty((int(target_frames), nc), dtype=np.float64)
     for ch in range(nc):
         # 每个声道用独立但可复现的抖动流（固定基准种子 + 声道号）。
-        out[:, ch] = stretch_band_v21_free(
-            x[:, ch], target_frames, dither_seed=V21_FREE_DITHER_SEED + ch)
+        out[:, ch] = stretch_band_v1(
+            x[:, ch], target_frames, dither_seed=V1_DITHER_SEED + ch)
     return out
 
 
 @contextmanager
-def _v21_free_core():
+def _v1_core():
     """只在本次调用内：换事件核心 + 换更严格的六区核心采样率准入表。"""
     orig_joint = v19.stretch_band_v19_joint
     orig_std = v20.V20_CORE_BAND_TARGET_FS
     orig_fast = v20.V20_FAST_BAND_TARGET_FS
-    v19.stretch_band_v19_joint = stretch_band_v21_free_joint
-    v20.V20_CORE_BAND_TARGET_FS = V21_FREE_STD_TARGET_FS
-    v20.V20_FAST_BAND_TARGET_FS = V21_FREE_FAST_TARGET_FS
+    v19.stretch_band_v19_joint = stretch_band_v1_joint
+    v20.V20_CORE_BAND_TARGET_FS = V1_STD_TARGET_FS
+    v20.V20_FAST_BAND_TARGET_FS = V1_FAST_TARGET_FS
     try:
         yield
     finally:
@@ -478,12 +479,12 @@ def _v21_free_core():
         v20.V20_FAST_BAND_TARGET_FS = orig_fast
 
 
-def stretch_signal_v21_free_components(data, fs, target_frames, verbose=False,
+def stretch_signal_v1_components(data, fs, target_frames, verbose=False,
                                         workers=None, profile="standard"):
-    """V21-free 核心：临时替换 V19 的单带核心，其余完全复用 V20 流程。"""
+    """V1 核心：临时替换 V19 的单带核心，其余完全复用 V20 流程。"""
     if workers is None:
-        workers = V21_FREE_WORKERS
-    with _v21_free_core():
+        workers = V1_WORKERS
+    with _v1_core():
         return v20.stretch_signal_v20_components(
             data, fs, target_frames, verbose=verbose, workers=int(workers),
             profile=profile)
@@ -491,33 +492,35 @@ def stretch_signal_v21_free_components(data, fs, target_frames, verbose=False,
 
 def process_wav(input_path, output_path, ratio=1.2, pitch_semitones=0.0,
                 verbose=True, output_format="flac", profile="standard"):
-    """整文件入口：仅换事件核心为 V21-free，V20 外层/保存/低通支路不变。"""
-    with _v21_free_core():
+    """整文件入口：仅换事件核心为 V1，V20 外层/保存/低通支路不变。"""
+    with _v1_core():
         info = v20.process_wav(
             input_path, output_path, ratio=ratio, pitch_semitones=pitch_semitones,
             verbose=verbose, output_format=output_format, profile=profile)
     info = dict(info)
-    info["device"] = "cpu_v21_free_perchannel_no_scale"
-    info["event_core"] = "v21_free"
+    info["version"] = "V1"
+    info["algorithm_label"] = "V1"
+    info["device"] = "cpu_v1"
+    info["event_core"] = "v1"
     info["stereo_linked"] = False
     info["inserted_cycle_scaled"] = False
     info["post_delete_neighbor_resampled"] = False
     info["event_threshold"] = ("zero_sign_of_exact_integer_time_error"
-                                if V21_FREE_TRIGGER_RULE == "zero_sign"
+                                if V1_TRIGGER_RULE == "zero_sign"
                                 else "half_current_natural_period")
-    info["trigger_rule"] = V21_FREE_TRIGGER_RULE
-    info["core_admission_ratio"] = V21_FREE_CORE_ADMISSION_RATIO
+    info["trigger_rule"] = V1_TRIGGER_RULE
+    info["core_admission_ratio"] = V1_CORE_ADMISSION_RATIO
     info["anchor_mode"] = "all_rising_and_falling_zero_crossings"
-    info["dither_mode"] = V21_FREE_DITHER_MODE
-    info["dither_seed"] = V21_FREE_DITHER_SEED
-    info["dither_amplitude_frames"] = V21_FREE_DITHER_AMPLITUDE
+    info["dither_mode"] = V1_DITHER_MODE
+    info["dither_seed"] = V1_DITHER_SEED
+    info["dither_amplitude_frames"] = V1_DITHER_AMPLITUDE
     info["dither_per_channel_seed"] = "base_seed + channel_index"
     return info
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(
-        description="V21-free：左右独立事件、整自然周期原样插入/删除、零重采样")
+        description="V1：左右独立事件、整自然周期原样插入/删除、零重采样")
     ap.add_argument("input")
     ap.add_argument("output")
     ap.add_argument("--ratio", type=float, default=1.2)
