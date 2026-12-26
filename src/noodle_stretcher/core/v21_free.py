@@ -19,6 +19,11 @@
    没有 V17 的固定“每5周期/每组”、没有“按块补齐总长”的最大余数分配。
 5. **整数取整余量只在末端处理**：事件全做完后的自然长度若与 T 差少量帧，
    只允许在输出末尾裁剪或补零；绝不重采样相邻周期/整带。
+6. **长静音平台兜底（V18 同思路）**：以该带峰值为基准低于 -160 dB
+   （`1e-8`）的连续静音平台，长度 >= 一个典型自然周期（中位数，至少4帧）
+   就切断活动岛，过零点只在活动岛内找。平台绝不参与自然周期插入/删除：
+   R>1 按累计时间误差在平台起点补零，R<1 只从平台末尾删零；不复制/删除
+   跨静音的巨大假周期，也不缩放平台邻接的有声周期。全零带直接输出T个零。
 
 保留 V20 不变的部分：H46 / V20 87带等频带边界、六区核心降采样、每个自然
 周期只升采样一次的六区累加、固定逐带增益、cleanup、逐声道 RMS 恢复、后EQ、
@@ -28,6 +33,7 @@
 from __future__ import annotations
 
 import argparse
+import math
 import os
 
 import numpy as np
@@ -36,11 +42,27 @@ from . import v17, v18, v19, v20
 
 
 V21_FREE_WORKERS = int(os.environ.get("V21_FREE_WORKERS", "8"))
+V21_FREE_SILENCE_REL = 1e-8  # 同 V18：相对带峰值低于 -160 dB 视为静音
+
+
+def _quiet_runs_at_least(quiet, min_len):
+    """返回 boolean quiet 数组中长度 >= min_len 的连续 True 区间 [start,end)。"""
+    if quiet.size == 0:
+        return np.empty(0, dtype=np.int64), np.empty(0, dtype=np.int64)
+    d = np.diff(np.r_[np.int8(0), quiet.astype(np.int8), np.int8(0)])
+    st = np.flatnonzero(d == 1).astype(np.int64)
+    en = np.flatnonzero(d == -1).astype(np.int64)
+    keep = (en - st) >= int(min_len)
+    return st[keep], en[keep]
+
+
 def plan_events_v21_free(x, target_frames):
     """单声道单带的纯时间误差事件计划（不缩放、不重采样）。
 
     返回 dict；insert 时 counts 为每个锚点原样复制的份数，delete 时 skip 为跳过标记。
     anchors/ends/periods 都是该声道自己过零点的自然周期，不读另一声道。
+    长静音平台不进入 anchors：insert 放 gap_zero_insert（只补零），
+    delete 放 gap_delete_start/len（只删静音样本）。
     """
     x = np.asarray(x, dtype=np.float64)
     if x.ndim != 1:
@@ -49,33 +71,95 @@ def plan_events_v21_free(x, target_frames):
     T = int(target_frames)
     if N < 1 or T < 1:
         raise ValueError("x and target_frames must be non-empty")
-    plan = {"N": N, "T": T, "ratio": T / float(N)}
+    plan = {"N": N, "T": T, "ratio": T / float(N), "silence_gap_count": 0,
+            "tolerance": 0.0,
+            "tolerance_rule": "sign_of_exact_integer_time_error"}
     if T == N:
         plan.update(kind="identity", natural_len=N)
         return plan
-    cz, _ = v18.zero_crossings(x)
+    scale = float(np.max(np.abs(x)))
+    if scale == 0.0:
+        # 全零数字静音：任何长度都由零组成，直接给目标长度的零，无需事件。
+        plan.update(kind="silence_all", natural_len=N)
+        return plan
+    quiet = np.abs(x) <= scale * V21_FREE_SILENCE_REL
+    x_clean = np.where(quiet, 0.0, x)
+    cz, _ = v18.zero_crossings(x_clean)
     if cz.size < 4:
-        # 无可用自然周期：不做任何重采样；只在末端裁/补。
+        # 全带无可用自然周期（近似直流/极稀疏）：不做整带重采样，只末端裁/补。
         plan.update(kind="fallback_endpoint", natural_len=N)
         return plan
     rr = np.arange(0, int(cz.size) - 2, 2, dtype=np.int64)
     if rr.size == 0:
         plan.update(kind="fallback_endpoint", natural_len=N)
         return plan
-    anchors = cz[rr].astype(np.int64)
-    ends = cz[rr + 2].astype(np.int64)
+    # 典型自然周期用全带中位数（长静音跨接的少数巨大“周期”不扰动中位数）。
+    typical_period = float(np.median((cz[rr + 2] - cz[rr]).astype(np.float64)))
+    # 长静音平台：连续低于 -160 dB 的样本数 >= 一个典型自然周期（至少4帧）。
+    gap_min = max(4, int(math.ceil(typical_period)))
+    gap_starts, gap_ends = _quiet_runs_at_least(quiet, gap_min)
+    ng = int(gap_starts.size)
+    plan["silence_gap_count"] = ng
+    plan["typical_period"] = typical_period
+    plan["silence_gap_min_samples"] = int(gap_min)
+    plan["silence_rel_threshold"] = V21_FREE_SILENCE_REL
+    if ng:
+        # 从长静音平台处切断：自然周期只在非静音活动岛的内部寻找，绝不跨静音取周期。
+        a_list = []
+        e_list = []
+        pos = 0
+        regions = []
+        for gs, ge in zip(gap_starts.tolist(), gap_ends.tolist()):
+            if gs > pos:
+                regions.append((pos, gs))
+            pos = ge
+        if pos < N:
+            regions.append((pos, N))
+        for rs, re_ in regions:
+            if re_ - rs < 2:
+                continue
+            czl, _ = v18.zero_crossings(x_clean[rs:re_])
+            if czl.size < 4:
+                continue
+            rrl = np.arange(0, int(czl.size) - 2, 2, dtype=np.int64)
+            if rrl.size == 0:
+                continue
+            al = rs + czl[rrl].astype(np.int64)
+            el = rs + czl[rrl + 2].astype(np.int64)
+            a_list.append(al)
+            e_list.append(el)
+        if not a_list:
+            # 只有稀疏活动孤岛/静音：没有完整自然周期可走，整带仅末端裁/补。
+            plan.update(kind="fallback_endpoint", natural_len=N)
+            return plan
+        anchors = np.concatenate(a_list)
+        ends = np.concatenate(e_list)
+    else:
+        anchors = cz[rr].astype(np.int64)
+        ends = cz[rr + 2].astype(np.int64)
     periods = (ends - anchors).astype(np.int64)
     m = int(anchors.size)
     R = T / float(N)
-    plan["tolerance"] = 0.0
-    plan["tolerance_rule"] = "sign_of_exact_integer_time_error"
+    gap_starts = gap_starts.astype(np.int64, copy=False)
+    gap_ends = gap_ends.astype(np.int64, copy=False)
     if R > 1.0:
         delta = 0  # 已插入 - 已删除；插入分支只用正数
         inserted = 0
         counts = np.zeros(m, dtype=np.int32)
+        gap_zero = np.zeros(ng, dtype=np.int64)
+        gi = 0
         for i in range(m):
             a = int(anchors[i])
             c = int(periods[i])
+            # 位于本自然周期之前的长静音平台：原平台保留，只按当前累计时间误差补零。
+            while gi < ng and int(gap_starts[gi]) < a:
+                e_gap = int(gap_ends[gi])
+                err_end_num = T * e_gap - N * (e_gap + delta)
+                if err_end_num > 0:
+                    z = (err_end_num + N - 1) // N  # ceil，使静音后不再落后
+                    gap_zero[gi] = z
+                    delta += z
+                gi += 1
             err_num = T * a - N * (a + delta)  # = N*err，精确整数
             k = 0
             while err_num > 0:
@@ -84,24 +168,63 @@ def plan_events_v21_free(x, target_frames):
                 inserted += c
                 err_num -= N * c
             counts[i] = k
+        while gi < ng:
+            e_gap = int(gap_ends[gi])
+            err_end_num = T * e_gap - N * (e_gap + delta)
+            if err_end_num > 0:
+                z = (err_end_num + N - 1) // N
+                gap_zero[gi] = z
+                delta += z
+            gi += 1
         plan.update(kind="insert", anchors=anchors, ends=ends, periods=periods,
-                    counts=counts, inserted=int(inserted),
-                    natural_len=N + int(inserted))
+                    counts=counts, inserted=int(inserted), gap_zero_insert=gap_zero,
+                    gap_starts=gap_starts, gap_ends=gap_ends,
+                    raw_zero_inserted=int(gap_zero.sum()),
+                    natural_len=N + int(inserted) + int(gap_zero.sum()))
     else:
         delta = 0  # 负数，等于 -removed
         removed = 0
         skip = np.zeros(m, dtype=bool)
+        gap_delete_start = np.full(ng, -1, dtype=np.int64)
+        gap_delete_len = np.zeros(ng, dtype=np.int64)
+        gi = 0
         for i in range(m):
             a = int(anchors[i])
             c = int(periods[i])
+            # 长静音平台：只允许删掉平台内部最末尾的静音样本；不碰相邻有声周期。
+            while gi < ng and int(gap_starts[gi]) < a:
+                e_gap = int(gap_ends[gi])
+                err_end_num = T * e_gap - N * (e_gap + delta)
+                if err_end_num < 0:
+                    d = min(int(gap_ends[gi] - gap_starts[gi]),
+                            int((-err_end_num + N // 2) // N))
+                    if d > 0:
+                        gap_delete_start[gi] = e_gap - d
+                        gap_delete_len[gi] = d
+                        delta -= d
+                gi += 1
             err_num = T * a - N * (a + delta)
             if err_num < 0:
                 skip[i] = True
                 delta -= c
                 removed += c
+        while gi < ng:
+            e_gap = int(gap_ends[gi])
+            err_end_num = T * e_gap - N * (e_gap + delta)
+            if err_end_num < 0:
+                d = min(int(gap_ends[gi] - gap_starts[gi]),
+                        int((-err_end_num + N // 2) // N))
+                if d > 0:
+                    gap_delete_start[gi] = e_gap - d
+                    gap_delete_len[gi] = d
+                    delta -= d
+            gi += 1
         plan.update(kind="delete", anchors=anchors, ends=ends, periods=periods,
                     skip=skip, removed=int(removed),
-                    natural_len=N - int(removed))
+                    gap_starts=gap_starts, gap_ends=gap_ends,
+                    gap_delete_start=gap_delete_start, gap_delete_len=gap_delete_len,
+                    raw_deleted=int(gap_delete_len.sum()),
+                    natural_len=N - int(removed) - int(gap_delete_len.sum()))
     return plan
 
 
@@ -124,6 +247,8 @@ def _assemble_plan_v21_free(x, plan):
     kind = plan["kind"]
     if kind == "identity":
         return x.copy()
+    if kind == "silence_all":
+        return np.zeros(T, dtype=np.float64)
     if kind == "fallback_endpoint":
         return _endpoint_fit(x, T)
     anchors, ends = plan["anchors"], plan["ends"]
@@ -133,33 +258,60 @@ def _assemble_plan_v21_free(x, plan):
     op = 0
     if kind == "insert":
         counts = plan["counts"]
+        gap_zero = plan["gap_zero_insert"]
+        gap_starts = plan["gap_starts"]
+        nat_idx = np.nonzero(counts)[0]
+        gap_idx = np.nonzero(gap_zero)[0]
+        ni = gi = 0
         src = 0
-        for i in range(int(anchors.size)):
-            k = int(counts[i])
-            if k <= 0:
-                continue
-            z = int(anchors[i])
-            c = int(periods[i])
-            if z > src:
-                n = z - src
-                out[op:op + n] = x[src:z]
-                op += n
-            cyc = x[z:z + c]
-            for _ in range(k):
-                out[op:op + c] = cyc
-                op += c
-            src = z
+        # 合并两类插入：长静音平台补零 / 自然周期原样副本；同位置时补零先。
+        while ni < nat_idx.size or gi < gap_idx.size:
+            nat_pos = int(anchors[nat_idx[ni]]) if ni < nat_idx.size else N + 1
+            gap_pos = int(gap_starts[gap_idx[gi]]) if gi < gap_idx.size else N + 1
+            if gap_pos <= nat_pos:
+                pos = gap_pos
+                if pos > src:
+                    n = pos - src
+                    out[op:op + n] = x[src:pos]
+                    op += n
+                z = int(gap_zero[gap_idx[gi]])
+                out[op:op + z] = 0.0
+                op += z
+                src = pos
+                gi += 1
+            else:
+                pos = nat_pos
+                i = int(nat_idx[ni])
+                k = int(counts[i])
+                c = int(periods[i])
+                if pos > src:
+                    n = pos - src
+                    out[op:op + n] = x[src:pos]
+                    op += n
+                cyc = x[pos:pos + c]
+                for _ in range(k):
+                    out[op:op + c] = cyc
+                    op += c
+                src = pos
+                ni += 1
         n = N - src
         out[op:op + n] = x[src:]
         op += n
     elif kind == "delete":
         skip = plan["skip"]
+        del_starts = [anchors[skip]]
+        del_ends = [ends[skip]]
+        gd = plan["gap_delete_len"] > 0
+        if np.any(gd):
+            del_starts.append(plan["gap_delete_start"][gd])
+            del_ends.append(plan["gap_delete_start"][gd] + plan["gap_delete_len"][gd])
+        ds = np.concatenate(del_starts)
+        de = np.concatenate(del_ends)
+        order = np.argsort(ds, kind="stable")
+        ds = ds[order]
+        de = de[order]
         src = 0
-        for i in range(int(anchors.size)):
-            if not bool(skip[i]):
-                continue
-            z = int(anchors[i])
-            e = int(ends[i])
+        for z, e in zip(ds.tolist(), de.tolist()):
             if e <= src:
                 continue
             if z > src:
@@ -189,12 +341,12 @@ def stretch_band_v21_free(x, target_frames, return_stats=False):
         arr = plan["counts"]
         event_count = int(np.count_nonzero(arr))
         copies = int(arr.sum())
-        extra = int(plan["inserted"])
+        extra = int(plan["inserted"]) + int(plan["raw_zero_inserted"])
     elif kind == "delete":
         arr = plan["skip"]
-        event_count = int(np.count_nonzero(arr))
+        event_count = int(np.count_nonzero(arr)) + int(np.count_nonzero(plan["gap_delete_len"]))
         copies = event_count
-        extra = int(plan["removed"])
+        extra = int(plan["removed"]) + int(plan["raw_deleted"])
     else:
         event_count = copies = extra = 0
     return y, {
@@ -203,6 +355,9 @@ def stretch_band_v21_free(x, target_frames, return_stats=False):
         "copies_or_deleted": copies, "extra_or_removed": extra,
         "endpoint_trim": max(0, int(plan["natural_len"]) - int(target_frames)),
         "endpoint_pad": max(0, int(target_frames) - int(plan["natural_len"])),
+        "silence_gap_count": int(plan.get("silence_gap_count", 0)),
+        "raw_zero_inserted": int(plan.get("raw_zero_inserted", 0)),
+        "raw_deleted": int(plan.get("raw_deleted", 0)),
     }
 
 

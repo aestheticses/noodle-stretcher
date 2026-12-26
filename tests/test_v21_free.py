@@ -139,6 +139,51 @@ class V21FreeTest(unittest.TestCase):
             self.assertFalse(info.get("inserted_cycle_scaled"))
             self.assertIs(v19.stretch_band_v19_joint, orig)
 
+    def test_long_silent_plateau_uses_raw_zero_fallback(self):
+        """长静音平台不得被当成跨静音的巨大自然周期复制/删除。"""
+        fs = 48000
+        n = 48000
+        t = np.arange(n) / fs
+        tone = 0.2 * np.sin(2 * np.pi * 440 * t)
+        x = np.zeros(n)
+        x[:14400] = tone[:14400]
+        x[33600:] = tone[33600:]
+        quiet_gap = (14400, 33600)
+        for ratio in (1.2, 0.8):
+            T = int(round(ratio * n))
+            p = v21_free.plan_events_v21_free(x, T)
+            self.assertEqual(p["silence_gap_count"], 1)
+            self.assertGreaterEqual(p["silence_gap_min_samples"], 4)
+            self.assertGreaterEqual(p["gap_starts"][0], quiet_gap[0])
+            self.assertLessEqual(p["gap_ends"][0], quiet_gap[1] + 1)
+            # 静音前后两个活动岛各自成周期，没有一个周期跨过0.4 s静音平台。
+            self.assertLess(int(p["periods"].max()), 2 * p["typical_period"])
+            y, st = v21_free.stretch_band_v21_free(x, T, return_stats=True)
+            self.assertEqual(y.shape, (T,))
+            self.assertTrue(np.isfinite(y).all())
+            self.assertEqual(st["silence_gap_count"], 1)
+            if ratio > 1:
+                # 静音平台只补零：有零插入预算，周期插入数不因静音而爆增。
+                self.assertGreater(int(p["raw_zero_inserted"]), 0)
+                self.assertGreater(int(p["gap_zero_insert"][0]), 0)
+                self.assertLess(int(p["counts"].max()), 3)
+                # 找到平台；输出中补零段必须确实是零。
+                zlen = int(p["gap_zero_insert"][0])
+                # 平台开始前可能已有周期副本；从输出中定位一段连续 >=zlen 的零。
+                zero = np.abs(y) == 0.0
+                runs = np.flatnonzero(np.diff(np.r_[False, zero, False].astype(np.int8)))
+                run_starts, run_ends = runs[0::2], runs[1::2]
+                self.assertTrue(np.any(run_ends - run_starts >= zlen))
+            else:
+                # 压缩时只删平台内部静音样本；所有有声样本原样、按序保留。
+                self.assertGreater(int(p["raw_deleted"]), 0)
+                d0 = int(p["gap_delete_start"][0])
+                dlen = int(p["gap_delete_len"][0])
+                self.assertGreater(d0, p["gap_starts"][0])
+                self.assertLessEqual(d0 + dlen, p["gap_ends"][0])
+                self.assertTrue(np.all(np.abs(x[d0:d0 + dlen]) <=
+                                       np.max(np.abs(x)) * v21_free.V21_FREE_SILENCE_REL))
+
 
 if __name__ == "__main__":
     unittest.main()
