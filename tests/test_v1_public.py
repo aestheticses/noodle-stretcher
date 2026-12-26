@@ -1,7 +1,11 @@
-"""V1公共入口：CLI --backend-v1与run_backend接入；旧界面暂保留旧后端。"""
+"""V1公共入口：CLI --backend-v1与run_backend接入；旧后端标志已移除。"""
 from __future__ import annotations
 
+import sys
+import types
 import unittest
+import io
+from contextlib import redirect_stderr
 from pathlib import Path
 from unittest import mock
 
@@ -17,13 +21,28 @@ class V1PublicEntryTest(unittest.TestCase):
         m.assert_called_once_with(["in.wav", "out.flac", "--ratio", "1.2",
                                    "--pitch", "0", "--profile", "fast"])
 
-    def test_legacy_backend_flags_still_keep_existing_ui_working(self):
-        # 界面这一轮不改，仍使用旧V20/旧GPU入口；不得提前破坏。
-        with mock.patch("noodle_stretcher.core.v20.main", return_value=0) as m:
-            rc = cli.main(["noodle", "--backend-v20", "in.wav", "out.flac",
-                           "--ratio", "1.2", "--pitch", "0", "--profile", "fast"])
-        self.assertEqual(rc, 0)
-        m.assert_called_once()
+    def test_legacy_backend_flags_are_rejected(self):
+        # 旧公开标志全部移除；未知 -- 选项必须返回 2，且不能掉进界面启动。
+        fake_ui = types.ModuleType("noodle_stretcher.ui.studio")
+        fake_ui.main = mock.Mock(return_value=0)
+        for flag in ("--backend", "--backend-v20", "--backend-lab", "--export-audio",
+                     "--no-such-flag"):
+            with self.subTest(flag=flag):
+                with mock.patch.dict(sys.modules, {"noodle_stretcher.ui.studio": fake_ui}):
+                    buf = io.StringIO()
+                    with redirect_stderr(buf):
+                        rc = cli.main(["noodle", flag, "in.wav", "out.flac"])
+                self.assertEqual(rc, 2)
+                self.assertIn("未知参数", buf.getvalue())
+                fake_ui.main.assert_not_called()
+
+    def test_no_args_dispatches_to_ui(self):
+        fake_ui = types.ModuleType("noodle_stretcher.ui.studio")
+        fake_ui.main = mock.Mock(return_value=7)
+        with mock.patch.dict(sys.modules, {"noodle_stretcher.ui.studio": fake_ui}):
+            rc = cli.main(["noodle"])
+        self.assertEqual(rc, 7)
+        fake_ui.main.assert_called_once_with(["noodle"])
 
     def test_run_backend_bat_targets_v1(self):
         bat = Path(cli.__file__).resolve().parents[2] / "run_backend.bat"

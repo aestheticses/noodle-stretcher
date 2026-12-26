@@ -4,24 +4,21 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-"""音乐拉面师傅 · NOODLE STRETCHER —— 暖棕灰圆角界面的 V17 音频拉伸工作台。
+"""音乐拉面师傅 · NOODLE STRETCHER —— 暖棕灰圆角界面的 V1 音频拉伸工作台。
 
 界面只做界面该做的事：
   * 多文件队列（WAV / MP3 / OGG / FLAC / M4A），拖放或点击添加；
-  * CPU / GPU 切换、输出格式（FLAC / Opus 220k VBR c9 / AAC 质量VBR q3）、音高与时长倍率；
+  * V1 单一 CPU 引擎、输出格式（FLAC / Opus 220k VBR c9 / AAC 质量VBR q3）、音高与时长倍率；
   * 目标长度与时长倍率双向联动；
   * 开始 / 中断、输出目录和本地进度状态。
 
-当前CPU按钮走旧V17串行后端；GPU按钮（默认选中）对双声道/输入fs≥44100/
-时长倍率≥1走新版gpu2pipe（float32 tile/cleanup/EQ、front/decompose/累加float64，
-长文件自动外层分段、段间process全释放、EQ前释放、raw float32+shuffle+zstd1），
-其他不支持配置回退旧GPU路径。启动前按“成品＋峰值临时需求”做1.10倍磁盘预检；
-不足时显示提醒并禁用开始。后端始终先生成无损FLAC PCM24母版；Opus/AAC在母版
-成功后异步转码，完成后立即删母版。AAC用原生编码器封装M4A，Opus封装Ogg/Opus。
+V1 是唯一对外算法（左右独立自然周期事件、CPU 多线程）：standard=87活动带、
+核心准入0.11、时间误差抖动±0.1帧；fast=44活动带、准入0.16、关闭时间误差抖动。
+后端由最终 PCM 直接写 FLAC（PCM24）/ Opus(.opus) / AAC(.m4a)，不再经 UI 母版转码。
+启动前按“成品＋临时需求”做1.10倍磁盘预检；不足时显示提醒并禁用开始。
 """
 from __future__ import annotations
 
-import json
 import math
 import os
 import re
@@ -111,12 +108,9 @@ from ..export.audio import OUTPUT_FORMAT_SPECS, opus_input_rate_allowed
 
 APP_NAME_CN = "音乐拉面师傅"
 APP_NAME_EN = "NOODLE STRETCHER"
-APP_VERSION = "v0.2.0"
-ALGORITHM_NAME = "SLCI-TSM 子带局部周期插值时间尺度修正算法"
+APP_VERSION = "v1.0.0"
+ALGORITHM_NAME = "V1 左右独立自然周期时间伸缩算法"
 SUPPORTED_EXT = {".wav", ".mp3", ".ogg", ".flac", ".m4a"}
-# CPU-only 预编译包由打包runtime hook置1：默认CPU、GPU按钮禁用且不发GPU子进程。
-# 从源码运行/自行构建GPU版时该变量为空，保持原默认GPU行为。
-CPU_ONLY_BUILD = os.environ.get("NOODLE_STRETCHER_CPU_ONLY", "").strip() == "1"
 # 启动后的果冻晃动：截图整窗，顶边宽度在 0.74x~1.26x 之间往复，底边固定。
 # 关闭方式：NOODLE_STRETCHER_JELLY=0（自动化/诊断时可临时禁用）。
 JELLY_ANIMATION_ENABLED = os.environ.get("NOODLE_STRETCHER_JELLY", "1").strip() != "0"
@@ -189,32 +183,26 @@ def human_size(n: int) -> str:
 
 
 DISK_SPACE_MARGIN = 1.10
-
-
-def new_gpu_eligible(meta: "AudioMeta", zoom: float) -> bool:
-    """新版gpu2pipe的输入条件（其他情况回退旧V17 GPU路径）。"""
-    try:
-        return (int(meta.channels or 0) == 2 and int(meta.sample_rate or 0) >= 44100
-                and meta.duration is not None and float(meta.duration) > 0.0
-                and float(zoom) >= 1.0)
-    except Exception:
-        return False
+# V1/v18 长输入分块参数（与 core/v18.py 的 V18_CHUNK_* 保持一致；仅用于磁盘预估算）。
+V1_CHUNK_SECONDS = 45.0
+V1_CHUNK_OVERLAP_SECONDS = 2.0
+V1_CHUNK_WORK_FRAMES = 2_400_000
 
 
 def estimate_job_disk(meta: "AudioMeta", zoom: float, pitch: float,
-                      use_new_gpu: bool, suffix: str = "",
+                      suffix: str = "",
                       output_format: str = "flac") -> Optional[dict]:
-    """估算一个任务：交付成品大小、转码母版/flash临时、峰值需求（字节）。
+    """估算一个任务：交付成品大小、V1 临时文件、峰值需求（字节）。
 
-    - FLAC母版按未压缩PCM24×1.01+2MiB作保守上限（不给FLAC压缩率记功）。
-    - 新版GPU长文件临时含：段输入float64 WAV、段输出FLAC上限、**未压缩**float32 raw
-      （不给zstd记功）、16MiB trace/元数据。
-    - 交付格式为Opus/AAC时，后端先写FLAC母版到UI临时目录，再由PyAV转码；母版大小按
-      FLAC上限计。Opus按220kbps×时长×1.05+512KiB上限计；AAC是纯质量VBR，无固定
-      码率，磁盘预检用320kbps量级×时长×1.05+512KiB保守估（随素材可能偏小/偏大）。
-      转码后立即删母版。
+    - FLAC成品按未压缩PCM24×1.01+2MiB作保守上限（不给FLAC压缩率记功）。
+    - 交付格式为Opus/AAC时由V1的最终PCM直接编码，不再有FLAC母版；Opus按220kbps
+      ×时长×1.05+512KiB上限计；AAC是纯质量VBR，无固定码率，磁盘预检用320kbps
+      量级×时长×1.05+512KiB保守估（随素材可能偏小/偏大）。
     - M4A输入另加解码临时float32 WAV（所有M4A在本次UI运行结束前都保留）。
-    - 旧的CPU/旧GPU路径只有成品＋可能的M4A解码临时（若为lossy则另加FLAC母版）。
+    - 输入超过一个分块窗口时，v18会在输出目录建流式 float32 spool
+      （.noodle_v21_stream_*.f32；旧 memmap 为 .noodle_v20_*.f32）。
+      这里按 float32 的 frames_out×声道×4 估算，并按同一分块公式判断；
+      完成或取消后删除。
     """
     try:
         dur = float(meta.duration)
@@ -229,7 +217,7 @@ def estimate_job_disk(meta: "AudioMeta", zoom: float, pitch: float,
     except Exception:
         return None
     n_in = max(1, int(round(dur * sr)))
-    # v17: fs<44100 且 pitch>0 先上采到48k；输出帧数=round(输入帧数×时长倍率)，
+    # fs<44100 且 pitch>0 先上采到48k；输出帧数=round(输入帧数×时长倍率)，
     # 音高半音只改变核心中间长度，不再扩大最终帧数。
     if sr < 44100 and p > 0.0:
         n_work = max(1, int(round(dur * 48000.0)))
@@ -237,11 +225,11 @@ def estimate_job_disk(meta: "AudioMeta", zoom: float, pitch: float,
         n_work = n_in
     frames_out = max(1, int(round(n_work * z)))
     pcm24 = int(frames_out) * ch * 3
-    flac_master_est = int(math.ceil(pcm24 * 1.01)) + 2 * 1024 * 1024
+    flac_est = int(math.ceil(pcm24 * 1.01)) + 2 * 1024 * 1024
     if output_format not in OUTPUT_FORMAT_SPECS:
         return None
     if output_format == "flac":
-        delivery_est = flac_master_est
+        delivery_est = flac_est
     else:
         out_sr = 48000.0 if (sr < 44100 and p > 0.0) else float(sr)
         out_seconds = float(frames_out) / out_sr
@@ -251,31 +239,30 @@ def estimate_job_disk(meta: "AudioMeta", zoom: float, pitch: float,
         if bitrate <= 0:
             return None
         delivery_est = int(math.ceil(out_seconds * bitrate / 8.0 * 1.05)) + (512 << 10)
-    gpu_temp_est = 0
-    if use_new_gpu:
-        # float64段WAV（两侧20ms重叠余量+1MiB）、段FLAC（按成品上限）、
-        # 未压缩float32 raw、trace/元数据安全余量。
-        work_wav = int(math.ceil(n_in * ch * 8 * 1.002)) + (1 << 20)
-        seg_flac = flac_master_est
-        raw_f32 = int(frames_out) * ch * 4 + (1 << 20)
-        gpu_temp_est = work_wav + seg_flac + raw_f32 + (16 << 20)
-    # 相对“本次最终交付物”额外需要的临时峰值：GPU工作文件＋lossy母版。
-    # 新版GPU对lossy是最终PCM直编码，不再需FLAC母版；仅CPU/旧GPU回退路径保留
-    # “FLAC母版→UI转码”的兼容流程，所以只在这类回退路径计母版临时。
-    transient_est = gpu_temp_est + (flac_master_est
-                                     if output_format != "flac" and not use_new_gpu else 0)
+    # V1/v18 分块判断：与 _v18_chunk_plan 相同（45s/2s/2.4M工作帧预算）。
+    work_sr = 48000.0 if (sr < 44100 and p > 0.0) else float(sr)
+    s = 2.0 ** (p / 12.0)
+    factor = max(1.0, z, z * s)
+    chunk_len = int(min(round(V1_CHUNK_SECONDS * work_sr),
+                        V1_CHUNK_WORK_FRAMES / factor))
+    chunk_len = max(1, chunk_len)
+    chunk_overlap = int(min(round(V1_CHUNK_OVERLAP_SECONDS * work_sr),
+                             max(1, chunk_len // 4)))
+    chunked = n_work > chunk_len + chunk_overlap
+    spool_est = int(frames_out) * ch * 4 if chunked else 0
+    transient_est = spool_est
     m4a_temp_est = 0
     if str(suffix).lower() == ".m4a":
         # UI把M4A先解码为临时float32 WAV，也位于输出目录、运行结束才清。
         m4a_temp_est = int(math.ceil(n_in * ch * 4)) + (1 << 20)
     peak_est = delivery_est + transient_est + m4a_temp_est
     return {"final_bytes": int(delivery_est),
-            "flac_master_bytes": int(flac_master_est),
             "transient_bytes": int(transient_est),
+            "spool_bytes": int(spool_est),
             "m4a_temp_bytes": int(m4a_temp_est),
             "temp_bytes": int(transient_est + m4a_temp_est),
             "peak_bytes": int(peak_est),
-            "frames_out": frames_out, "used_new_gpu": bool(use_new_gpu),
+            "frames_out": frames_out, "chunked": bool(chunked),
             "output_format": output_format}
 
 
@@ -1235,69 +1222,6 @@ class AudioRow(QWidget):
         p.end()
 
 
-class DeviceSwitch(QWidget):
-    """CPU / GPU 两段式拨动开关。"""
-
-    deviceChanged = Signal(str)
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.setFixedSize(168, 36)
-        self.setStyleSheet(
-            "QWidget#deviceSwitch{background:#1d1815;border:1px solid #40362e;border-radius:11px;}"
-            "QPushButton#segButton{background:transparent;border:none;border-radius:8px;"
-            "color:#9a8a7b;font-size:12px;font-weight:600;padding:0 15px;}"
-            "QPushButton#segButton:hover{color:#eaded0;background:#302822;}"
-            "QPushButton#segButton:checked{background:#31463f;color:#9af3d8;}"
-            "QPushButton#segButton:disabled{color:#776a5e;}"
-        )
-        self.setObjectName("deviceSwitch")
-        lay = QHBoxLayout(self)
-        lay.setContentsMargins(4, 4, 4, 4)
-        lay.setSpacing(2)
-        self.cpu_btn = QPushButton("CPU")
-        self.gpu_btn = QPushButton("GPU")
-        self.cpu_btn.setObjectName("segButton")
-        self.gpu_btn.setObjectName("segButton")
-        self.cpu_btn.setCheckable(True)
-        self.gpu_btn.setCheckable(True)
-        self.cpu_btn.setChecked(CPU_ONLY_BUILD)
-        self.gpu_btn.setChecked(not CPU_ONLY_BUILD)
-        self.cpu_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.gpu_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.cpu_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.gpu_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.cpu_btn.setToolTip("CPU：已验证的旧V17串行后端（长文件不走新版GPU优化）")
-        if CPU_ONLY_BUILD:
-            self.gpu_btn.setEnabled(False)
-            self.gpu_btn.setToolTip(
-                "此CPU预编译版不含GPU运行库。需要GPU加速请从源码安装CUDA版PyTorch后运行，"
-                "或按README自行打包GPU版。")
-        else:
-            self.gpu_btn.setToolTip("GPU：新版优化gpu2pipe（float32 tile/cleanup/EQ、外层分段全释放、raw float32+zstd）；需要 NVIDIA GPU 与 CUDA 版 PyTorch")
-        lay.addWidget(self.cpu_btn, 1)
-        lay.addWidget(self.gpu_btn, 1)
-        self.cpu_btn.clicked.connect(lambda: self._choose("CPU"))
-        self.gpu_btn.clicked.connect(lambda: self._choose("GPU"))
-
-    def _choose(self, which: str):
-        # 两段互斥；点已选中的一段也保持选中。
-        if CPU_ONLY_BUILD and which == "GPU":
-            which = "CPU"
-        self.cpu_btn.setChecked(which == "CPU")
-        self.gpu_btn.setChecked(which == "GPU")
-        self.deviceChanged.emit(which)
-
-    def device(self) -> str:
-        return "CPU" if self.cpu_btn.isChecked() else "GPU"
-
-    def set_device(self, which: str):
-        if CPU_ONLY_BUILD and which == "GPU":
-            which = "CPU"
-        self.cpu_btn.setChecked(which == "CPU")
-        self.gpu_btn.setChecked(which == "GPU")
-
-
 class CleanDoubleSpinBox(QDoubleSpinBox):
     """无上下箭头、去掉尾随零的数值框；输入不受滑块范围限制。"""
 
@@ -1355,29 +1279,20 @@ class StretchStudioWindow(QWidget):
         self._stopping = False
         self._process: Optional[QProcess] = None
         self._current_output: Optional[Path] = None
-        self._current_master: Optional[Path] = None
         self._tempdir: Optional[tempfile.TemporaryDirectory] = None
         self._log_tail = ""
         self._log_buf = ""
         self._progress_fraction = 0.0
-        self._channel_idx = 0
-        self._channel_count = 1
         self._run_ratio = 1.2
         self._run_pitch = 0.0
-        self._run_device = "cpu" if CPU_ONLY_BUILD else "gpu"
         self._run_format = "flac"
-        self._run_phase = "render"
-        self._run_engine = "v20"
+        self._run_engine = "v1"
         self._run_profile = "standard"
-        self._last_export_info = None
-        self._last_export_error = ""
-        self._lab_seg_index = 0
-        self._lab_seg_total = 0
         self._disk_guard_ok = True
         self._disk_guard_message = ""
         self._disk_info = None
         self._opus_available = True
-        self._lab_tmp_before = set()
+        self._run_tmp_before = set()
         self._elapsed = QElapsedTimer()
         self._elapsed.start()
         # 果冻动画状态（启动时抓整窗截图，晃动期间隐藏真实控件，仅映射“中断”点击区）。
@@ -1399,9 +1314,7 @@ class StretchStudioWindow(QWidget):
         self._apply_qss()
         self._center_on_screen()
         self._refresh_target_text()
-        self._set_status(
-            "就绪  ·  CPU预编译版（GPU加速需从源码安装）  ·  添加音频后即可开始"
-            if CPU_ONLY_BUILD else "就绪  ·  添加音频后即可开始", "muted")
+        self._set_status("就绪  ·  V1 CPU  ·  添加音频后即可开始", "muted")
         self._ensure_output_dir(announce=False)
         self._refresh_disk_estimate()
 
@@ -1574,7 +1487,7 @@ class StretchStudioWindow(QWidget):
         lay.setContentsMargins(22, 12, 22, 13)
         lay.setSpacing(0)
 
-        # --- device row ----------------------------------------------------
+        # --- processing row ------------------------------------------------
         head = QHBoxLayout()
         head.setContentsMargins(0, 0, 0, 0)
         head.setSpacing(10)
@@ -1582,21 +1495,6 @@ class StretchStudioWindow(QWidget):
                           C_TEXT_SOFT, C_DIM, QFont.Weight.DemiBold)
         head.addWidget(section)
         head.addStretch(1)
-        dev_lab = BiLabel("运算设备", "DEVICE", 10.5, 5.6, C_MUTED, C_DIM)
-        head.addWidget(dev_lab)
-        self.device_switch = DeviceSwitch()
-        self.device_switch.deviceChanged.connect(self._on_device_changed)
-        head.addWidget(self.device_switch)
-        self.device_note = QLabel("CPU版 · GPU需源码" if CPU_ONLY_BUILD else "GPU · 新版就绪")
-        self.device_note.setFont(font("Microsoft YaHei UI", 9.0))
-        self.device_note.setStyleSheet(f"color:{C_MUTED if CPU_ONLY_BUILD else C_ACCENT};")
-        self.device_note.setMinimumWidth(118 if CPU_ONLY_BUILD else 104)
-        if CPU_ONLY_BUILD:
-            self.device_note.setToolTip(
-                "当前是CPU-only预编译包，不包含PyTorch/CUDA GPU运行库。"
-                "需要GPU加速请从源码安装CUDA版PyTorch后运行，或自行打包GPU版。")
-        head.addWidget(self.device_note)
-        head.addSpacing(6)
         qual_lab = BiLabel("质量", "QUALITY", 10.5, 5.6, C_MUTED, C_DIM)
         head.addWidget(qual_lab)
         self.quality_combo = QComboBox()
@@ -1608,8 +1506,8 @@ class StretchStudioWindow(QWidget):
         self.quality_combo.addItem("standard 高质量", "standard")
         self.quality_combo.addItem("fast 更快略低", "fast")
         self.quality_combo.setToolTip(
-            "V20 CPU质量档：standard=87活动带（默认高质量）；"
-            "fast=44活动带H46、速度约2倍但质量稍低。"
+            "V1 CPU质量档：standard=87活动带、核心准入0.11、时间误差抖动±0.1帧（默认高质量）；"
+            "fast=44活动带、准入0.16、关闭时间误差抖动（更快、质量稍低）。"
             "两档各有独立的固定逐带增益与后EQ校准。")
         self.quality_combo.currentIndexChanged.connect(self._on_quality_changed)
         head.addWidget(self.quality_combo)
@@ -1629,9 +1527,9 @@ class StretchStudioWindow(QWidget):
                            "aac": "AAC VBR"}.get(fmt_id, spec["label"])
             self.format_combo.addItem(short_label, fmt_id)
         self.format_combo.setToolTip(
-            "输出格式：FLAC无损母版；Opus 220kbps VBR、复杂度9（.opus，仅输入采样率<88.2kHz可选，"
-            "输出标准48k并加24bit级轻微TPDF dither）；AAC纯质量VBR q3（.m4a，保持FLAC最终采样率，"
-            "没有固定码率目标、平均码率随内容变）。后两者先无损处理再转码，不改变时长/音高。")
+            "输出格式：FLAC 无损 PCM24；Opus 220kbps VBR、复杂度9（.opus，仅输入采样率<88.2kHz可选，"
+            "输出标准48k并加24bit级轻微TPDF dither）；AAC纯质量VBR q3（.m4a，保持V1最终采样率，"
+            "没有固定码率目标、平均码率随内容变）。后两者由V1的最终PCM直接编码，不改变时长/音高。")
         self.format_combo.currentIndexChanged.connect(self._on_format_changed)
         head.addWidget(self.format_combo)
         lay.addLayout(head)
@@ -1975,18 +1873,17 @@ class StretchStudioWindow(QWidget):
 
     # ------------------------------------------------------------------ jelly
     def _jelly_period_factor(self) -> float:
-        """选了GPU模式时两个动画周期缩短一半；CPU模式保持原周期。"""
-        ds = getattr(self, "device_switch", None)
-        return 0.5 if ds is not None and ds.device() == "GPU" else 1.0
+        """V1 单一 CPU 路径：保持原动画周期。"""
+        return 1.0
 
     def _jelly_envelope(self, elapsed: float) -> float:
-        """慢幅度包络：相位0.75起步，t=0时恰为0；CPU周期9.6秒，GPU模式4.8秒。"""
+        """慢幅度包络：相位0.75起步，t=0时恰为0；周期9.6秒。"""
         period = JELLY_ENVELOPE_PERIOD_S * self._jelly_period_factor()
         phase = (elapsed / period + JELLY_ENVELOPE_PHASE) % 1.0
         return 0.5 * (1.0 + math.sin(2.0 * math.pi * phase))
 
     def _jelly_top_scale(self, elapsed: float) -> float:
-        """顶边宽度倍率：快正弦晃动 × 慢正弦幅度包络；GPU模式两个周期均减半。"""
+        """顶边宽度倍率：快正弦晃动 × 慢正弦幅度包络。"""
         factor = self._jelly_period_factor()
         envelope = self._jelly_envelope(elapsed)
         wave = math.sin(2.0 * math.pi * elapsed / (JELLY_WOBBLE_PERIOD_S * factor))
@@ -2296,10 +2193,7 @@ class StretchStudioWindow(QWidget):
         self._update_buttons()
         self._refresh_target_text()
         if added:
-            if self.device_switch.device() == "GPU":
-                self._set_status(f"已添加 {added} 个文件  ·  GPU 就绪", "muted")
-            else:
-                self._set_status(f"已添加 {added} 个文件  ·  就绪", "muted")
+            self._set_status(f"已添加 {added} 个文件  ·  就绪", "muted")
         elif skipped:
             self._set_status("没有添加新文件（重复或不支持的格式）", "warn")
         else:
@@ -2386,7 +2280,7 @@ class StretchStudioWindow(QWidget):
             self.start_btn.setToolTip("" if can_start else self._disk_guard_message)
             self.stop_btn.setEnabled(False)
         self.drop.setEnabled(not self._running)
-        for w in (self.device_switch, self.quality_combo, self.format_combo, self.pitch_slider, self.pitch_spin,
+        for w in (self.quality_combo, self.format_combo, self.pitch_slider, self.pitch_spin,
                   self.zoom_slider, self.zoom_spin, self.browse_btn, self.output_edit):
             w.setEnabled(not self._running)
         # 目标长度：运行中也只读；无参照文件或无时长时禁用
@@ -2433,19 +2327,6 @@ class StretchStudioWindow(QWidget):
         finally:
             self._syncing = False
         self._refresh_target_text()
-
-    # ------------------------------------------------------------------ target
-    def _use_new_gpu(self, row: Optional[AudioRow] = None) -> bool:
-        """当前参数/设备是否走新版GPU管线；不满足则回退旧V17 backend。"""
-        if CPU_ONLY_BUILD:
-            return False
-        if self.device_switch.device() != "GPU":
-            return False
-        if row is None:
-            row = self._ref_row()
-        if row is None:
-            return False
-        return new_gpu_eligible(row.meta, self.zoom_spin.value())
 
     def _refresh_format_availability(self):
         """Opus仅当队列所有输入采样率<88200Hz时可选；否则禁用该项。"""
@@ -2518,21 +2399,20 @@ class StretchStudioWindow(QWidget):
         max_temp = 0
         m4a_temp_total = 0
         unknown = 0
-        gpu_jobs = 0
+        chunk_jobs = 0
         for r in rows:
-            use_new = self._use_new_gpu(r)
-            est = estimate_job_disk(r.meta, zoom, pitch, use_new, r.path.suffix,
+            est = estimate_job_disk(r.meta, zoom, pitch, r.path.suffix,
                                     output_format=output_format)
             if est is None:
                 unknown += 1
                 continue
             total_final += int(est["final_bytes"])
-            # transient：新版GPU工作文件，或lossy需保留的FLAC母版；单文件完成转码后
-            # 母版立删，故队列只取最大值。M4A解码WAV整run保留，按全部累计。
+            # transient：长输入分块 spool 只在单个文件处理期存在，故队列取最大值；
+            # M4A 解码 WAV 整 run 保留，按全部累计。V1 无 FLAC 母版临时。
             max_temp = max(max_temp, int(est["transient_bytes"]))
             m4a_temp_total += int(est["m4a_temp_bytes"])
-            if use_new:
-                gpu_jobs += 1
+            if est.get("chunked"):
+                chunk_jobs += 1
         if unknown:
             self._disk_info = None
             self._disk_guard_ok = False
@@ -2545,8 +2425,8 @@ class StretchStudioWindow(QWidget):
         required = int(math.ceil(peak * DISK_SPACE_MARGIN))
         ok = free > required
         detail = {
-            "rows": len(rows), "gpu_new_jobs": gpu_jobs, "output_format": output_format,
-            "final_bytes": int(total_final), "gpu_temp_max_bytes": int(max_temp),
+            "rows": len(rows), "chunk_jobs": chunk_jobs, "output_format": output_format,
+            "final_bytes": int(total_final), "temp_max_bytes": int(max_temp),
             "m4a_temp_total_bytes": int(m4a_temp_total),
             "peak_required_bytes": int(peak),
             "required_with_margin_bytes": int(required),
@@ -2566,9 +2446,8 @@ class StretchStudioWindow(QWidget):
             self.disk_label.setStyleSheet(f"color:{C_ERROR}; font-weight:600; padding-left:22px;")
         if not self._opus_available:
             msg += "  ·  Opus不可选（输入含≥88.2kHz）"
-        if any((r.meta.duration or 0.0) >= 60.0 and not self._use_new_gpu(r)
-               for r in rows):
-            msg += "  ·  长音频自动分块，内存峰值受控"
+        if chunk_jobs:
+            msg += "  ·  长音频自动分块，spool 临时已计入峰值"
         self.disk_label.setFullText(msg)
         self._update_buttons()
 
@@ -2622,35 +2501,15 @@ class StretchStudioWindow(QWidget):
         self._refresh_target_text()
         self._set_status(f"目标长度已更新  ·  时长倍率 {self.zoom_spin.value():g}×", "muted")
 
-    # ------------------------------------------------------------------ device
-    def _on_device_changed(self, which: str):
-        if CPU_ONLY_BUILD:
-            self.device_note.setText("CPU版 · GPU需源码")
-            self.device_note.setStyleSheet(f"color:{C_MUTED};")
-            if not self._running:
-                self._set_status("当前为CPU预编译版；GPU加速需从源码安装CUDA版PyTorch后运行", "muted")
-            self._refresh_disk_estimate()
-            return
-        if which == "GPU":
-            self.device_note.setText("GPU · 新版就绪")
-            self.device_note.setStyleSheet(f"color:{C_ACCENT};")
-            if not self._running:
-                self._set_status("已切换 GPU  ·  新版优化 gpu2pipe 就绪", "muted")
-        else:
-            self.device_note.setText("CPU · V20就绪")
-            self.device_note.setStyleSheet(f"color:{C_MUTED};")
-            if not self._running:
-                self._set_status("已切换 CPU  ·  V20后端就绪（standard/fast可选）", "muted")
-        self._refresh_disk_estimate()
-
+    # ------------------------------------------------------------------ quality
     def _on_quality_changed(self, index: int = 0):
         if getattr(self, "_running", False):
             return
         prof = self.quality_combo.currentData() or "standard"
         if prof == "fast":
-            self._set_status("CPU质量档：fast（44带，稍低质量，更快）", "muted")
+            self._set_status("CPU质量档：fast（44带，准入0.16，关闭时间误差抖动）", "muted")
         else:
-            self._set_status("CPU质量档：standard（87带，高质量默认）", "muted")
+            self._set_status("CPU质量档：standard（87带，准入0.11，±0.1帧抖动）", "muted")
         self._refresh_disk_estimate()
 
     def _on_format_changed(self, index: int = 0):
@@ -2749,25 +2608,25 @@ class StretchStudioWindow(QWidget):
         # 固定开始时的队列快照，运行中不允许改列表。
         self._run_ratio = float(self.zoom_spin.value())
         self._run_pitch = float(self.pitch_spin.value())
-        self._run_device = self.device_switch.device().lower()
         self._run_format = self.format_combo.currentData() or "flac"
         self._run_profile = self.quality_combo.currentData() or "standard"
-        self._run_phase = "render"
         self._queue = list(self._rows)
         self._queue_index = 0
         self._done = 0
         self._failed = []
         self._stopping = False
         self._output_dir = out_dir
-        self._lab_tmp_before = {p.name for p in out_dir.glob("longrun_*") if p.is_dir()}
+        # 记录运行前已存在的 v18 分块 spool；结束/失败/中断只删本次新增的。
+        self._run_tmp_before = {
+            p.name for p in out_dir.iterdir()
+            if p.is_file() and (p.name.startswith(".noodle_v20_") or
+                                p.name.startswith(".noodle_v21_stream_"))
+        }
         # 临时目录也放在输出文件夹（M4A解码用），运行结束后统一清理。
         self._tempdir = tempfile.TemporaryDirectory(prefix="noodle_stretcher_",
                                                     dir=str(self._output_dir))
         self._progress_fraction = 0.0
         self._log_buf = ""
-        self._channel_idx = 0
-        self._channel_count = 1
-        self._current_master = None
         self.progress_bar.set_progress(0.0)
         self._set_running(True)
         self._start_next_file()
@@ -2796,14 +2655,7 @@ class StretchStudioWindow(QWidget):
         self._set_status(f"正在处理 {self._queue_index + 1} / {total}  ·  {row.path.name}", "running")
         self._log_tail = ""
         self._log_buf = ""
-        self._channel_idx = 0
-        self._channel_count = max(1, int(row.meta.channels or 1))
-        self._lab_seg_index = 0
-        self._lab_seg_total = 0
-        self._last_export_info = None
-        self._last_export_error = ""
-        self._run_phase = "render"
-        self._run_engine = "gpu2pipe" if self._use_new_gpu(row) else "v20"
+        self._run_engine = "v1"
         self._set_file_progress(0.04)
         src = row.path
         if src.suffix.lower() == ".m4a":
@@ -2819,13 +2671,6 @@ class StretchStudioWindow(QWidget):
             src = tmp_in
         out_path = self._unique_output_path(row.path)
         self._current_output = out_path
-        self._current_master = None
-        backend_out = out_path
-        if self._run_format != "flac" and self._run_engine != "gpu2pipe":
-            # 旧CPU/旧GPU回退路径仍写无损FLAC母版，成功后再由UI转码成lossy。
-            # 新版GPU路径由后端最终PCM直接编码，backend_out就是最终交付文件。
-            backend_out = Path(self._tempdir.name) / f"master_{self._queue_index:03d}.flac"
-            self._current_master = backend_out
         proc = QProcess(self)
         self._process = proc
         proc.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
@@ -2833,36 +2678,19 @@ class StretchStudioWindow(QWidget):
         proc.readyReadStandardOutput.connect(self._on_process_output)
         proc.finished.connect(self._on_process_finished)
         proc.errorOccurred.connect(self._on_process_error)
-        if self._run_engine == "gpu2pipe":
-            # 新版GPU：gpu2pipe + 外层低响度分段(auto) + 每段process全释放；
-            # 默认把临时目录建在输出文件夹并在结束/异常时清理。
-            run_args = [
-                str(src), str(backend_out),
-                "--ratio", repr(float(self._run_ratio)),
-                "--pitch", repr(float(self._run_pitch)),
-                "--decomp-mode", "gpu2pipe",
-                "--long-mode", "auto",
-                "--gpu-reset", "process",
-                "--output-format", self._run_format,
-            ]
-        else:
-            run_args = [
-                str(src), str(backend_out),
-                "--ratio", repr(float(self._run_ratio)),
-                "--pitch", repr(float(self._run_pitch)),
-                "--profile", self._run_profile,
-            ]
+        # V1 是唯一后端：最终 PCM 直接写 FLAC/Opus/AAC，不再经 UI 的 FLAC 母版转码。
+        run_args = [
+            str(src), str(out_path),
+            "--ratio", repr(float(self._run_ratio)),
+            "--pitch", repr(float(self._run_pitch)),
+            "--profile", self._run_profile,
+            "--output-format", self._run_format,
+        ]
         if getattr(sys, "frozen", False):
-            # PyInstaller 应用：同一个 exe --backend 进入命令行后端，不再找源码脚本。
-            if self._run_engine == "gpu2pipe":
-                backend_flag = "--backend-lab"
-            else:
-                backend_flag = "--backend-v20"
-            child = [sys.executable, backend_flag] + run_args
-        elif self._run_engine == "gpu2pipe":
-            child = [sys.executable, "-B", "-m", "noodle_stretcher.gpu.gpu2pipe"] + run_args
+            # PyInstaller 应用：同一个 exe 用 --backend-v1 进入命令行后端。
+            child = [sys.executable, "--backend-v1"] + run_args
         else:
-            child = [sys.executable, "-B", "-m", "noodle_stretcher.core.v20"] + run_args
+            child = [sys.executable, "-B", "-m", "noodle_stretcher.core.v1"] + run_args
         proc.start(sys.executable, child[1:])
 
     def _unique_output_path(self, src: Path) -> Path:
@@ -2872,10 +2700,7 @@ class StretchStudioWindow(QWidget):
         if abs(self._run_pitch) > 1e-12:
             pitch = f"_p{self._run_pitch:+g}st"
         spec = OUTPUT_FORMAT_SPECS.get(self._run_format) or OUTPUT_FORMAT_SPECS["flac"]
-        if getattr(self, "_run_engine", "v20") == "v20":
-            algo_tag = "V20fast" if getattr(self, "_run_profile", "standard") == "fast" else "V20"
-        else:
-            algo_tag = "V17"
+        algo_tag = "V1fast" if getattr(self, "_run_profile", "standard") == "fast" else "V1"
         base = self._output_dir / f"{stem}_{algo_tag}_x{ratio}{pitch}{spec['tag']}{spec['suffix']}"
         candidate = base
         n = 2
@@ -2899,77 +2724,35 @@ class StretchStudioWindow(QWidget):
             self._handle_log_line(line)
 
     def _handle_log_line(self, line: str):
-        """V17 子进程的阶段日志 → 真实阶段进度（含条件输入上采样阶段）。"""
+        """V1 子进程的阶段日志 → 阶段进度（底层 v18/v19 仍用原日志标签）。"""
         s = line.strip()
         if not s:
             return
         low = s.lower()
-        if self._run_engine == "gpu2pipe":
-            # 新版GPU日志：外层段号→进度；段子进程完成再推进该段进度。
-            m = re.match(r"^\[long\] seg (\d+)/(\d+) input ", s)
-            if m:
-                self._lab_seg_index = int(m.group(1))
-                self._lab_seg_total = max(1, int(m.group(2)))
-                self._set_file_progress(0.04 + 0.88 * (self._lab_seg_index - 1) / self._lab_seg_total)
-                return
-            if s.startswith("[long] done segments="):
-                self._set_file_progress(0.97)
-                return
-            if "[lab] done seconds=" in s:
-                if self._lab_seg_total > 0:
-                    self._set_file_progress(0.04 + 0.88 * self._lab_seg_index / self._lab_seg_total)
-                else:
-                    self._set_file_progress(0.9)
-                return
-        if self._run_engine == "v20":
-            if low.startswith("[v18] chunked plan"):
-                self._set_file_progress(0.03)
-                return
-            m = re.match(r"\[v18\] chunk (\d+)/(\d+) done", low)
-            if m:
-                i = int(m.group(1))
-                n = max(1, int(m.group(2)))
-                self._set_file_progress(0.05 + 0.80 * i / n)
-                return
-            if low.startswith("[v18] plan "):
-                self._set_file_progress(0.08)
-                return
-            if low.startswith("[v19] parallel bands done"):
-                self._set_file_progress(0.86)
-                return
-            if low.startswith("[v18] written "):
-                self._set_file_progress(0.985)
-                return
-        if "input upsample " in low:
-            self._set_file_progress(0.06)
-        elif low.startswith("[v17] plan "):
+        if low.startswith("[v18] chunked plan"):
+            self._set_file_progress(0.03)
+            return
+        m = re.match(r"\[v18\] chunk (\d+)/(\d+) done", low)
+        if m:
+            i = int(m.group(1))
+            n = max(1, int(m.group(2)))
+            self._set_file_progress(0.05 + 0.80 * i / n)
+            return
+        if low.startswith("[v18] plan "):
             self._set_file_progress(0.08)
-        elif "[v17 ch " in low:
-            try:
-                self._channel_idx = int(s.split("[v17 ch ", 1)[1].split("]", 1)[0])
-            except Exception:
-                pass
-            self._set_file_progress(0.14 + min(0.06, self._channel_idx * 0.03))
-        elif "energy:" in low:
-            c = max(1, int(self._channel_count))
-            idx = max(0, min(c - 1, int(self._channel_idx)))
-            self._set_file_progress(0.18 + 0.66 * ((idx + 1) / c))
-        elif "[v17] core done ch=" in low:
-            try:
-                idx = int(s.split("ch=", 1)[1].strip())
-            except Exception:
-                return
-            c = max(1, int(self._channel_count))
-            if idx >= c - 1:
-                self._set_file_progress(0.88)
-        elif "level restore after pitch resample" in low:
-            self._set_file_progress(0.94)
-        elif "pitch resample " in low:
-            self._set_file_progress(0.92)
-        elif low.startswith("[v17] normalize ->") or low.startswith("[v17] no clipping:"):
-            self._set_file_progress(0.96)
-        elif low.startswith("written "):
+            return
+        m = re.match(r"\[v19\] band (\d+)/(\d+) done", low)
+        if m:
+            i = int(m.group(1))
+            n = max(1, int(m.group(2)))
+            self._set_file_progress(0.08 + 0.76 * i / n)
+            return
+        if low.startswith("[v19] parallel bands done"):
+            self._set_file_progress(0.86)
+            return
+        if low.startswith("[v18] written "):
             self._set_file_progress(0.985)
+            return
 
     def _set_file_progress(self, stage_fraction: float):
         total = len(self._queue)
@@ -2984,99 +2767,22 @@ class StretchStudioWindow(QWidget):
         if err == QProcess.ProcessError.FailedToStart:
             self._log_tail = (self._log_tail + "\nFailed to start backend")[-6000:]
 
-    def _start_export(self, master: Path, out: Path):
-        """渲染/母版完成后，用独立QProcess异步转码，保持界面可响应、可中断。"""
-        spec = OUTPUT_FORMAT_SPECS.get(self._run_format, {})
-        self._run_phase = "export"
-        self._set_status(f"正在转码 {spec.get('label', self._run_format)}  ·  " +
-                         self._queue[self._queue_index].path.name, "running")
-        self._set_file_progress(0.985)
-        proc = QProcess(self)
-        self._process = proc
-        proc.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
-        proc.setWorkingDirectory(str(APP_DIR))
-        proc.readyReadStandardOutput.connect(self._on_process_output)
-        proc.finished.connect(self._on_process_finished)
-        proc.errorOccurred.connect(self._on_process_error)
-        self._log_buf = ""
-        if getattr(sys, "frozen", False):
-            # 冻结exe没有可执行的.py脚本：同exe走--export-audio子命令（CPU/旧GPU回退路径用）。
-            proc.start(sys.executable, ["--export-audio", str(master), str(out),
-                                        "--format", self._run_format])
-        else:
-            proc.start(sys.executable, ["-B", "-m", "noodle_stretcher.export.audio",
-                                        str(master), str(out), "--format", self._run_format])
-
     def _on_process_finished(self, exit_code: int, exit_status):
-        proc = self._process
-        if proc is not None:
+        if self._process is not None:
             self._on_process_output()
         self._process = None
-        phase = getattr(self, "_run_phase", "render")
-        if phase == "export":
-            # 转码器输出一行JSON摘要；失败时保留其日志供排查。
-            if self._log_buf.strip():
-                tail_lines = [x.strip() for x in (self._log_buf + "\n" +
-                                                  self._log_tail).splitlines() if x.strip()]
-                self._log_buf = ""
-            else:
-                tail_lines = [x.strip() for x in self._log_tail.splitlines() if x.strip()]
-            master = self._current_master
-            out = self._current_output
-            ok = bool(exit_code == 0 and out is not None and out.exists()
-                      and out.stat().st_size > 0 and not self._stopping)
-            self._last_export_info = None
-            self._last_export_error = ""
-            if tail_lines:
-                try:
-                    info = json.loads(tail_lines[-1])
-                    if isinstance(info, dict) and info.get("format") in ("opus", "aac"):
-                        self._last_export_info = info
-                except Exception:
-                    pass
-            if not ok:
-                self._last_export_error = (tail_lines[-1] if tail_lines else
-                                           f"exporter exit={exit_code}")
-            if master is not None:
-                try:
-                    master.unlink(missing_ok=True)
-                except Exception:
-                    pass
-            self._current_master = None
-            self._run_phase = "render"
-            if self._stopping:
-                self._cleanup_current_output()
-                self._cleanup_lab_temp_dirs()
-                self._finish_run(True)
-                return
-            self._accept_current_result(ok)
-            return
-        # ---- 渲染后端（FLAC母版）完成 ----
         if self._log_buf:
             self._handle_log_line(self._log_buf)
             self._log_buf = ""
         if self._stopping:
-            # 中断：删除当前半成品文件/母版，后面的队列不再跑。
+            # 中断：删除当前半成品与本次新增的 spool，后面的队列不再跑。
             self._cleanup_current_output()
-            self._cleanup_lab_temp_dirs()
+            self._cleanup_run_temp_files()
             self._finish_run(True)
             return
         out = self._current_output
-        if exit_code == 0 and self._run_format != "flac" and self._run_engine != "gpu2pipe":
-            master = self._current_master
-            if (master is not None and master.exists() and master.stat().st_size > 0
-                    and out is not None):
-                self._start_export(master, out)
-                return
         ok = bool(exit_code == 0 and out is not None and out.exists()
                   and out.stat().st_size > 0)
-        if ok and self._run_engine == "gpu2pipe" and self._run_format != "flac":
-            self._last_export_info = {
-                "format": self._run_format, "direct_from_pcm": True,
-                "output_file": str(out), "output_bytes": int(out.stat().st_size),
-                "codec_rate_policy": ("VBR" if self._run_format == "opus"
-                                      else "pure quality VBR (QSCALE)"),
-            }
         self._accept_current_result(ok)
 
     def _accept_current_result(self, ok: bool):
@@ -3087,7 +2793,7 @@ class StretchStudioWindow(QWidget):
             self._cleanup_current_output()
         self._set_file_progress(1.0)
         self._queue_index += 1
-        self._cleanup_lab_temp_dirs()
+        self._cleanup_run_temp_files()
         QTimer.singleShot(0, self._start_next_file)
 
     def _cleanup_current_output(self):
@@ -3099,26 +2805,31 @@ class StretchStudioWindow(QWidget):
                 Path(str(out) + ".part").unlink(missing_ok=True)
         except Exception:
             pass
-        try:
-            if getattr(self, "_current_master", None) is not None:
-                self._current_master.unlink(missing_ok=True)
-        except Exception:
-            pass
-        self._current_master = None
+    def _cleanup_run_temp_files(self):
+        """清掉本次运行新出现的 v18 分块 spool。
 
-    def _cleanup_lab_temp_dirs(self):
-        """清掉本次UI运行中新版GPU后端在输出目录创建的临时目录。
-
-        后端正常/异常退出本来会自己finally清理；这里主要兜底硬中断（taskkill无法
-        跑finally）或异常崩溃。只删除开工前不存在的longrun_*，不碰以后可能并行的
-        其它运行遗留（开工前快照）。"""
+        v18 会在输出目录建 spool（V1 流式路径 .noodle_v21_stream_*.f32；
+        旧 memmap 路径 .noodle_v20_*.f32），正常退出由后端 finally 删除；
+        UI 的 taskkill /F 不会跑 finally，所以这里按
+        运行前快照兜底删除本次新出现的文件，不碰用户原有文件（也不删旧 run 的遗留）。
+        """
         out = getattr(self, "_output_dir", None)
         if out is None:
             return
         try:
-            for p in out.glob("longrun_*"):
-                if p.is_dir() and p.name not in getattr(self, "_lab_tmp_before", set()):
-                    shutil.rmtree(p, ignore_errors=True)
+            for p in out.iterdir():
+                if not p.is_file():
+                    continue
+                name = p.name
+                if not (name.startswith(".noodle_v20_") or
+                        name.startswith(".noodle_v21_stream_")):
+                    continue
+                if name in getattr(self, "_run_tmp_before", set()):
+                    continue
+                try:
+                    p.unlink(missing_ok=True)
+                except Exception:
+                    pass
         except Exception:
             pass
 
@@ -3143,7 +2854,7 @@ class StretchStudioWindow(QWidget):
                 pass
             self._tempdir = None
         self._queue = []
-        self._cleanup_lab_temp_dirs()
+        self._cleanup_run_temp_files()
         self._refresh_disk_estimate()
 
     def interrupt_processing(self):
@@ -3165,6 +2876,7 @@ class StretchStudioWindow(QWidget):
                 proc.kill()
         else:
             self._cleanup_current_output()
+            self._cleanup_run_temp_files()
             self._finish_run(True)
 
     # ------------------------------------------------------------------ progress
@@ -3241,6 +2953,6 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    # 统一分发入口（同时支持桌面界面与冻结exe的 --backend-lab / --export-audio）。
+    # 统一分发入口（桌面界面与冻结 exe 的 --backend-v1）。
     from ..cli import main as cli_main
     raise SystemExit(cli_main())
