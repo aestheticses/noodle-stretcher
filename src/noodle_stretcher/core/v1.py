@@ -237,6 +237,11 @@ def plan_events_v1(x, target_frames, dither_seed=None, profile=None):
     periods = (ends - anchors).astype(np.int64)
     m = int(anchors.size)
     plan["rising_anchor"] = rising
+    # anchors/ends/rising 已独立成数组；过零数组、原信号副本和静音事件
+    # 都只用于生成计划，及早释放可明显压低 8 worker 同时规划的峰值。
+    del x_clean, quiet, cz, rr, upfull
+    if ng:
+        del a_list, e_list, up_list, regions
     if dither_mode == "uniform" and dither_amplitude != 0.0:
         rng = np.random.Generator(np.random.PCG64(int(seed)))
         dither = rng.uniform(-abs(dither_amplitude),
@@ -253,11 +258,11 @@ def plan_events_v1(x, target_frames, dither_seed=None, profile=None):
     # numpy scalar，并在 GIL 内多花数倍时间。
     # 事件规划是 V1 的主导热点（8 秒参考音频有 1254 万个锚点）。逐锚点
     # 运算改成本地 Python list 后明显更快，但把整条锚点表一次性转成 list
-    # 会制造大量 Python int/float，长期占用内存。因此按 16384 个锚点一块
+    # 会制造大量 Python int/float，长期占用内存。因此按 4096 个锚点一块
     # 转换，既保留 list 循环的速度，也不让多线程同时持有整带 Python 对象。
     # 整数恒等式 (T-N)*a - N*delta == T*a - N*(a+delta) 与原来的逐项
     # 判据、抖动表达式顺序完全相同。
-    PLAN_CHUNK = 16384
+    PLAN_CHUNK = 4096
     td = T - N
     base_safe = (not m) or (abs(td) * int(anchors[-1]) < (1 << 62))
     nc_safe = (not m) or (N * int(periods.max()) < (1 << 62))
