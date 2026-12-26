@@ -43,6 +43,15 @@ class V21FreeTest(unittest.TestCase):
         self.assertFalse(np.array_equal(pL["anchors"], pR["anchors"]))
         self.assertEqual(len(pL["anchors"]), pL["counts"].size)
         self.assertEqual(len(pR["anchors"]), pR["counts"].size)
+        # 所有上升/下降过零点都是候选锚点；相邻候选方向相反。
+        for p in (pL, pR):
+            self.assertTrue(np.any(p["rising_anchor"]) and np.any(~p["rising_anchor"]))
+            self.assertTrue(np.all(p["rising_anchor"][1:] != p["rising_anchor"][:-1]))
+            # 真正被选中的事件也同时有正向(上升起)和反向(下降起)，且相邻事件可切换方向。
+            ev = np.flatnonzero(p["counts"] > 0)
+            dirs = p["rising_anchor"][ev]
+            self.assertTrue(np.any(dirs) and np.any(~dirs))
+            self.assertTrue(np.any(dirs[1:] != dirs[:-1]))
         # 单带核心绝不调用 v18 带限重采样（插入副本没有缩放，也没有末端整带微重采样）。
         orig = v18._v18_resample_bandlimited_cached
         def boom(*a, **k):
@@ -87,6 +96,10 @@ class V21FreeTest(unittest.TestCase):
         p = v21_free.plan_events_v21_free(x, T)
         self.assertEqual(p["kind"], "delete")
         self.assertGreater(int(p["skip"].sum()), 0)
+        skipped_s = p["anchors"][p["skip"]]
+        skipped_e = p["ends"][p["skip"]]
+        # 删除反向候选不能与已删正周期重叠：每个被删区间必须从前一个删除终点之后开始。
+        self.assertTrue(np.all(skipped_s[1:] >= skipped_e[:-1]))
         orig = v18._v18_resample_bandlimited_cached
         def boom(*a, **k):
             raise AssertionError("delete path must not resample")
@@ -160,6 +173,8 @@ class V21FreeTest(unittest.TestCase):
             self.assertIs(v20.V20_CORE_BAND_TARGET_FS, orig_std_targets)
             self.assertEqual(info.get("core_admission_ratio"), 0.11)
             self.assertEqual(info.get("trigger_rule"), "half_period")
+            self.assertEqual(info.get("anchor_mode"),
+                             "all_rising_and_falling_zero_crossings")
 
     def test_long_silent_plateau_uses_raw_zero_fallback(self):
         """长静音平台不得被当成跨静音的巨大自然周期复制/删除。"""

@@ -1,9 +1,12 @@
 """V21（用户定义的新事件算法）：左右独立 + 纯累计时间误差 + 零周期缩放。
 
 与 V19/V20 的核心区别（只换事件计划/装配，其他 V20 表与后处理沿用）：
-1. **左右声道不再对齐**：每个声道用自己的过零点自然周期和插入/删除点，
-   不共享主声道 anchors、counts、qlen。
-2. **插入周期完全不缩放**：候选事件是 [cz[r], cz[r+2]) 的整自然周期，
+1. **左右声道不再对齐，正向/反向周期都可作事件**：每个声道用自己的全部
+   上升/下降过零点 `cz[0,1,2,...]`。**每个过零点都是候选锚点**，周期是从它
+   到下一个同方向过零点的完整自然周期 `cz[i+2]-cz[i]`：上升零点起为正周期，
+   下降零点起为反周期。事件按时间检查所有锚点，因此上一个可为正向周期、
+   下一个可为反向周期，不固定奇偶。不共享主声道 anchors、counts、qlen。
+2. **插入周期完全不缩放**：候选事件是 [cz[i], cz[i+2]) 的整自然周期，
    触发时直接原样复制该周期 ``period`` 帧，不做带限/线性重采样，
    也不再取双声道平均后四舍五入成 qlen。
 3. **删除周期后不缩放相邻周期**：直接跳过整自然周期；不保留 V19/V20 的
@@ -124,12 +127,13 @@ def plan_events_v21_free(x, target_frames):
         return plan
     quiet = np.abs(x) <= scale * V21_FREE_SILENCE_REL
     x_clean = np.where(quiet, 0.0, x)
-    cz, _ = v18.zero_crossings(x_clean)
+    cz, upfull = v18.zero_crossings(x_clean)
     if cz.size < 4:
         # 全带无可用自然周期（近似直流/极稀疏）：不做整带重采样，只末端裁/补。
         plan.update(kind="fallback_endpoint", natural_len=N)
         return plan
-    rr = np.arange(0, int(cz.size) - 2, 2, dtype=np.int64)
+    # 所有过零点（上升+下降）都是候选锚点；周期到下一个同方向零点。
+    rr = np.arange(0, int(cz.size) - 2, dtype=np.int64)
     if rr.size == 0:
         plan.update(kind="fallback_endpoint", natural_len=N)
         return plan
@@ -147,6 +151,7 @@ def plan_events_v21_free(x, target_frames):
         # 从长静音平台处切断：自然周期只在非静音活动岛的内部寻找，绝不跨静音取周期。
         a_list = []
         e_list = []
+        up_list = []
         pos = 0
         regions = []
         for gs, ge in zip(gap_starts.tolist(), gap_ends.tolist()):
@@ -158,27 +163,31 @@ def plan_events_v21_free(x, target_frames):
         for rs, re_ in regions:
             if re_ - rs < 2:
                 continue
-            czl, _ = v18.zero_crossings(x_clean[rs:re_])
+            czl, upl = v18.zero_crossings(x_clean[rs:re_])
             if czl.size < 4:
                 continue
-            rrl = np.arange(0, int(czl.size) - 2, 2, dtype=np.int64)
+            rrl = np.arange(0, int(czl.size) - 2, dtype=np.int64)
             if rrl.size == 0:
                 continue
             al = rs + czl[rrl].astype(np.int64)
             el = rs + czl[rrl + 2].astype(np.int64)
             a_list.append(al)
             e_list.append(el)
+            up_list.append(upl[rrl])
         if not a_list:
             # 只有稀疏活动孤岛/静音：没有完整自然周期可走，整带仅末端裁/补。
             plan.update(kind="fallback_endpoint", natural_len=N)
             return plan
         anchors = np.concatenate(a_list)
         ends = np.concatenate(e_list)
+        rising = np.concatenate(up_list)
     else:
         anchors = cz[rr].astype(np.int64)
         ends = cz[rr + 2].astype(np.int64)
+        rising = upfull[rr].copy()
     periods = (ends - anchors).astype(np.int64)
     m = int(anchors.size)
+    plan["rising_anchor"] = rising
     R = T / float(N)
     gap_starts = gap_starts.astype(np.int64, copy=False)
     gap_ends = gap_ends.astype(np.int64, copy=False)
@@ -228,7 +237,8 @@ def plan_events_v21_free(x, target_frames):
         gap_delete_start = np.full(ng, -1, dtype=np.int64)
         gap_delete_len = np.zeros(ng, dtype=np.int64)
         gi = 0
-        for i in range(m):
+        i = 0
+        while i < m:
             a = int(anchors[i])
             c = int(periods[i])
             # 长静音平台：只允许删掉平台内部最末尾的静音样本；不碰相邻有声周期。
@@ -248,6 +258,10 @@ def plan_events_v21_free(x, target_frames):
                 skip[i] = True
                 delta -= c
                 removed += c
+                # 已删 [a,a+c) 的整个周期；跳过落在其中的反向候选，避免重叠删除。
+                i += 2
+            else:
+                i += 1
         while gi < ng:
             e_gap = int(gap_ends[gi])
             err_end_num = T * e_gap - N * (e_gap + delta)
@@ -464,6 +478,7 @@ def process_wav(input_path, output_path, ratio=1.2, pitch_semitones=0.0,
                                 else "half_current_natural_period")
     info["trigger_rule"] = V21_FREE_TRIGGER_RULE
     info["core_admission_ratio"] = V21_FREE_CORE_ADMISSION_RATIO
+    info["anchor_mode"] = "all_rising_and_falling_zero_crossings"
     return info
 
 
