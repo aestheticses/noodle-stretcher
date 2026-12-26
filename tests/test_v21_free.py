@@ -81,9 +81,13 @@ class V21FreeTest(unittest.TestCase):
             T2 = int(round(1.2 * len(x2)))
             joint = v21_free.stretch_band_v21_free_joint(x2, fs, T2, 300.0, 6000.0)
             self.assertTrue(np.array_equal(joint[:, 0],
-                                           v21_free.stretch_band_v21_free(x2[:, 0], T2)))
+                                           v21_free.stretch_band_v21_free(
+                                               x2[:, 0], T2,
+                                               dither_seed=v21_free.V21_FREE_DITHER_SEED)))
             self.assertTrue(np.array_equal(joint[:, 1],
-                                           v21_free.stretch_band_v21_free(x2[:, 1], T2)))
+                                           v21_free.stretch_band_v21_free(
+                                               x2[:, 1], T2,
+                                               dither_seed=v21_free.V21_FREE_DITHER_SEED + 1)))
         finally:
             v18._v18_resample_bandlimited_cached = orig
 
@@ -175,6 +179,34 @@ class V21FreeTest(unittest.TestCase):
             self.assertEqual(info.get("trigger_rule"), "half_period")
             self.assertEqual(info.get("anchor_mode"),
                              "all_rising_and_falling_zero_crossings")
+            self.assertEqual(info.get("dither_mode"), "uniform")
+            self.assertEqual(info.get("dither_seed"), 20261227)
+            self.assertEqual(info.get("dither_amplitude_frames"), 1.0)
+
+    def test_dither_deterministic_per_seed_and_can_disable(self):
+        fs = 48000
+        n = 24000
+        t = np.arange(n) / fs
+        x = 0.2 * np.sin(2 * np.pi * 440.0 * t + 0.1) + 0.01 * np.sin(2 * np.pi * 1234 * t)
+        T = int(round(1.2 * n))
+        p1 = v21_free.plan_events_v21_free(x, T, dither_seed=12345)
+        p2 = v21_free.plan_events_v21_free(x, T, dither_seed=12345)
+        p3 = v21_free.plan_events_v21_free(x, T, dither_seed=12346)
+        self.assertTrue(np.array_equal(p1["counts"], p2["counts"]))
+        self.assertTrue(np.array_equal(p1["dither_frames"], p2["dither_frames"]))
+        self.assertFalse(np.array_equal(p1["dither_frames"], p3["dither_frames"]))
+        self.assertEqual(len(p1["dither_frames"]), len(p1["anchors"]))
+        self.assertTrue(np.all(p1["dither_frames"] > -1.0))
+        self.assertTrue(np.all(p1["dither_frames"] < 1.0))
+        self.assertFalse(np.array_equal(p1["counts"], p3["counts"]))
+        old_mode = v21_free.V21_FREE_DITHER_MODE
+        v21_free.V21_FREE_DITHER_MODE = "off"
+        try:
+            p0 = v21_free.plan_events_v21_free(x, T)
+        finally:
+            v21_free.V21_FREE_DITHER_MODE = old_mode
+        self.assertTrue(np.all(p0["dither_frames"] == 0.0))
+        self.assertFalse(np.array_equal(p1["counts"], p0["counts"]))
 
     def test_long_silent_plateau_uses_raw_zero_fallback(self):
         """长静音平台不得被当成跨静音的巨大自然周期复制/删除。"""

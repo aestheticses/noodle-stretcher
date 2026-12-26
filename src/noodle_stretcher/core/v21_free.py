@@ -22,6 +22,10 @@
      R>1 仅 `err_num>0` 插，R<1仅 `err_num<0` 删。
    阈值用了当前周期的半长，短周期会比长周期更容易触发（这是本规则的代价，
    实测对比见交接文档）。没有固定每5周期规则、无最大余数分配。
+   默认再给**归一化帧误差**加确定性均匀抖动 d∈(-1,1)帧：比较用
+   `err_num + N*d`（不是给整数分子直接加±1）；每声道固定种子独立流
+   （base seed+ch）。`V21_FREE_DITHER_MODE=off`可关；种子/幅度可经
+   `V21_FREE_DITHER_SEED`/`V21_FREE_DITHER_AMPLITUDE`覆盖。
    没有 V17 的固定“每5周期/每组”、没有“按块补齐总长”的最大余数分配。
 5. **整数取整余量只在末端处理**：事件全做完后的自然长度若与 T 差少量帧，
    只允许在输出末尾裁剪或补零；绝不重采样相邻周期/整带。
@@ -57,6 +61,13 @@ V21_FREE_SILENCE_REL = 1e-8  # 同 V18：相对带峰值低于 -160 dB 视为静
 V21_FREE_TRIGGER_RULE = os.environ.get("V21_FREE_TRIGGER_RULE", "half_period")
 if V21_FREE_TRIGGER_RULE not in ("half_period", "zero_sign"):
     raise ValueError("V21_FREE_TRIGGER_RULE must be half_period or zero_sign")
+# 归一化误差（帧）上的确定性均匀抖动：d∈(-1,1) 帧，比较 err_num + N*d。
+# 每个声道用固定种子的独立流；关掉用 V21_FREE_DITHER_MODE=off。
+V21_FREE_DITHER_MODE = os.environ.get("V21_FREE_DITHER_MODE", "uniform")
+if V21_FREE_DITHER_MODE not in ("uniform", "off"):
+    raise ValueError("V21_FREE_DITHER_MODE must be uniform or off")
+V21_FREE_DITHER_SEED = int(os.environ.get("V21_FREE_DITHER_SEED", "20261227"))
+V21_FREE_DITHER_AMPLITUDE = float(os.environ.get("V21_FREE_DITHER_AMPLITUDE", "1.0"))
 # 六区核心的大区准入：带的上界 <= ratio × 目标核心采样率才准入该低rate区。
 # V20原为0.22；V21-free本轮按要求再降50% → 0.11（更多带升到高采样率核心）。
 # 可用环境变量覆盖以做对照；不影响 v20 自己的默认表。
@@ -96,10 +107,11 @@ def _quiet_runs_at_least(quiet, min_len):
     return st[keep], en[keep]
 
 
-def plan_events_v21_free(x, target_frames):
+def plan_events_v21_free(x, target_frames, dither_seed=None):
     """单声道单带的纯时间误差事件计划（不缩放、不重采样）。
 
     返回 dict；insert 时 counts 为每个锚点原样复制的份数，delete 时 skip 为跳过标记。
+    dither_seed 只影响确定性抖动数列的起点；默认用模块固定种子。
     anchors/ends/periods 都是该声道自己过零点的自然周期，不读另一声道。
     长静音平台不进入 anchors：insert 放 gap_zero_insert（只补零），
     delete 放 gap_delete_start/len（只删静音样本）。
@@ -112,8 +124,13 @@ def plan_events_v21_free(x, target_frames):
     if N < 1 or T < 1:
         raise ValueError("x and target_frames must be non-empty")
     rule = V21_FREE_TRIGGER_RULE
+    seed = V21_FREE_DITHER_SEED if dither_seed is None else int(dither_seed)
     plan = {"N": N, "T": T, "ratio": T / float(N), "silence_gap_count": 0,
             "trigger_rule": rule,
+            "dither_mode": V21_FREE_DITHER_MODE,
+            "dither_seed": seed,
+            "dither_amplitude_frames": V21_FREE_DITHER_AMPLITUDE,
+            "dither_units": "frames (added to err_num/N as err_num + N*dither)",
             "tolerance": 0.0 if rule == "zero_sign" else "period/2",
             "tolerance_rule": ("sign_of_exact_integer_time_error" if rule == "zero_sign"
                                else "half_current_natural_period")}
@@ -188,6 +205,13 @@ def plan_events_v21_free(x, target_frames):
     periods = (ends - anchors).astype(np.int64)
     m = int(anchors.size)
     plan["rising_anchor"] = rising
+    if V21_FREE_DITHER_MODE == "uniform" and V21_FREE_DITHER_AMPLITUDE != 0.0:
+        rng = np.random.Generator(np.random.PCG64(int(seed)))
+        dither = rng.uniform(-abs(V21_FREE_DITHER_AMPLITUDE),
+                             abs(V21_FREE_DITHER_AMPLITUDE), size=m)
+    else:
+        dither = np.zeros(m, dtype=np.float64)
+    plan["dither_frames"] = dither
     R = T / float(N)
     gap_starts = gap_starts.astype(np.int64, copy=False)
     gap_ends = gap_ends.astype(np.int64, copy=False)
@@ -210,12 +234,14 @@ def plan_events_v21_free(x, target_frames):
                     delta += z
                 gi += 1
             err_num = T * a - N * (a + delta)  # = N*err，精确整数
+            err_eff = err_num + N * float(dither[i])  # 帧误差加 (-1,1) 帧抖动
             k = 0
-            while (err_num > 0 if rule == "zero_sign" else 2 * err_num > N * c):
+            while (err_eff > 0 if rule == "zero_sign" else 2 * err_eff > N * c):
                 k += 1
                 delta += c
                 inserted += c
                 err_num -= N * c
+                err_eff -= N * c
             counts[i] = k
         while gi < ng:
             e_gap = int(gap_ends[gi])
@@ -254,7 +280,8 @@ def plan_events_v21_free(x, target_frames):
                         delta -= d
                 gi += 1
             err_num = T * a - N * (a + delta)
-            if (err_num < 0 if rule == "zero_sign" else 2 * err_num < -N * c):
+            err_eff = err_num + N * float(dither[i])
+            if (err_eff < 0 if rule == "zero_sign" else 2 * err_eff < -N * c):
                 skip[i] = True
                 delta -= c
                 removed += c
@@ -384,9 +411,9 @@ def _assemble_plan_v21_free(x, plan):
     return _endpoint_fit(out, T)
 
 
-def stretch_band_v21_free(x, target_frames, return_stats=False):
+def stretch_band_v21_free(x, target_frames, return_stats=False, dither_seed=None):
     """单声道单带：纯自然周期整块插/删 + 末端裁/补，无任何周期缩放。"""
-    plan = plan_events_v21_free(x, target_frames)
+    plan = plan_events_v21_free(x, target_frames, dither_seed=dither_seed)
     y = _assemble_plan_v21_free(x, plan)
     if not return_stats:
         return y
@@ -428,7 +455,9 @@ def stretch_band_v21_free_joint(x, fs, target_frames, lo_hz, hi_hz):
     N, nc = x.shape
     out = np.empty((int(target_frames), nc), dtype=np.float64)
     for ch in range(nc):
-        out[:, ch] = stretch_band_v21_free(x[:, ch], target_frames)
+        # 每个声道用独立但可复现的抖动流（固定基准种子 + 声道号）。
+        out[:, ch] = stretch_band_v21_free(
+            x[:, ch], target_frames, dither_seed=V21_FREE_DITHER_SEED + ch)
     return out
 
 
@@ -479,6 +508,10 @@ def process_wav(input_path, output_path, ratio=1.2, pitch_semitones=0.0,
     info["trigger_rule"] = V21_FREE_TRIGGER_RULE
     info["core_admission_ratio"] = V21_FREE_CORE_ADMISSION_RATIO
     info["anchor_mode"] = "all_rising_and_falling_zero_crossings"
+    info["dither_mode"] = V21_FREE_DITHER_MODE
+    info["dither_seed"] = V21_FREE_DITHER_SEED
+    info["dither_amplitude_frames"] = V21_FREE_DITHER_AMPLITUDE
+    info["dither_per_channel_seed"] = "base_seed + channel_index"
     return info
 
 
