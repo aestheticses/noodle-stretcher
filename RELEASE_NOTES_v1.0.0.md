@@ -15,14 +15,16 @@
 - 界面只接 V1，真实 QProcess 端到端测试（FLAC/Opus/AAC、取消失败清理等）；全量 **50 tests OK**。
 - 旧 V20 试听 demo（当前工作树 9.6 MiB）与旧 GPU 打包模板移出当前树；README、packaging 说明
   已改为 V1-only；`CHANGELOG.md` 与 `docs/PERFORMANCE.md` 已备齐。
+- CPU-only onedir 已用 PyInstaller 6.22.3 重建到 `dist\音乐拉面师傅_CPU\`（329 文件，
+  280.7 MiB；主 exe 10,899,220 B，SHA256 `ae9d5a33dbccc603136ed1dba8bf1648071ef3fe64e63db0da84496c94dabeb7`）。
+  exe 实跑 `--backend-v1` standard/fast FLAC 与源码 API 的 SHA256 相同；Opus/AAC 解码
+  28,800 帧/48 kHz/2ch；旧标志返回 2；offscreen GUI 启动 8 s 存活。
 
 ## 发布前仍需完成（不阻塞源码审查）
 
-1. 在可用 PyInstaller 的环境按 `packaging/README.md` 重建 CPU-only onedir 包，并跑完其中
-   5 步冒烟。**本机 `.venv` 没有 PyInstaller，安装尝试无响应，因此本轮没有新 exe。**
-2. 按 `THIRD_PARTY_NOTICES.md` / `THIRD_PARTY_SOURCES.md` 核对本次二进制附带的第三方
-   许可/源码材料（v1.0.0 未新建二进制，既有 FFmpeg/PySide6 条款不因算法改动消失）。
-3. 人工确认后：`git push -u origin release/v1.0.0`（或合并回 main）→ 打 `v1.0.0` tag →
+1. 发布前人工复核新 exe 的第三方许可/源码附件（本轮 `.venv` 未装 PyInstaller；使用本机
+   已有 PyInstaller 6.22.3 在仓库外工具目录构建，未改共享 venv）。
+2. 人工确认后：`git push -u origin release/v1.0.0`（或合并回 main）→ 打 `v1.0.0` tag →
    创建 GitHub Release、附 CPU-only 包和校验和/说明。**这些动作本轮均未执行。**
 
 ## 明确未达标/限制

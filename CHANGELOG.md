@@ -36,12 +36,15 @@
 - 删除旧 GPU 打包模板与无用 runtime hook；补齐 `docs/PERFORMANCE.md`、本 changelog、
   `RELEASE_NOTES_v1.0.0.md`；README/packaging 说明改为 V1-only 真实入口。
 - 50 项测试通过（含真实 offscreen QProcess 界面测试 7 项）。
+- 用本地 PyInstaller 6.22.3 重建 CPU-only onedir（280.7 MiB）；exe `--backend-v1` 的
+  standard/fast FLAC 与源码输出逐字节相同，Opus/AAC 可解码，旧标志返回 2，offscreen GUI
+  启动保持存活。
 
 ### 已知限制
 - 运行时临时盘峰值未降 25%（长文件仍为单个 float32 spool；52 s 标准档实测 20,726,784 B）。
   峰值提交内存只降 12–13%，未到 20% 目标；工作集降 29.1%。
-- 本轮环境缺 PyInstaller 且安装无响应，未重建 exe；发布前须按 `packaging/README.md` 重建并
-  做打包冒烟。GitHub Release/tag 尚未创建。
+- 发布上传、tag 与 GitHub Release 尚未创建（本轮按要求止于发布前）；发布前只需走
+  `RELEASE_NOTES_v1.0.0.md` 的上传清单。
 
 ## 0.1.0 — 2026-12-25
 

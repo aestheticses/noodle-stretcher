@@ -4,7 +4,8 @@
 `src/noodle_stretcher/cli.py`。打包后的界面与 `--backend-v1` 都只走 **V1 CPU 后端**，
 没有 CPU/GPU 切换、没有旧 V20/GPU 模板、没有 UI FLAC 母版转码。
 
-需要先安装构建依赖（本机开发 `.venv` 本轮未能安装 PyInstaller，故未重建二进制）：
+需要先安装构建依赖（本轮复用了仓库外工具目录中的 PyInstaller 6.22.3 并成功构建；
+下面命令适用于有该包的环境）：
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install pyinstaller
@@ -25,7 +26,9 @@ Spec 已含：`noodle_stretcher.ui.studio`、`core.v1` 及 v17–v20 内部数�
 
 ## 构建后必做冒烟（发布门）
 
-本机本轮无 PyInstaller，未执行；发布前在有构建依赖的机器补做：
+本轮已用 PyInstaller 6.22.3 构建到 `dist\音乐拉面师傅_CPU\`，在 exe 上执行了 CLI 的
+FLAC(standard/fast)/Opus/AAC 冒烟、旧标志返回 2 与 offscreen 启动存活；第 1、4 项的
+控件/取消行为已由源码 offscreen QProcess 测试覆盖，未在打包窗口里再逐项重做：
 
 1. 在干净目录启动 exe，确认窗口无 CPU/GPU/旧版本控件，质量选项为 standard/fast。
 2. `exe --backend-v1 <wav> <out> --ratio 1.2 --pitch 0 --profile fast --output-format flac`

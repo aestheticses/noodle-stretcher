@@ -140,8 +140,12 @@ V20/V21 的历史优化只当**候选库**，先确认 V1 是否真走到。审�
   20,726,784 B；完成/取消后 0 残留，实测成功）。有效的降幅是静态仓库/交付占用；不要
   把两者混为一谈。
 - 峰值提交/私有内存只降 12–13%，未达 20% 目标；工作集降 29.1%。
-- 本轮 `.venv` 无 PyInstaller，尝试安装也未完成（无网络响应），**未重建/未实跑 CPU-only exe**；
-  `packaging/` spec 已改 V1-only，发布清单将“需可用的 PyInstaller 重建并做三格式/取消冒烟”
-  列为发布前唯一手工步骤。
+- 本轮 `.venv` 无 PyInstaller；复用本机仓库外工具目录的 PyInstaller 6.22.3 成功按
+  `packaging/noodle_stretcher_cpu.spec` 重建到 `dist\音乐拉面师傅_CPU\`（329 文件、280.7 MiB）。
+  exe 实跑 `--backend-v1` standard/fast 的 0.5 s 合成样本 FLAC，与源码 API 输出 SHA256
+  相同；Opus/AAC 可由 PyAV 解码为 28,800 帧/48 kHz/双声道；旧 `--backend-v20` 返回 2。
+  以 `QT_QPA_PLATFORM=offscreen` 启动无参 exe，8 s 后仍存活（随后由测试主动终止）。
 - 所有性能数字仅测本机、该合成 8 s 样本；其他音频/机器需重测。长 52 s 标准档最终流式
-  smoke 记录见归档日志（不作为与旧版的正式对比）。
+  smoke：57.68 s、峰值工作集 1.432 GiB、峰值临时 spool 20,726,784 B、结束后无残留，
+  输出 SHA256 与临时 FLAC spool 回退实验前的稳定输出相同（`60d8f482…a2743`）。它只作
+  正确性/清理抽查，不与旧版作耗时对比。

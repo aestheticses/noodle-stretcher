@@ -119,8 +119,10 @@ fast `9568c896617ef18977472bda3b7de29a106773120f81221c70b55ba4ed8ff558`。
   3 声道失败和坏 WAV 预检。
 - 全量 `git diff --check` 通过；源码/测试/文档不含生成物；v1 默认参数锁测试覆盖 `0.11`、
   `±0.1帧`、全部上升/下降过零点及 fast `0.16`/关闭抖动。
-- CPU-only PyInstaller 构建模板在 `packaging/`；本轮无可用 PyInstaller 安装，未重建 exe
-  （详见性能文档/发布清单）。
+- 已用本机 PyInstaller 6.22.3 按 `packaging/noodle_stretcher_cpu.spec` 重建 CPU-only
+  `dist\音乐拉面师傅_CPU\`（329 文件、280.7 MiB）。exe 实跑 `--backend-v1` 的 standard/fast
+  FLAC 与源码 API 输出 SHA256 相同；Opus/AAC 可解码且帧数=28,800；旧标志返回 2；offscreen
+  启动 8 s 存活。详见 `RELEASE_NOTES_v1.0.0.md`。
 
 ## 目录
 
