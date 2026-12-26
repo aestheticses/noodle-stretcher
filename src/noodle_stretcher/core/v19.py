@@ -1,0 +1,315 @@
+"""V19（重建）：累计误差选事件 + 自然周期复制 + 立体声共用时间映射。
+
+设计要点（2026-12-26 用户确认）：
+- 不再按频带中心周期 T_s 对每个插入副本重采样，也不做 0.1s 分段；
+- 以主声道（能量较大者）的过零点产生候选自然周期；
+- 用累计时间误差决定在哪些锚点插入/删除整个自然周期，误差保持有界；
+- 插入时先取同一事件各声道自然周期长度的平均值，再把各声道副本各自
+  带限重采样到这个公共长度，左右插入同样多、同样长的样本，保持时间轴
+  同步；主声道以外若没有足够周期信息则退化用主声道周期；
+- 最后对整条带做一次极小的全局带限重采样补掉有界残差（不做段级缩放）。
+"""
+from __future__ import annotations
+
+import argparse
+import math
+import sys
+import time
+
+import numpy as np
+
+from . import v17, v18
+from ..gpu import gpu2pipe
+
+# 2026-12-26 用户要求：V19 频带数量不变，分频过渡带相对宽度 0.10→0.02。
+V19_TRANSITION_WIDTH_RATIO = 0.02
+
+
+def _v19_transition_widths(edges, df):
+    """V19 的 0.02 相对过渡宽；V20 复用该函数但传自己的边界。"""
+    widths = [0.0] * len(edges)
+    for k in range(1, len(edges) - 1):
+        wl = float(edges[k]) - float(edges[k - 1])
+        wr = float(edges[k + 1]) - float(edges[k])
+        widths[k] = max(4.0 * float(df), V19_TRANSITION_WIDTH_RATIO * min(wl, wr))
+    return widths
+
+
+def _dominant_channel(x):
+    p = np.einsum("ij,ij->j", x, x)
+    return int(np.argmax(p))
+
+
+def _local_cycle_lengths(x, anchors, ends, master):
+    """每个候选锚点处，各声道的自然周期整数长度。
+
+    主声道直接用同向过零点跨度；其他声道取离锚点最近的自身过零点所在
+    自然周期。周期太短/没有过零时退回主声道周期。
+    """
+    m = int(anchors.size)
+    nc = int(x.shape[1])
+    lengths = np.empty((m, nc), dtype=np.int64)
+    lengths[:, master] = ends - anchors
+    master_len = lengths[:, master].copy()
+    for ch in range(nc):
+        if ch == master:
+            continue
+        cz, _ = v18.zero_crossings(x[:, ch])
+        if cz.size < 4:
+            lengths[:, ch] = master_len
+            continue
+        pos = np.searchsorted(cz, anchors)
+        left = np.maximum(pos - 1, 0)
+        right = np.minimum(pos, cz.size - 1)
+        dl = np.abs(cz[left] - anchors)
+        dr = np.abs(cz[right] - anchors)
+        r = np.where(dl <= dr, left, right).astype(np.int64)
+        out = master_len.copy()
+        nxt = (r + 2) < cz.size
+        if np.any(nxt):
+            rr = r[nxt]
+            out[nxt] = cz[rr + 2] - cz[rr]
+        prev = ~nxt
+        if np.any(prev):
+            rr = np.maximum(r[prev] - 2, 0)
+            out[prev] = cz[r[prev]] - cz[rr]
+        # 局部噪声导致异常周期时仍以主声道周期兜底。
+        ok = out > 0
+        out[~ok] = master_len[~ok]
+        lengths[:, ch] = out
+    return lengths
+
+
+def _resample_block_to(seg, q):
+    q = int(q)
+    if q <= 0:
+        return np.empty(0, dtype=np.float64)
+    if seg.size == q:
+        return seg.copy()
+    return v18._v18_resample_bandlimited_cached(seg, q)
+
+
+def _assemble_insert_v19(x, anchors, ends, counts, periods, qlen):
+    N, nc = x.shape
+    parts = []
+    cursor = 0
+    for i in range(int(anchors.size)):
+        k = int(counts[i])
+        if k <= 0:
+            continue
+        z = int(anchors[i])
+        if z > cursor:
+            parts.append(x[cursor:z])
+        q = int(qlen[i])
+        blk = np.empty((q, nc), dtype=np.float64)
+        for ch in range(nc):
+            cch = int(periods[i, ch])
+            e = min(z + cch, N)
+            if e <= z:
+                e = min(int(ends[i]), N)
+            seg = x[z:e, ch]
+            if seg.size == 0:
+                seg = x[z:min(z + max(1, int(ends[i] - z)), N), ch]
+            blk[:, ch] = _resample_block_to(seg, q)
+        for _ in range(k):
+            parts.append(blk)
+        cursor = z
+    parts.append(x[cursor:])
+    return np.concatenate(parts, axis=0) if len(parts) > 1 else x.copy()
+
+
+def _assemble_delete_v19(x, anchors, ends, skip):
+    N, nc = x.shape
+    parts = []
+    cursor = 0
+    for i in range(int(anchors.size)):
+        if not bool(skip[i]):
+            continue
+        z = int(anchors[i])
+        e = int(ends[i])
+        if e <= cursor:
+            continue
+        if z < cursor:
+            z = cursor
+        if z > cursor:
+            parts.append(x[cursor:z])
+        cursor = e
+    parts.append(x[cursor:])
+    return np.concatenate(parts, axis=0) if len(parts) > 1 else x.copy()
+
+
+def stretch_band_v19_joint(x, fs, target_frames, lo_hz, hi_hz):
+    """V19 单带、多声道联合核心。
+
+    x: (N, C) float64，同一频带的各声道（C=1 或2）。
+    返回: (target_frames, C) float64。
+    """
+    x = np.asarray(x, dtype=np.float64)
+    if x.ndim == 1:
+        x = x[:, None]
+    N, nc = x.shape
+    target_frames = int(target_frames)
+    if target_frames == N:
+        return x.copy()
+    if not np.any(x != 0.0):
+        return np.zeros((target_frames, nc), dtype=np.float64)
+    master = _dominant_channel(x)
+    cz, _ = v18.zero_crossings(x[:, master])
+    if cz.size < 4:
+        return v18._v18_resample_bandlimited_cached(x, target_frames, axis=0)
+    # 只取同方向（隔一个过零点）的自然周期，彼此不重叠，覆盖全带。
+    rr = np.arange(0, int(cz.size) - 2, 2, dtype=np.int64)
+    if rr.size == 0:
+        return v18._v18_resample_bandlimited_cached(x, target_frames, axis=0)
+    anchors = cz[rr].astype(np.int64)
+    ends = cz[rr + 2].astype(np.int64)
+    periods = _local_cycle_lengths(x, anchors, ends, master)
+    m = int(rr.size)
+    insertion = target_frames > N
+    if insertion:
+        avg = np.mean(periods.astype(np.float64), axis=1)
+        qlen = np.maximum(1, np.floor(avg + 0.5).astype(np.int64))
+        desired_total = target_frames - N
+        inserted = 0
+        counts = np.zeros(m, dtype=np.int64)
+        for i in range(m):
+            desired = float(desired_total) * float(anchors[i]) / float(N)
+            lag = desired - float(inserted)
+            q = int(qlen[i])
+            k = 0
+            # sigma-delta/累计误差：误差超过半个公共周期时才插入整周期。
+            while lag >= 0.5 * q:
+                k += 1
+                inserted += q
+                lag -= q
+            counts[i] = k
+        if int(inserted) == 0:
+            return v18._v18_resample_bandlimited_cached(x, target_frames, axis=0)
+        out = _assemble_insert_v19(x, anchors, ends, counts, periods, qlen)
+    else:
+        total_remove = N - target_frames
+        removed = 0
+        skip = np.zeros(m, dtype=bool)
+        for i in range(m):
+            c = int(ends[i] - anchors[i])
+            desired = float(total_remove) * (float(anchors[i]) + 0.5 * c) / float(N)
+            if desired - float(removed) >= 0.5 * c:
+                skip[i] = True
+                removed += c
+        if removed == 0:
+            return v18._v18_resample_bandlimited_cached(x, target_frames, axis=0)
+        out = _assemble_delete_v19(x, anchors, ends, skip)
+    if out.shape[0] == target_frames:
+        return out
+    return v18._v18_resample_bandlimited_cached(out, target_frames, axis=0)
+
+
+def stretch_band_v19(x, fs, target_frames, lo_hz, hi_hz):
+    """单声道入口（测试用）。"""
+    y = stretch_band_v19_joint(np.asarray(x, dtype=np.float64)[:, None],
+                               fs, target_frames, lo_hz, hi_hz)
+    return y[:, 0]
+
+
+def stretch_signal_v19_components(data, fs, target_frames, verbose=False, edges=None):
+    """双声道联合的 H46 分带→V19→cleanup/逐带能量→整声道 EQ。"""
+    data = np.asarray(data, dtype=np.float64)
+    if data.ndim != 2:
+        raise ValueError("data must be 2-D")
+    N, nc = data.shape
+    T = int(target_frames)
+    if edges is None:
+        edges = gpu2pipe._fixed_band_edges()
+    last = len(edges) - 1
+    freqs = np.fft.rfftfreq(N, 1.0 / float(fs))
+    df = gpu2pipe.STANDARD_BAND_FS / float(N)
+    widths = _v19_transition_widths(edges, df)
+    nyq = float(fs) / 2.0
+    Xs = []
+    zprevs = []
+    low_out = np.empty((T, nc), dtype=np.float64)
+    for ch in range(nc):
+        xch = data[:, ch]
+        X = np.fft.rfft(xch)
+        h = v17._highpass_mask(freqs, edges[1], df, nyq, widths[1])
+        zp = np.fft.irfft(X * h, n=N)
+        Xs.append(X)
+        zprevs.append(zp)
+        low = xch - zp
+        low_out[:, ch] = v17._resample_linear(low, T)
+        del h, low
+    acc = np.zeros((T, nc), dtype=np.float64)
+    cleanup_cache = {}
+    t0 = time.perf_counter()
+    for k in range(1, last):
+        if k + 1 < last:
+            h = v17._highpass_mask(freqs, edges[k + 1], df, nyq, widths[k + 1])
+            bands = np.empty((N, nc), dtype=np.float64)
+            for ch in range(nc):
+                zn = np.fft.irfft(Xs[ch] * h, n=N)
+                bands[:, ch] = zprevs[ch] - zn
+                zprevs[ch] = zn
+            del h
+        else:
+            bands = np.column_stack(zprevs)
+            zprevs = []
+        if np.any(bands != 0.0):
+            y = stretch_band_v19_joint(bands, fs, T, edges[k], edges[k + 1])
+            for ch in range(nc):
+                in_power = float(np.dot(bands[:, ch], bands[:, ch]) / max(1, N))
+                cleaned, _ = v18._fft_cleanup_cpu_cached(
+                    y[:, ch].astype(np.float32), edges[k], edges[k + 1],
+                    fs, cleanup_cache)
+                yclean = cleaned.astype(np.float64, copy=False)
+                out_power = float(np.dot(yclean, yclean) / max(1, yclean.size))
+                gain = 1.0
+                if out_power > 0.0 and in_power > 0.0:
+                    ratio = in_power / out_power
+                    if ratio > 0.0 and math.isfinite(ratio):
+                        gain = min(max(math.sqrt(ratio), 10.0 ** (-12.0 / 20.0)),
+                                   10.0 ** (12.0 / 20.0))
+                acc[:, ch] += yclean * gain
+                del cleaned, yclean
+            del y
+        del bands
+        if verbose and (k == 1 or k == last - 1 or k % 8 == 0):
+            print("[v19] band %d/%d done %.1fs"
+                  % (k, last - 1, time.perf_counter() - t0),
+                  file=sys.stderr, flush=True)
+    high = np.empty_like(acc)
+    for ch in range(nc):
+        rms_in = float(np.sqrt(np.mean(data[:, ch] * data[:, ch])))
+        rms_raw = float(np.sqrt(np.mean(acc[:, ch] * acc[:, ch])))
+        if rms_in > 0.0 and rms_raw > 0.0:
+            acc[:, ch] *= rms_in / rms_raw
+        high[:, ch] = gpu2pipe._apply_power_equalizer_cpu_gpu_style(acc[:, ch], fs)
+    return high, low_out
+
+
+def process_wav(input_path, output_path, ratio=1.038, pitch_semitones=0.0,
+                verbose=True, output_format="flac"):
+    """复用 V18 的外层规划/变调/峰值，核心换为 V19 联合实现。"""
+    orig = v18.stretch_signal_v18_components
+    v18.stretch_signal_v18_components = stretch_signal_v19_components
+    try:
+        return v18.process_wav(input_path, output_path, ratio=ratio,
+                               pitch_semitones=pitch_semitones, verbose=verbose,
+                               output_format=output_format)
+    finally:
+        v18.stretch_signal_v18_components = orig
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="V19：累计误差事件 + 自然周期 + 共享立体声映射")
+    ap.add_argument("input")
+    ap.add_argument("output")
+    ap.add_argument("--ratio", type=float, default=1.2)
+    ap.add_argument("--pitch", type=float, default=0.0)
+    ap.add_argument("--output-format", choices=("flac", "opus", "aac"), default="flac")
+    a = ap.parse_args(argv)
+    process_wav(a.input, a.output, ratio=a.ratio, pitch_semitones=a.pitch,
+                output_format=a.output_format)
+
+
+if __name__ == "__main__":
+    main()
