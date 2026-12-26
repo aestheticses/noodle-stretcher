@@ -247,42 +247,83 @@ def plan_events_v1(x, target_frames, dither_seed=None, profile=None):
     R = T / float(N)
     gap_starts = gap_starts.astype(np.int64, copy=False)
     gap_ends = gap_ends.astype(np.int64, copy=False)
+    # 事件规划是 V1 的主导热点（8 秒参考音频有 1254 万个锚点）。这里只把
+    # 同一套标量运算换成本地 Python list，逐项保持整数/浮点表达式顺序：
+    # 不合并判据、不改抖动、不跳锚点。numpy 数组访问会把每个标量装箱成
+    # numpy scalar，并在 GIL 内多花数倍时间。
+    a_py = anchors.tolist()
+    c_py = periods.tolist()
+    nd_py = [N * d for d in dither.tolist()]
+    gs_py = gap_starts.tolist()
+    ge_py = gap_ends.tolist()
     if R > 1.0:
         delta = 0  # 已插入 - 已删除；插入分支只用正数
         inserted = 0
-        counts = np.zeros(m, dtype=np.int32)
         gap_zero = np.zeros(ng, dtype=np.int64)
-        gi = 0
-        for i in range(m):
-            a = int(anchors[i])
-            c = int(periods[i])
-            # 位于本自然周期之前的长静音平台：原平台保留，只按当前累计时间误差补零。
-            while gi < ng and int(gap_starts[gi]) < a:
-                e_gap = int(gap_ends[gi])
+        if ng == 0:
+            counts_py = []
+            if rule == "zero_sign":
+                for a, c, nd in zip(a_py, c_py, nd_py):
+                    err_eff = T * a - N * (a + delta) + nd
+                    nc = N * c
+                    k = 0
+                    while err_eff > 0:
+                        k += 1
+                        delta += c
+                        inserted += c
+                        err_eff -= nc
+                    counts_py.append(k)
+            else:
+                for a, c, nd in zip(a_py, c_py, nd_py):
+                    err_eff = T * a - N * (a + delta) + nd
+                    nc = N * c
+                    k = 0
+                    while 2 * err_eff > nc:
+                        k += 1
+                        delta += c
+                        inserted += c
+                        err_eff -= nc
+                    counts_py.append(k)
+            counts = np.asarray(counts_py, dtype=np.int32)
+        else:
+            counts = np.zeros(m, dtype=np.int32)
+            gi = 0
+            for i in range(m):
+                a = a_py[i]
+                c = c_py[i]
+                # 位于本自然周期之前的长静音平台：原平台保留，只按当前累计时间误差补零。
+                while gi < ng and gs_py[gi] < a:
+                    e_gap = ge_py[gi]
+                    err_end_num = T * e_gap - N * (e_gap + delta)
+                    if err_end_num > 0:
+                        z = (err_end_num + N - 1) // N  # ceil，使静音后不再落后
+                        gap_zero[gi] = z
+                        delta += z
+                    gi += 1
+                err_eff = T * a - N * (a + delta) + nd_py[i]
+                nc = N * c
+                k = 0
+                if rule == "zero_sign":
+                    while err_eff > 0:
+                        k += 1
+                        delta += c
+                        inserted += c
+                        err_eff -= nc
+                else:
+                    while 2 * err_eff > nc:
+                        k += 1
+                        delta += c
+                        inserted += c
+                        err_eff -= nc
+                counts[i] = k
+            while gi < ng:
+                e_gap = ge_py[gi]
                 err_end_num = T * e_gap - N * (e_gap + delta)
                 if err_end_num > 0:
-                    z = (err_end_num + N - 1) // N  # ceil，使静音后不再落后
+                    z = (err_end_num + N - 1) // N
                     gap_zero[gi] = z
                     delta += z
                 gi += 1
-            err_num = T * a - N * (a + delta)  # = N*err，精确整数
-            err_eff = err_num + N * float(dither[i])  # 帧误差加 (-1,1) 帧抖动
-            k = 0
-            while (err_eff > 0 if rule == "zero_sign" else 2 * err_eff > N * c):
-                k += 1
-                delta += c
-                inserted += c
-                err_num -= N * c
-                err_eff -= N * c
-            counts[i] = k
-        while gi < ng:
-            e_gap = int(gap_ends[gi])
-            err_end_num = T * e_gap - N * (e_gap + delta)
-            if err_end_num > 0:
-                z = (err_end_num + N - 1) // N
-                gap_zero[gi] = z
-                delta += z
-            gi += 1
         plan.update(kind="insert", anchors=anchors, ends=ends, periods=periods,
                     counts=counts, inserted=int(inserted), gap_zero_insert=gap_zero,
                     gap_starts=gap_starts, gap_ends=gap_ends,
@@ -291,47 +332,75 @@ def plan_events_v1(x, target_frames, dither_seed=None, profile=None):
     else:
         delta = 0  # 负数，等于 -removed
         removed = 0
-        skip = np.zeros(m, dtype=bool)
+        skip_idx = []
         gap_delete_start = np.full(ng, -1, dtype=np.int64)
         gap_delete_len = np.zeros(ng, dtype=np.int64)
-        gi = 0
-        i = 0
-        while i < m:
-            a = int(anchors[i])
-            c = int(periods[i])
-            # 长静音平台：只允许删掉平台内部最末尾的静音样本；不碰相邻有声周期。
-            while gi < ng and int(gap_starts[gi]) < a:
-                e_gap = int(gap_ends[gi])
+        if ng == 0:
+            i = 0
+            if rule == "zero_sign":
+                while i < m:
+                    a = a_py[i]
+                    c = c_py[i]
+                    err_eff = T * a - N * (a + delta) + nd_py[i]
+                    if err_eff < 0:
+                        skip_idx.append(i)
+                        delta -= c
+                        removed += c
+                        i += 2
+                    else:
+                        i += 1
+            else:
+                while i < m:
+                    a = a_py[i]
+                    c = c_py[i]
+                    err_eff = T * a - N * (a + delta) + nd_py[i]
+                    if 2 * err_eff < -(N * c):
+                        skip_idx.append(i)
+                        delta -= c
+                        removed += c
+                        i += 2
+                    else:
+                        i += 1
+        else:
+            gi = 0
+            i = 0
+            while i < m:
+                a = a_py[i]
+                c = c_py[i]
+                # 长静音平台：只允许删掉平台内部最末尾的静音样本；不碰相邻有声周期。
+                while gi < ng and gs_py[gi] < a:
+                    e_gap = ge_py[gi]
+                    err_end_num = T * e_gap - N * (e_gap + delta)
+                    if err_end_num < 0:
+                        d = min(ge_py[gi] - gs_py[gi],
+                                int((-err_end_num + N // 2) // N))
+                        if d > 0:
+                            gap_delete_start[gi] = e_gap - d
+                            gap_delete_len[gi] = d
+                            delta -= d
+                    gi += 1
+                err_eff = T * a - N * (a + delta) + nd_py[i]
+                if (err_eff < 0 if rule == "zero_sign" else 2 * err_eff < -(N * c)):
+                    skip_idx.append(i)
+                    delta -= c
+                    removed += c
+                    i += 2
+                else:
+                    i += 1
+            while gi < ng:
+                e_gap = ge_py[gi]
                 err_end_num = T * e_gap - N * (e_gap + delta)
                 if err_end_num < 0:
-                    d = min(int(gap_ends[gi] - gap_starts[gi]),
+                    d = min(ge_py[gi] - gs_py[gi],
                             int((-err_end_num + N // 2) // N))
                     if d > 0:
                         gap_delete_start[gi] = e_gap - d
                         gap_delete_len[gi] = d
                         delta -= d
                 gi += 1
-            err_num = T * a - N * (a + delta)
-            err_eff = err_num + N * float(dither[i])
-            if (err_eff < 0 if rule == "zero_sign" else 2 * err_eff < -N * c):
-                skip[i] = True
-                delta -= c
-                removed += c
-                # 已删 [a,a+c) 的整个周期；跳过落在其中的反向候选，避免重叠删除。
-                i += 2
-            else:
-                i += 1
-        while gi < ng:
-            e_gap = int(gap_ends[gi])
-            err_end_num = T * e_gap - N * (e_gap + delta)
-            if err_end_num < 0:
-                d = min(int(gap_ends[gi] - gap_starts[gi]),
-                        int((-err_end_num + N // 2) // N))
-                if d > 0:
-                    gap_delete_start[gi] = e_gap - d
-                    gap_delete_len[gi] = d
-                    delta -= d
-            gi += 1
+        skip = np.zeros(m, dtype=bool)
+        if skip_idx:
+            skip[skip_idx] = True
         plan.update(kind="delete", anchors=anchors, ends=ends, periods=periods,
                     skip=skip, removed=int(removed),
                     gap_starts=gap_starts, gap_ends=gap_ends,
