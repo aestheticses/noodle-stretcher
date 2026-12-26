@@ -8,7 +8,7 @@ import unittest
 import numpy as np
 import soundfile as sf
 
-from noodle_stretcher.core import v18, v20
+from noodle_stretcher.core import v18, v20, v21
 
 
 class LongChunkTest(unittest.TestCase):
@@ -44,6 +44,33 @@ class LongChunkTest(unittest.TestCase):
                 y, fs2 = sf.read(out, always_2d=True)
                 self.assertTrue(info.get("long_file_chunked"))
                 self.assertGreaterEqual(info.get("chunk_count", 0), 2)
+                self.assertEqual(fs2, fs)
+                self.assertEqual(y.shape, (int(round(1.2 * n)), 2))
+                self.assertTrue(np.isfinite(y).all())
+                self.assertGreater(float(np.sqrt(np.mean(y * y))), 0.01)
+        finally:
+            v18.V18_CHUNK_SECONDS, v18.V18_CHUNK_OVERLAP_SECONDS = old_l, old_o
+
+    def test_v21_shared_acc_streaming_output(self):
+        fs = 16000
+        n = fs
+        t = np.arange(n) / fs
+        x = np.stack([0.2 * np.sin(2 * np.pi * 440 * t),
+                      0.2 * np.sin(2 * np.pi * 440 * t + 0.4)], axis=1)
+        old_l, old_o = v18.V18_CHUNK_SECONDS, v18.V18_CHUNK_OVERLAP_SECONDS
+        v18.V18_CHUNK_SECONDS = 0.25
+        v18.V18_CHUNK_OVERLAP_SECONDS = 0.05
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                inp = os.path.join(td, "in.wav")
+                out = os.path.join(td, "out.flac")
+                sf.write(inp, x, fs, subtype="PCM_24")
+                info = v21.process_wav(inp, out, ratio=1.2, pitch_semitones=0,
+                                       verbose=False, profile="fast")
+                y, fs2 = sf.read(out, always_2d=True)
+                self.assertTrue(info.get("long_file_chunked"))
+                self.assertTrue(info.get("streaming_output"))
+                self.assertEqual(info.get("device"), "cpu_v21_shared_acc_stream")
                 self.assertEqual(fs2, fs)
                 self.assertEqual(y.shape, (int(round(1.2 * n)), 2))
                 self.assertTrue(np.isfinite(y).all())

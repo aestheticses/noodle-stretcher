@@ -1625,8 +1625,136 @@ def _process_wav_chunked(data, fs_int, input_fs, n_input, up,
     return info
 
 
+def _process_wav_chunked_stream(data, fs_int, input_fs, n_input, up,
+                                output_path, ratio, pitch_semitones,
+                                verbose, output_format):
+    """V21第一阶段：与chunked相同的45s/2s交叠，但输出写普通临时文件而非整首memmap。"""
+    N, nch = data.shape
+    plan = v17.plan_controls(N, fs_int, ratio, pitch_semitones)
+    M = int(plan.frames_out)
+    length, overlap = _v18_chunk_plan(fs_int, ratio, pitch_semitones)
+    step = max(1, length - overlap)
+    n_chunks = int(math.ceil(max(0, N - length) / float(step))) + 1
+    if n_chunks <= 1:
+        starts = [0]
+    else:
+        d = (N - length) / float(n_chunks - 1)
+        starts = [int(round(i * d)) for i in range(n_chunks)]
+        starts[-1] = max(0, N - length)
+    if verbose:
+        print("[v18] chunked plan fs=%d frames=%d channels=%d ratio=%.12g "
+              "pitch=%+.12g target=%d core=%d chunk_frames=%d overlap=%d chunks=%d streaming=1" %
+              (fs_int, N, nch, ratio, pitch_semitones, M, plan.frames_core,
+               length, overlap, len(starts)), file=sys.stderr, flush=True)
+    fd, tmp_path = tempfile.mkstemp(prefix=".noodle_v21_stream_", suffix=".f32",
+                                    dir=str(Path(output_path).parent) if Path(output_path).parent.exists() else None)
+    f = os.fdopen(fd, "w+b", buffering=1024 * 1024)
+    row_bytes = nch * 4
+    try:
+        prev_end = 0
+        t_all = time.perf_counter()
+        for i, start in enumerate(starts):
+            end = min(N, start + length)
+            a = int(round(ratio * start))
+            b = int(round(ratio * end))
+            m = b - a
+            t0 = time.perf_counter()
+            y, _ = _render_full_array(
+                data[start:end], fs_int, m / float(end - start),
+                pitch_semitones, verbose=False)
+            if len(y) != m:
+                if len(y) > m:
+                    y = y[:m]
+                else:
+                    y = np.pad(y, ((0, m - len(y)), (0, 0)))
+            if i == 0:
+                f.seek(a * row_bytes)
+                f.write(np.ascontiguousarray(y, dtype="<f4").tobytes())
+            else:
+                ov = max(0, min(prev_end - a, m, len(y)))
+                if ov > 0:
+                    f.seek(a * row_bytes)
+                    old = np.frombuffer(f.read(ov * row_bytes), dtype="<f4").reshape(ov, nch).astype(np.float64)
+                    u = (np.arange(ov, dtype=np.float64) + 1.0) / (ov + 1.0)
+                    w_out = np.cos(0.5 * np.pi * u)[:, None]
+                    w_in = np.sin(0.5 * np.pi * u)[:, None]
+                    blend = (old * w_out + y[:ov] * w_in).astype("<f4")
+                    f.seek(a * row_bytes)
+                    f.write(blend.tobytes())
+                if ov < m:
+                    f.seek((a + ov) * row_bytes)
+                    f.write(np.ascontiguousarray(y[ov:], dtype="<f4").tobytes())
+            prev_end = b
+            del y
+            if verbose:
+                print("[v18] chunk %d/%d done %.1fs total %.1fs" %
+                      (i + 1, len(starts), time.perf_counter() - t0,
+                       time.perf_counter() - t_all), file=sys.stderr, flush=True)
+        f.flush()
+        f.seek(0, os.SEEK_END)
+        expect = M * row_bytes
+        if f.tell() != expect:
+            raise RuntimeError("chunk spool size mismatch %d != %d" % (f.tell(), expect))
+        # 全局峰值扫描（分块读盘，不把整首放进进程内存）。
+        pre = 0.0
+        step_scan = 262144
+        f.seek(0)
+        for pos in range(0, M, step_scan):
+            n = min(step_scan, M - pos)
+            buf = np.frombuffer(f.read(n * row_bytes), dtype="<f4")
+            pre = max(pre, float(np.max(np.abs(buf))))
+        norm_gain = 1.0 / pre if pre > 1.0 else 1.0
+        post = pre * norm_gain if pre > 1.0 else pre
+        if output_format == "flac":
+            with sf.SoundFile(str(output_path), "w", samplerate=fs_int,
+                              channels=nch, format="FLAC", subtype="PCM_24") as out:
+                f.seek(0)
+                for pos in range(0, M, step_scan):
+                    n = min(step_scan, M - pos)
+                    blk = np.frombuffer(f.read(n * row_bytes), dtype="<f4").reshape(n, nch)
+                    out.write(blk.astype(np.float64) * norm_gain)
+        else:
+            from ..export.audio import PCMStreamEncoder
+            with PCMStreamEncoder(output_path, output_format, fs_int, nch) as enc:
+                f.seek(0)
+                for pos in range(0, M, step_scan):
+                    n = min(step_scan, M - pos)
+                    blk = np.frombuffer(f.read(n * row_bytes), dtype="<f4").reshape(n, nch)
+                    enc.write(blk.astype(np.float64) * norm_gain)
+                enc.finish()
+    finally:
+        try:
+            f.close()
+        finally:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+    info = {"frames": M, "fs": fs_int, "channels": int(nch),
+            "device": "cpu_v21_shared_acc_stream", "input_fs": input_fs,
+            "input_frames": int(n_input), "working_frames": int(N),
+            "input_upsampled_to_48000": bool(up),
+            "ratio": float(plan.duration_factor),
+            "pitch_semitones": float(plan.pitch_semitones),
+            "actual_duration_factor": plan.actual_duration_factor,
+            "actual_pitch_semitones": plan.actual_pitch_semitones,
+            "core_ratio": plan.core_ratio, "core_frames": int(plan.frames_core),
+            "pre_normalize_peak": pre, "peak": post,
+            "normalized_to_0dbfs": bool(pre > 1.0), "normalize_gain": norm_gain,
+            "path": str(output_path), "output_format": output_format,
+            "long_file_chunked": True, "streaming_output": True,
+            "chunk_input_frames": int(length), "chunk_overlap_frames": int(overlap),
+            "chunk_count": int(len(starts)),
+            "chunk_work_frame_budget": int(V18_CHUNK_WORK_FRAMES)}
+    if verbose:
+        print("[v18] written %s frames=%d fs=%d peak=%.9f chunks=%d streaming=1" %
+              (output_path, plan.frames_out, fs_int, post, len(starts)),
+              file=sys.stderr, flush=True)
+    return info
+
+
 def process_wav(input_path, output_path, ratio=1.2, pitch_semitones=0.0,
-                verbose=True, output_format="flac"):
+                verbose=True, output_format="flac", stream_output=False):
     """单线程 V18 入口：读文件 → 核心 V18 → 末端变调重采样 → 电平/峰值 → 写出。
 
     原型暂不接入旧 GPU 流水线/分段/UI；只支持 1–2 声道、output_format=flac/opus/aac。
@@ -1650,6 +1778,10 @@ def process_wav(input_path, output_path, ratio=1.2, pitch_semitones=0.0,
     n = int(data.shape[0])
     chunk_len, chunk_overlap = _v18_chunk_plan(fs_int, ratio, pitch_semitones)
     if n > chunk_len + chunk_overlap:
+        if stream_output:
+            return _process_wav_chunked_stream(
+                data, fs_int, input_fs, n_input, up, output_path,
+                ratio, pitch_semitones, verbose, output_format)
         return _process_wav_chunked(
             data, fs_int, input_fs, n_input, up, output_path,
             ratio, pitch_semitones, verbose, output_format)

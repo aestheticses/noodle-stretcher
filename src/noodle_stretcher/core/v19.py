@@ -15,6 +15,7 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 import math
 import sys
+import threading
 import time
 
 import numpy as np
@@ -235,7 +236,8 @@ def stretch_signal_v19_components(data, fs, target_frames, verbose=False, edges=
                                     workers=1, band_target_fs=None,
                                     fixed_gains=None, gain_out=None,
                                     apply_posteq=True, posteq_table=None,
-                                    downsample_core=False):
+                                    downsample_core=False,
+                                    shared_zone_acc=False):
     """双声道联合的 H46 分带→V19→cleanup/逐带能量→整声道 EQ。"""
     data = np.asarray(data, dtype=np.float64)
     if data.ndim != 2:
@@ -250,7 +252,8 @@ def stretch_signal_v19_components(data, fs, target_frames, verbose=False, edges=
             workers=int(workers), band_target_fs=band_target_fs,
             fixed_gains=fixed_gains, gain_out=gain_out,
             apply_posteq=apply_posteq, posteq_table=posteq_table,
-            downsample_core=downsample_core)
+            downsample_core=downsample_core,
+            shared_zone_acc=shared_zone_acc)
     if band_target_fs is not None or fixed_gains is not None or gain_out is not None:
         raise ValueError("band_target_fs 多速率路径需要 workers>1")
     last = len(edges) - 1
@@ -326,7 +329,8 @@ def _stretch_signal_v19_components_parallel(data, fs, target_frames, verbose,
                                               gain_out=None,
                                               apply_posteq=True,
                                               posteq_table=None,
-                                              downsample_core=False):
+                                              downsample_core=False,
+                                              shared_zone_acc=False):
     """V20用的线程并行外层。
 
     每个worker处理一组交错的活动带（k = 1+w, 1+w+workers,...），各自按
@@ -355,10 +359,31 @@ def _stretch_signal_v19_components_parallel(data, fs, target_frames, verbose,
         del h, low
     del zp
 
+    shared_accs = None
+    acc_locks = None
+    if shared_zone_acc:
+        # V21第一阶段：所有worker直接累加到全进程唯一的大区数组（按大区加锁）。
+        # 不再为每个worker保留一份整块大区累加器，省掉大部分常驻内存。
+        shared_accs = {}
+        acc_locks = {}
+        fs_i = int(round(float(fs)))
+        raw_tfs = set(int(round(float(x))) for x in np.asarray(band_target_fs).tolist())
+        for tf0 in raw_tfs:
+            tf = min(fs_i, tf0)
+            Mstep = (fs_i // tf) if (tf > 0 and fs_i % tf == 0) else 0
+            if Mstep > 1:
+                Tds = (T + Mstep - 1) // Mstep
+            elif Mstep == 1:
+                Tds = T
+            else:
+                Tds = max(1, int(round(T * (tf / float(fs)))))
+            shared_accs[tf] = np.zeros((Tds, nc), dtype=np.float64)
+            acc_locks[tf] = threading.Lock()
+
     def worker(w):
         # 每个worker按目标采样率分组累计低rate输出；最后每个大区只升采样1次
         # （而不是每带一次），大幅减少upfirdn成本。
-        acc_w = {}
+        acc_w = {} if not shared_zone_acc else None
         local_cleanup_cache = {}
         for k in range(1 + w, last, workers):
             hlo = v17._highpass_mask(freqs, edges[k], df, nyq, widths[k])
@@ -431,7 +456,7 @@ def _stretch_signal_v19_components_parallel(data, fs, target_frames, verbose,
                             yclean_all[:, ch] = cleaned.astype(np.float64, copy=False)
                             del cleaned
                     del y
-                if tf not in acc_w:
+                if not shared_zone_acc and tf not in acc_w:
                     acc_w[tf] = np.zeros((Tds, nc), dtype=np.float64)
                 for ch in range(nc):
                     if fixed_gains is None:
@@ -449,7 +474,11 @@ def _stretch_signal_v19_components_parallel(data, fs, target_frames, verbose,
                                            10.0 ** (12.0 / 20.0))
                     if gain_out is not None:
                         gain_out[k - 1, ch] = gain
-                    acc_w[tf][:, ch] += yclean * gain
+                    if shared_zone_acc:
+                        with acc_locks[tf]:
+                            shared_accs[tf][:, ch] += yclean * gain
+                    else:
+                        acc_w[tf][:, ch] += yclean * gain
                 del yclean_all
             del bands
         return acc_w
@@ -457,13 +486,16 @@ def _stretch_signal_v19_components_parallel(data, fs, target_frames, verbose,
     with ThreadPoolExecutor(max_workers=workers) as ex:
         futs = [ex.submit(worker, w) for w in range(workers)]
         parts = [f.result() for f in futs]
-    combined = {}
-    for part in parts:
-        for tf, a in part.items():
-            if tf in combined:
-                combined[tf] += a
-            else:
-                combined[tf] = a.copy()
+    if shared_zone_acc:
+        combined = shared_accs
+    else:
+        combined = {}
+        for part in parts:
+            for tf, a in part.items():
+                if tf in combined:
+                    combined[tf] += a
+                else:
+                    combined[tf] = a.copy()
     del parts, futs
     acc = np.zeros((T, nc), dtype=np.float64)
     for tf, a in combined.items():
