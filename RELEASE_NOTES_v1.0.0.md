@@ -1,0 +1,45 @@
+# V1.0.0 发布候选说明（GitHub 发布前）
+
+状态：**发布候选已准备，未 push、未打 tag、未创建 GitHub Release、未上传二进制**。
+分支：本地 `release/v1.0.0`（从 `b4fc2a2` 起，未改 `main`，也未重写历史）。
+
+## 本轮交付
+
+- V1 成为 CLI 与桌面界面的唯一算法/入口；旧 `--backend*` 公共标志已移除。
+- 档位：standard = 87 带 / 准入 0.11 / ±0.1 帧抖动；fast = 44 带 / 准入 0.16 /
+  **关闭时间误差抖动**。两者都保留全部过零候选、正反自然周期、半周期触发、整周期零缩放。
+- 性能：同机 C#456 8 s，standard 9.747→5.883 s（−39.6%），fast 6.457→3.992 s（−38.2%）；
+  Windows 进程树峰值工作集分别 −29.1%/−29.1%，累计 CPU −27.8%/−30.5%，提交内存
+  −13.2%/−12.2%。测量方法/原始表见 `docs/PERFORMANCE.md`。
+- 输出 PCM 逐样本不变：standard/test 与 fast/test 每次输出 SHA256 与基线相同（各 9 次）。
+- 界面只接 V1，真实 QProcess 端到端测试（FLAC/Opus/AAC、取消失败清理等）；全量 **50 tests OK**。
+- 旧 V20 试听 demo（当前工作树 9.6 MiB）与旧 GPU 打包模板移出当前树；README、packaging 说明
+  已改为 V1-only；`CHANGELOG.md` 与 `docs/PERFORMANCE.md` 已备齐。
+
+## 发布前仍需完成（不阻塞源码审查）
+
+1. 在可用 PyInstaller 的环境按 `packaging/README.md` 重建 CPU-only onedir 包，并跑完其中
+   5 步冒烟。**本机 `.venv` 没有 PyInstaller，安装尝试无响应，因此本轮没有新 exe。**
+2. 按 `THIRD_PARTY_NOTICES.md` / `THIRD_PARTY_SOURCES.md` 核对本次二进制附带的第三方
+   许可/源码材料（v1.0.0 未新建二进制，既有 FFmpeg/PySide6 条款不因算法改动消失）。
+3. 人工确认后：`git push -u origin release/v1.0.0`（或合并回 main）→ 打 `v1.0.0` tag →
+   创建 GitHub Release、附 CPU-only 包和校验和/说明。**这些动作本轮均未执行。**
+
+## 明确未达标/限制
+
+- 运行时临时盘峰值**未**降 25%：长文件仍用单个 float32 spool（52 s 标准档 20,726,784 B，
+  正常/取消后零残留）。曾试渐进 FLAC spool，但 pre-normalize peak>1 的音频需二次渲染
+  （52 s 58→117 s）已回退，不进入发布。
+- 峰值提交/私有内存仅 −12~−13%，未到计划 −20%；工作集已 −29.1%。
+- 性能数字来自本机 i5-12600KF 8 s 合成样本的 5 次中位；其他机器/音频需重测。
+
+## 推荐验收命令
+
+```powershell
+$env:PYTHONPATH="$PWD\src"
+.\.venv\Scripts\python.exe -X utf8 -m unittest discover -s tests -v
+.\.venv\Scripts\python.exe -m noodle_stretcher.core.v1 <input.wav> <out.flac> `
+  --ratio 1.038 --pitch 1 --profile standard --output-format flac
+git status --short
+git diff main...HEAD --stat
+```

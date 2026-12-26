@@ -3,7 +3,7 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-# CPU-only onedir 构建：不打包 torch/CUDA/cuDNN，界面默认CPU并禁用GPU选项。
+# V1-only CPU onedir 构建：不打包 torch/CUDA/cuDNN，界面只走 V1 CPU 后端。
 from pathlib import Path
 
 ROOT = Path(SPECPATH).resolve().parent
@@ -29,14 +29,13 @@ a = Analysis(
         "noodle_stretcher.core.v1",
         "scipy.fft",
         "scipy.signal",
-        "noodle_stretcher.core.long_cuts",
         "noodle_stretcher.gpu.gpu2pipe",
         "noodle_stretcher.export.audio",
         "av",
     ],
     hookspath=[],
     hooksconfig={},
-    runtime_hooks=[str(ROOT / "packaging" / "cpu_only_runtime_hook.py")],
+    runtime_hooks=[],
     excludes=[
         "torch",
         "torchvision",

@@ -1,37 +1,35 @@
 # 音乐拉面师傅 · NOODLE STRETCHER — V1
 
-V1是当前项目唯一对外算法版本（由原 V21-free 事件算法晋升，重新编号为 V1）。旧 V1–V16 原型已按要求清理，不再保留源码；v17–v20 仅作为 **内部频带/渲染数学库**被 V1 调用，不再作为可选版本对外列出。
+**V1 是本项目唯一对外算法版本，也是当前桌面界面与命令行唯一入口。** V1 为 CPU 后端：
+左右声道独立、按全部过零点自然周期原样插入/删除，不做周期重采样。旧 V1–V16 原型源码已清理；
+v17–v20 仅作为 V1 的内部频带/渲染数学库保留，不再作为可选版本或公开入口列出。V1 不是旧
+V20/V21 的改名回归：事件核心、时间映射与频带准入均已按 V1 规则重构。
 
-> **界面状态**：按用户 2026-12-27 指示“先不用改界面，性能还没优化”，现有桌面界面暂保留旧后端与旧标签，尚未切到 V1。V1 当前通过 CLI / `--backend-v1` / 核心模块对外；界面切换留待性能优化完成后单独进行。旧 `--backend`、`--backend-v20`、`--backend-lab` 暂时保留只是为了让未修改的现有界面继续可用，不属于 V1 的公开用法。源码见 [src/noodle_stretcher/core/v1.py](src/noodle_stretcher/core/v1.py)。
+## 快速开始
 
-## V1 算法要点
-
-- **左右声道独立**：每条频带、每个声道用自己的过零点、自然周期、插入/删除事件，不共享锚点、不平均周期、不共享时间映射。
-- **上升、下降过零点全部是候选锚点**：每个过零点 `cz[i]` 的候选周期是到下一个同方向过零点的完整自然周期 `cz[i+2]-cz[i]`。上升起点是正向周期，下降起点是反向周期；上一个事件可插正向，下一个可插反向，不固定奇偶。
-- **整自然周期零缩放**：插入直接原样复制 `x[a:a+period]`，删除直接跳过完整周期；不重采样副本/相邻周期/整带。只在最末端裁切或补零到目标帧数。
-- **半周期时间误差触发**：`err_num = T*a − N*(a+delta)`。默认 `R>1` 当 `2·err_num > N·period` 插入；`R<1` 当 `2·err_num < −N·period` 删除。`V1_TRIGGER_RULE=zero_sign` 可切回旧零阈值。
-- **确定性抖动**：默认在归一化帧误差上加 `Uniform(−0.1,+0.1)` 帧、固定种子 `20261227`，每声道独立流（ch0=base、ch1=base+1）。比较用 `err_num + N*d`；`V1_DITHER_MODE=off` 可关闭，`V1_DITHER_AMPLITUDE`/`V1_DITHER_SEED` 可调。
-- **六区核心准入降低到0.11**：原V20为0.22，现 `带的上界 ≤ 0.11×目标核心采样率` 才准入低rate档；standard 31条带、fast 13条带升到更高核心采样率（standard第55带3.42–3.62kHz由24k升到44.1k原生）。仅V1运行期间覆盖目标表，退出恢复，V20默认未改。
-- **长静音平台兜底**：带内相对峰值低于 −160 dB、连续≥一个典型自然周期的平台不进入自然周期事件；R>1只在平台起点补零，R<1只删平台末尾静音样本，不复制跨静音假周期。
-- **质量档**：standard=87活动带；fast=44活动带H46。两档仍用V20的内部频带表、校准增益/后EQ、cleanup、低频互补支路与输出封装流程。V1为CPU后端（NumPy/SciPy多进程）。
-
-## 公开入口
-
-### 命令行后端（V1）
+测试环境：Windows 10 x64、Python 3.12.14、16 逻辑核 CPU。其他系统/版本未在本轮实测。
 
 ```powershell
-# 在仓库根目录，使用仓库 .venv
+cd <仓库根>
 $env:PYTHONPATH = "$PWD\src"
-.\.venv\Scripts\python.exe -m noodle_stretcher --backend-v1 input.wav output.flac --ratio 1.2 --pitch 0 --profile standard
+
+# 桌面界面（只走 V1）
+.\.venv\Scripts\python.exe -m noodle_stretcher
+# 或 run_stretch_studio.bat
+
+# CLI（只保留 --backend-v1）
+.\.venv\Scripts\python.exe -m noodle_stretcher --backend-v1 input.wav output.flac `
+  --ratio 1.2 --pitch 0 --profile standard --output-format flac
+# 也可直接进入 V1 核心模块
+.\.venv\Scripts\python.exe -m noodle_stretcher.core.v1 input.wav output.flac `
+  --ratio 1.2 --pitch 0 --profile standard --output-format flac
 ```
 
-也可直接调用核心：
+`run_backend.bat` 直接进入 `noodle_stretcher.core.v1`。支持输出 `flac`（默认 PCM24 无损）、
+`opus`、`aac`。旧 `--backend`、`--backend-v20`、`--backend-lab`、`--export-audio` 已移除并返回 2；
+不会落入界面。
 
-```powershell
-.\.venv\Scripts\python.exe -m noodle_stretcher.core.v1 input.wav output.flac --ratio 1.2 --pitch 0 --output-format flac --profile standard
-```
-
-`run_backend.bat <输入> <输出> [--ratio ... --pitch ... --profile ...]` 现在转到 V1。输出格式支持 `flac`（默认PCM24无损）、`opus`、`aac`。Python API：
+Python API：
 
 ```python
 from noodle_stretcher.core import v1
@@ -39,50 +37,108 @@ info = v1.process_wav("input.wav", "output.flac", ratio=1.2, pitch_semitones=0.0
                       output_format="flac", profile="standard")
 ```
 
-返回 `info` 关键字段：`version="V1"`、`algorithm_label="V1"`、`device="cpu_v1"`、`event_core="v1"`、`trigger_rule="half_period"`、`core_admission_ratio=0.11`、`anchor_mode="all_rising_and_falling_zero_crossings"`、`dither_mode="uniform"`、`dither_seed=20261227`、`dither_amplitude_frames=0.1`。
+`info` 关键字段：`version="V1"`、`algorithm_label="V1"`、`device="cpu_v1"`、
+`event_core="v1"`、`profile`、`trigger_rule="half_period"`、`core_admission_ratio`、
+`anchor_mode="all_rising_and_falling_zero_crossings"`、`dither_mode`、`dither_seed`、
+`dither_amplitude_frames`。两档分别为：
 
-### 环境变量（V1专用）
+| profile | 活动带 | 六区核心准入 | 时间误差抖动 | 其他 |
+|---|---:|---:|---|---|
+| `standard`（默认） | 87 | `0.11` | Uniform(−0.1,+0.1) 帧，固定种子 20261227，每声道独立流 | 当前默认/最高质量 |
+| `fast` | 44 | `0.16` | **关闭**（`off`，幅度 0.0） | 更快、质量稍低 |
+
+## V1 算法要点
+
+- **左右声道独立**：每条频带、每个声道用自己的过零点、自然周期、插入/删除事件，不共享锚点、
+  不平均周期、不共享时间映射。
+- **全部上升/下降过零点都是候选锚点**：每个过零点 `cz[i]` 的候选周期是到下一个同方向
+  过零点的完整自然周期 `cz[i+2]-cz[i]`；上升起点是正向周期，下降起点是反向周期；事件可
+  在正反方向之间切换，不固定奇偶。
+- **整自然周期零缩放**：插入直接原样复制 `x[a:a+period]`，删除直接跳过完整周期；不重采样
+  副本/相邻周期/整带，只在最末端裁切或补零到目标帧数。
+- **半周期时间误差触发**：`err_num = T*a − N*(a+delta)`。默认 `R>1` 当
+  `2·err_num > N·period` 插入；`R<1` 当 `2·err_num < −N·period` 删除。
+- **确定性抖动（仅 standard）**：在归一化帧误差上加 `Uniform(−0.1,+0.1)` 帧，固定种子
+  `20261227`，每声道独立流（ch0=base、ch1=base+1）。fast 固定关闭时间误差抖动。
+- **六区核心准入**：带的上界 `≤ 准入系数×目标核心采样率` 才进低采样率区，否则升到更高
+  rate；standard `0.11`（V20 旧默认 0.22），fast `0.16`。核心由 V1 事件算法处理，cleanup/
+  RMS/后 EQ 复用内部数学库，退出后恢复旧库默认表。
+- **长静音平台兜底**：相对带峰值低于 −160 dB、连续 ≥ 一个典型自然周期的平台不进入自然
+  周期事件；R>1 只在平台起点补零，R<1 只删平台末尾静音样本。
+- **长文件**：完全沿用原 45 s/2 s/2.4M 工作帧分块公式；V1 使用流式临时 spool 并清理。
+
+## 环境变量
 
 | 变量 | 默认 | 作用 |
 |---|---|---|
-| `V1_WORKERS` | `8` | 核心并行worker数（质量档用CLI `--profile standard|fast`，默认standard） |
-| `V1_TRIGGER_RULE` | `half_period` | 可设 `zero_sign` 用旧零阈值规则 |
-| `V1_CORE_ADMISSION_RATIO` | `0.11` | 六区核心采样率准入系数 |
-| `V1_DITHER_MODE` | `uniform` | `off`关闭抖动 |
-| `V1_DITHER_AMPLITUDE` | `0.1` | 帧误差抖动幅度（±帧） |
-| `V1_DITHER_SEED` | `20261227` | 基准随机种子（每声道=base+ch） |
+| `V1_WORKERS` | `8` | 并行 worker 数（两档共用） |
+| `V1_TRIGGER_RULE` | `half_period` | 可设 `zero_sign` 用零阈值研究规则（两档共用）；`half_period` 为当前默认 |
+| `V1_CORE_ADMISSION_RATIO` | `0.11` | **standard** 的六区核心准入系数 |
+| `V1_DITHER_MODE` | `uniform` | **standard**：`off` 关闭抖动 |
+| `V1_DITHER_AMPLITUDE` | `0.1` | **standard** 的帧误差抖动幅度（±帧） |
+| `V1_DITHER_SEED` | `20261227` | **standard** 基准随机种子（每声道=base+ch） |
 
-旧 V21-free 的 `V21_FREE_*` 环境变量在当前 V1 中不再使用。旧版本数值/报告仍在 `stretch_design_notes` 归档，可按 git 历史重现。
+fast 的 `0.16 / off / 0.0` 是档位定义，不受后四个环境变量改写。旧 V21-free 的 `V21_FREE_*`
+在当前 V1 中不再使用。
 
-### 桌面界面
+## 桌面界面
 
-现有界面代码/标签尚未按 V1 改造（用户明确先缓）；它目前仍通过旧后端运行，不代表 V1 的性能或默认。V1接入默认UI/CLI中的“UI”部分留待后续性能优化后实施；CLI与核心已切到V1。
+桌面界面已切为 V1 唯一入口：无 CPU/GPU 或旧版本选择，无旧后端标签；始终调用
+`noodle_stretcher.core.v1`，直接传 `--profile`/`--output-format` 并写最终文件。质量选择为
+`standard`（87活动带、准入0.11、±0.1帧）与 `fast`（44活动带、准入0.16、关闭时间误差抖动）。
+取消/失败/正常完成都会清理本次新产生的 `.noodle_v20_*` / `.noodle_v21_stream_*` 临时文件，
+保留运行前已有文件。界面保留原暖棕灰外观、队列、倍率/音高联动、磁盘预检和本地进度。
+
+## 性能（2026-12-27 本机实测）
+
+同一台 i5-12600KF（10 物理/16 逻辑核）、32 GiB、Windows 10、Python 3.12.14；C#456 8 秒
+48 kHz 双声道输入，`--ratio 1.038 --pitch 1 --output-format flac`，每档预热 1 次后取 5 次
+“新 Python 进程”的中位数（全进程树采样）。完整方法/原始数据见
+[docs/PERFORMANCE.md](docs/PERFORMANCE.md)。
+
+| profile | 版本 | 端到端实际耗时 | 进程树累计 CPU | 峰值工作集 | 峰值提交 |
+|---|---:|---:|---:|---:|---:|
+| standard | 测前基线 | 9.747 s | 15.344 s | 502.6 MiB | 1498.6 MiB |
+| standard | V1 优化后 | **5.883 s（−39.6%）** | **11.078 s（−27.8%）** | **356.4 MiB（−29.1%）** | 1300.9 MiB（−13.2%） |
+| fast | 测前基线 | 6.457 s | 9.266 s | 449.6 MiB | 1446.4 MiB |
+| fast | V1 优化后 | **3.992 s（−38.2%）** | **6.438 s（−30.5%）** | **318.7 MiB（−29.1%）** | 1270.2 MiB（−12.2%） |
+
+测前/测后共 36 次 CLI 均 exit 0；每档 9 个输出 SHA256 全部一致，与测前逐样本 PCM 相同：
+standard `16524098e166b940bfecb2dc9ef551b3a73fcdfd3b8cb1bfa75d6129aeb2997b`，
+fast `9568c896617ef18977472bda3b7de29a106773120f81221c70b55ba4ed8ff558`。
+固定 87/44 带、准入、抖动与全部过零候选规则未变。峰值提交（`private/commit`）未达 20%
+降幅目标（−12~−13%），据此如实记录。小体积静态残留清理与旧 V20 试听页面移除另见性能文档。
 
 ## 验证
 
-- 单测：`python -X utf8 -m unittest discover -s tests -v` → **39 tests OK**（2026-12-27 V1重命名后）。
-- 默认配置 C#456 实跑（ratio1.038、pitch+1半音、standard）：398,592帧、8.304s、48kHz双声道FLAC PCM24、RMS0.2439899434、Peak0.61201108；与重命名前±0.1帧输出 **PCM逐样本完全一致、SHA256相同**。
-- 关键测试：左右独立；所有过零点候选/正反周期均可且实际混用；插入副本与源周期逐样本相同且禁用重采样后仍通；删除区间不重叠且手写期望相等；静音兜底；确定性抖动可复现/可关闭；调度与元数据；CLI `--backend-v1` 分发；旧界面后端兼容暂保留。
+- 全量单测（含真实 offscreen QProcess 界面测试）：`python -X utf8 -m unittest discover -s tests -v`
+  → **50 tests OK**（2026-12-27，最终 UI/V1 工作树）。
+- 覆盖：左右独立；全过零候选/正反周期；整周期零缩放；删除不重叠；静音兜底；standard/fast
+  默认值与 fast 防环境投毒；共享累加确定性；长文件流式输出；CLI 旧标志拒绝；界面无旧控件；
+  offscreen 端到端 standard/fast FLAC PCM 与直接 V1 相同；Opus/AAC 直出；长输入取消清理；
+  3 声道失败和坏 WAV 预检。
+- 全量 `git diff --check` 通过；源码/测试/文档不含生成物；v1 默认参数锁测试覆盖 `0.11`、
+  `±0.1帧`、全部上升/下降过零点及 fast `0.16`/关闭抖动。
+- CPU-only PyInstaller 构建模板在 `packaging/`；本轮无可用 PyInstaller 安装，未重建 exe
+  （详见性能文档/发布清单）。
 
 ## 目录
 
 ```
-src/noodle_stretcher/core/v1.py        V1唯一对外算法（当前默认抖动±0.1帧）
-src/noodle_stretcher/core/v17.py       内部数学库：带表、FFT掩膜、基础帧计划
-src/noodle_stretcher/core/v18.py       内部数学库：过零点、频带核心帧计划基础
-src/noodle_stretcher/core/v19.py       内部数学库：多worker带/区调度
-src/noodle_stretcher/core/v20.py       内部数学库：V20表、校准、六区资源
-src/noodle_stretcher/core/v21.py       V21阶段内部实验，V1默认不调用
-src/noodle_stretcher/core/v21_tiled.py  V21阶段tile实验，V1默认不调用
-src/noodle_stretcher/cli.py            --backend-v1入口（旧UI旧参数暂兼容）
-src/noodle_stretcher/ui/studio.py      当前旧界面（暂未切V1）
-run_backend.bat                        V1命令行入口
+src/noodle_stretcher/core/v1.py         V1 唯一对外算法与公开 CLI 核心
+src/noodle_stretcher/core/v17.py       内部数学库：带表、FFT 掩膜、基础帧计划
+src/noodle_stretcher/core/v18.py       内部数学库：过零、cleanup、长文件分块/输出
+src/noodle_stretcher/core/v19.py       内部数学库：多 worker 带/区调度
+src/noodle_stretcher/core/v20.py       内部数学库：V20 表、校准、六区资源
+src/noodle_stretcher/core/v21*.py      V21 历史实验，不对外、不被 V1 默认调用
+src/noodle_stretcher/cli.py            统一入口（--backend-v1 或界面）
+src/noodle_stretcher/ui/studio.py       V1-only 桌面界面
+tests/                                 含 test_ui_v1_integration.py 真实 QProcess 测试
+packaging/                             CPU-only PyInstaller 模板与说明
+docs/PERFORMANCE.md                    性能方法、前后数据、失败尝试与已知限制
 ```
-
-## 版本清理
-
-按用户确认，已将备份中的V8–V16旧原型源码及对应v6通用原型快照/缓存删除，共24个文件（`.py`/`.pyc`）；删除前 SHA256/大小/路径清单：`../stretch_design_notes/V1旧原型删除清单_20261227.txt`。备份中未发现单独命名的V1–V4源码；V17原型与V1当前源码、内部数学库未删。旧设计报告仍保留为历史证据，不影响V1对外入口。
 
 ## 许可
 
-原创源码采用 MPL-2.0；第三方库/编码器组件保留各自许可证，详见 `LICENSE`、`THIRD_PARTY_NOTICES.md`、`THIRD_PARTY_SOURCES.md` 与 `licenses/third_party/`。
+原创源码采用 MPL-2.0；第三方库/编码器组件保留各自许可证，详见 `LICENSE`、
+`THIRD_PARTY_NOTICES.md`、`THIRD_PARTY_SOURCES.md` 与 `licenses/third_party/`。

@@ -1,26 +1,35 @@
-# 打包
+# 打包（V1.0.0，CPU-only）
 
-本目录有两个独立的 PyInstaller onedir 模板，入口均为 `src/noodle_stretcher/cli.py`：
+本目录只有一个 PyInstaller onedir 模板：`noodle_stretcher_cpu.spec`，入口是
+`src/noodle_stretcher/cli.py`。打包后的界面与 `--backend-v1` 都只走 **V1 CPU 后端**，
+没有 CPU/GPU 切换、没有旧 V20/GPU 模板、没有 UI FLAC 母版转码。
 
-- `noodle_stretcher_cpu.spec`：**CPU-only 发布包**（当前 Release 唯一预编译版本）。排除
-  `torch`/CUDA/GPU子包，运行时钩子 `cpu_only_runtime_hook.py` 设置
-  `NOODLE_STRETCHER_CPU_ONLY=1`，界面默认 CPU 并禁用 GPU 选项。
-  CPU路径使用 **V20**（V19重建版周期核心 + 87带标准/44带Fast两档）；界面“质量”
-  下拉框和CLI `--profile standard|fast` 可选。两档固定逐带增益/后EQ校准表
-  `v20_calibration.npz` 与 `v20_fast_calibration.npz` 随 `noodle_stretcher/core` 打包。
-  同一个exe内部用 `--backend-v20` 作为队列子进程（V17旧接口 `--backend` 保留兼容）。
-- `noodle_stretcher.spec`：**GPU 全量包**模板，在安装了 CUDA 版 PyTorch 的开发环境中
-  自行构建（约4.3GB，不提供预编译下载）。
+需要先安装构建依赖（本机开发 `.venv` 本轮未能安装 PyInstaller，故未重建二进制）：
 
 ```powershell
-# CPU-only 发布包
-python -m PyInstaller --noconfirm --clean --distpath dist --workpath build packaging\noodle_stretcher_cpu.spec
-# GPU 全量包（自行使用）
-python -m PyInstaller --noconfirm --clean --distpath dist --workpath build packaging\noodle_stretcher.spec
+.\.venv\Scripts\python.exe -m pip install pyinstaller
+.\.venv\Scripts\python.exe -m PyInstaller --noconfirm --clean --distpath dist --workpath build packaging\noodle_stretcher_cpu.spec
 ```
 
-生成的可执行文件不纳入 Git，应上传到 Release。发布包必须保留 `_internal` 整目录，并附：
+生成 `dist\音乐拉面师傅_CPU\音乐拉面师傅_CPU.exe` 与 `_internal\`。生成物在 `.gitignore` 的
+`dist/`/`build/`，不提交 Git；发布时上传到 GitHub Release 并附下列文件：
 
-- 根目录 `LICENSE`（本项目原创源码采用MPL-2.0）与对应源码/构建信息；
-- `THIRD_PARTY_NOTICES.md`、`licenses/third_party/` 的完整许可证与通知；
-- FFmpeg/x264/x265 等第三方GPL组件的对应源码及其各自许可（不因本项目采用MPL-2.0而改变）；NVIDIA/CUDA/cuDNN 与 Microsoft VC++ 运行库的另行适用条款。
+- 根目录 `LICENSE`（原创源码 MPL-2.0）；
+- `THIRD_PARTY_NOTICES.md`、`THIRD_PARTY_SOURCES.md` 与 `licenses/third_party/`（原有 GPL/LGPL
+  组件的许可证/源码获取说明保持不变，二进制发布前需按通知履行对应义务）；
+- 源码/构建信息与本次 Release 说明。
+
+Spec 已含：`noodle_stretcher.ui.studio`、`core.v1` 及 v17–v20 内部数学库、`gpu.gpu2pipe`
+（V1 借用的 CPU 数值函数，不是 GPU 后端）、`export.audio`、`av`、三份核心数据文件；排除
+`torch`/CUDA/GPU 子包。V1 依赖 `numpy`/`scipy`/`soundfile`，界面另需 `PySide6-Essentials`/`av`。
+
+## 构建后必做冒烟（发布门）
+
+本机本轮无 PyInstaller，未执行；发布前在有构建依赖的机器补做：
+
+1. 在干净目录启动 exe，确认窗口无 CPU/GPU/旧版本控件，质量选项为 standard/fast。
+2. `exe --backend-v1 <wav> <out> --ratio 1.2 --pitch 0 --profile fast --output-format flac`
+   生成 FLAC 可解码，且与源码 `v1.process_wav` 解码 PCM 一致。
+3. Opus/AAC 各跑一次，确认直接输出、无额外 `.flac` 母版。
+4. 50 s 输入在 chunked 阶段取消，确认本次 `.noodle_*` spool 全部清理、预置旧文件保留。
+5. 旧 `--backend-v20`/`--backend` 返回 2，不打开 GUI。

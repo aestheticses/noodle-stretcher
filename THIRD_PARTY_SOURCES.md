@@ -1,8 +1,10 @@
-# 第三方对应源码说明（v0.1.0 / 2026-12-25）
+# 第三方对应源码说明（v0.1.0 构建核验 / 2026-12-25）
 
 本文是 `THIRD_PARTY_NOTICES.md` 的配套文件，列出 `音乐拉面师傅` v0.1.0 CPU-only
 Windows 发布包实际使用的第三方组件版本、许可选择和精确源码位置。文中链接均已在本机
 核对可访问；实际随包证据见 `licenses/third_party/`。本文件是工程清单，不是法律意见。
+v1.0.0 源码候选沿用同一组运行时依赖；本轮未重建 v1.0.0 二进制，发布前需按本文件重新
+核对并附新的许可与源码材料。
 
 ## 0. 本项目源码
 
@@ -13,9 +15,9 @@ Windows 发布包实际使用的第三方组件版本、许可选择和精确源
 GPL/LGPL等组件继续按各自许可提供，尤其FFmpeg/x264/x265的GPL义务不因本项目改用
 MPL-2.0而消失。**
 
-打包时的 CPU-only 入口/runtime hook/spec 均在仓库：
-`packaging/noodle_stretcher_cpu.spec`、`packaging/cpu_only_runtime_hook.py`、
-`src/noodle_stretcher/cli.py`。CPU-only Release 不包含 PyTorch/CUDA/cuDNN。
+打包时的 CPU-only 入口/spec 均在仓库：
+`packaging/noodle_stretcher_cpu.spec`、`src/noodle_stretcher/cli.py`。
+CPU-only Release 不包含 PyTorch/CUDA/cuDNN；旧 GPU 全量模板已移出当前树。
 
 ## 1. 精确版本与源码位置
 

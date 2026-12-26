@@ -23,10 +23,14 @@ dependencies = [
 
 [project.optional-dependencies]
 ui = ["PySide6-Essentials>=6.9", "av>=15"]
-gpu = ["torch>=2.7"]
 
 [project.scripts]
 noodle-stretcher = "noodle_stretcher.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/aestheticses/noodle-stretcher"
+Repository = "https://github.com/aestheticses/noodle-stretcher"
+Issues = "https://github.com/aestheticses/noodle-stretcher/issues"
 
 [tool.setuptools]
 package-dir = { "" = "src" }

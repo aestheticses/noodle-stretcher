@@ -2,4 +2,4 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-"""GPU 加速后端：gpu2pipe 流水线与长文件分段。"""
+"""历史命名空间：V1 只使用 gpu2pipe 中的 CPU 数值辅助函数与频带表。"""
