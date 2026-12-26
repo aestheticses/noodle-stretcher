@@ -28,11 +28,16 @@
 保留 V20 不变的部分：H46 / V20 87带等频带边界、六区核心降采样、每个自然
 周期只升采样一次的六区累加、固定逐带增益、cleanup、逐声道 RMS 恢复、后EQ、
 低通互补支路（0–首边界仍是 V20 的线性时间插值）以及末端条件升调/输入升采样。
+**V21-free 自己的六区核心准入系数为0.11**（V20原0.22再降50%）：带的上界
+须 <= 0.11×目标核心采样率才准入该低rate区，否则升到更高rate；standard有
+31条带、fast有13条带因此升档（例：standard第55带 3.42–3.62kHz 由24k升到
+44.1k原生）。只覆盖 V21-free 运行期间的 v20 目标表，退出即恢复，不改V20默认。
 当前没有接入 V21 第二阶段的 tile spool，也没有改 V20 的默认入口。
 """
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 import math
 import os
 
@@ -43,6 +48,32 @@ from . import v17, v18, v19, v20
 
 V21_FREE_WORKERS = int(os.environ.get("V21_FREE_WORKERS", "8"))
 V21_FREE_SILENCE_REL = 1e-8  # 同 V18：相对带峰值低于 -160 dB 视为静音
+# 六区核心的大区准入：带的上界 <= ratio × 目标核心采样率才准入该低rate区。
+# V20原为0.22；V21-free本轮按要求再降50% → 0.11（更多带升到高采样率核心）。
+# 可用环境变量覆盖以做对照；不影响 v20 自己的默认表。
+V21_FREE_CORE_ADMISSION_RATIO = float(
+    os.environ.get("V21_FREE_CORE_ADMISSION_RATIO", "0.11"))
+V21_FREE_CORE_RATES = (8000, 9600, 12000, 16000, 24000)
+
+
+def make_core_target_fs(edges, admission_ratio=None):
+    """按准入系数生成与V20同格式的逐带核心目标采样率（最低合格档，否则48000）。"""
+    if admission_ratio is None:
+        admission_ratio = V21_FREE_CORE_ADMISSION_RATIO
+    out = []
+    for k in range(1, len(edges) - 1):
+        hi = float(edges[k + 1])
+        rate = 48000
+        for cand in V21_FREE_CORE_RATES:
+            if hi <= float(admission_ratio) * cand:
+                rate = cand
+                break
+        out.append(rate)
+    return np.asarray(out, dtype=np.int32)
+
+
+V21_FREE_STD_TARGET_FS = make_core_target_fs(v20.V20_BAND_EDGES)
+V21_FREE_FAST_TARGET_FS = make_core_target_fs(v20.V20_FAST_BAND_EDGES)
 
 
 def _quiet_runs_at_least(quiet, min_len):
@@ -378,32 +409,41 @@ def stretch_band_v21_free_joint(x, fs, target_frames, lo_hz, hi_hz):
     return out
 
 
+@contextmanager
+def _v21_free_core():
+    """只在本次调用内：换事件核心 + 换更严格的六区核心采样率准入表。"""
+    orig_joint = v19.stretch_band_v19_joint
+    orig_std = v20.V20_CORE_BAND_TARGET_FS
+    orig_fast = v20.V20_FAST_BAND_TARGET_FS
+    v19.stretch_band_v19_joint = stretch_band_v21_free_joint
+    v20.V20_CORE_BAND_TARGET_FS = V21_FREE_STD_TARGET_FS
+    v20.V20_FAST_BAND_TARGET_FS = V21_FREE_FAST_TARGET_FS
+    try:
+        yield
+    finally:
+        v19.stretch_band_v19_joint = orig_joint
+        v20.V20_CORE_BAND_TARGET_FS = orig_std
+        v20.V20_FAST_BAND_TARGET_FS = orig_fast
+
+
 def stretch_signal_v21_free_components(data, fs, target_frames, verbose=False,
                                         workers=None, profile="standard"):
     """V21-free 核心：临时替换 V19 的单带核心，其余完全复用 V20 流程。"""
     if workers is None:
         workers = V21_FREE_WORKERS
-    orig = v19.stretch_band_v19_joint
-    v19.stretch_band_v19_joint = stretch_band_v21_free_joint
-    try:
+    with _v21_free_core():
         return v20.stretch_signal_v20_components(
             data, fs, target_frames, verbose=verbose, workers=int(workers),
             profile=profile)
-    finally:
-        v19.stretch_band_v19_joint = orig
 
 
 def process_wav(input_path, output_path, ratio=1.2, pitch_semitones=0.0,
                 verbose=True, output_format="flac", profile="standard"):
     """整文件入口：仅换事件核心为 V21-free，V20 外层/保存/低通支路不变。"""
-    orig = v19.stretch_band_v19_joint
-    v19.stretch_band_v19_joint = stretch_band_v21_free_joint
-    try:
+    with _v21_free_core():
         info = v20.process_wav(
             input_path, output_path, ratio=ratio, pitch_semitones=pitch_semitones,
             verbose=verbose, output_format=output_format, profile=profile)
-    finally:
-        v19.stretch_band_v19_joint = orig
     info = dict(info)
     info["device"] = "cpu_v21_free_perchannel_no_scale"
     info["event_core"] = "v21_free"
@@ -411,6 +451,7 @@ def process_wav(input_path, output_path, ratio=1.2, pitch_semitones=0.0,
     info["inserted_cycle_scaled"] = False
     info["post_delete_neighbor_resampled"] = False
     info["event_threshold"] = "zero_sign_of_exact_integer_time_error"
+    info["core_admission_ratio"] = V21_FREE_CORE_ADMISSION_RATIO
     return info
 
 

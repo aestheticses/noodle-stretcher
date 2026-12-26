@@ -115,6 +115,11 @@ class V21FreeTest(unittest.TestCase):
                       0.18 * np.sin(2 * np.pi * 587.3 * t + 0.7)], axis=1)
         T = int(round(1.2 * n))
         orig = v19.stretch_band_v19_joint
+        orig_std_targets = v20.V20_CORE_BAND_TARGET_FS
+        orig_fast_targets = v20.V20_FAST_BAND_TARGET_FS
+        self.assertAlmostEqual(v21_free.V21_FREE_CORE_ADMISSION_RATIO, 0.11)
+        # 第55带（3419.8–3623.1Hz）由24k逐出，升到44.1k原生档。
+        self.assertEqual(int(v21_free.V21_FREE_STD_TARGET_FS[54]), 48000)
         hi, lo = v21_free.stretch_signal_v21_free_components(
             x, fs, T, verbose=False, workers=2, profile="fast")
         self.assertEqual(hi.shape, (T, 2))
@@ -122,6 +127,8 @@ class V21FreeTest(unittest.TestCase):
         self.assertTrue(np.isfinite(hi).all())
         self.assertTrue(np.isfinite(lo).all())
         self.assertIs(v19.stretch_band_v19_joint, orig)
+        self.assertIs(v20.V20_CORE_BAND_TARGET_FS, orig_std_targets)
+        self.assertIs(v20.V20_FAST_BAND_TARGET_FS, orig_fast_targets)
         with tempfile.TemporaryDirectory() as td:
             inp = os.path.join(td, "v21free_in.wav")
             out = os.path.join(td, "v21free_out.flac")
@@ -138,6 +145,8 @@ class V21FreeTest(unittest.TestCase):
             self.assertFalse(info.get("stereo_linked"))
             self.assertFalse(info.get("inserted_cycle_scaled"))
             self.assertIs(v19.stretch_band_v19_joint, orig)
+            self.assertIs(v20.V20_CORE_BAND_TARGET_FS, orig_std_targets)
+            self.assertEqual(info.get("core_admission_ratio"), 0.11)
 
     def test_long_silent_plateau_uses_raw_zero_fallback(self):
         """长静音平台不得被当成跨静音的巨大自然周期复制/删除。"""
