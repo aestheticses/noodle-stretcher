@@ -237,6 +237,33 @@ class V1Test(unittest.TestCase):
         self.assertEqual(v1.V1_DITHER_MODE, "uniform")
         self.assertEqual(v1.V1_DITHER_AMPLITUDE, 0.1)
 
+    def test_shared_zone_accumulators_are_wired_and_repeatable(self):
+        fs = 48000
+        n = 12000
+        t = np.arange(n) / fs
+        x = np.stack([0.2 * np.sin(2 * np.pi * 440.0 * t + 0.1),
+                      0.18 * np.sin(2 * np.pi * 587.3 * t + 0.7)], axis=1)
+        T = int(round(1.2 * n))
+        seen = {}
+        orig = v19.stretch_signal_v19_components
+
+        def spy(*args, **kwargs):
+            seen.update(kwargs)
+            return orig(*args, **kwargs)
+
+        v19.stretch_signal_v19_components = spy
+        try:
+            hi1, lo1 = v1.stretch_signal_v1_components(
+                x, fs, T, verbose=False, workers=2, profile="standard")
+            hi2, lo2 = v1.stretch_signal_v1_components(
+                x, fs, T, verbose=False, workers=2, profile="standard")
+        finally:
+            v19.stretch_signal_v19_components = orig
+        self.assertTrue(seen.get("shared_zone_acc"))
+        self.assertTrue(np.array_equal(hi1, hi2))
+        self.assertTrue(np.array_equal(lo1, lo2))
+        self.assertTrue(np.isfinite(hi1).all())
+
     def test_dither_deterministic_per_seed_and_can_disable(self):
         fs = 48000
         n = 24000

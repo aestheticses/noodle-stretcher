@@ -129,7 +129,8 @@ V20_FAST_POSTEQ_TABLE = np.column_stack([_ff, _fg])
 
 
 def stretch_signal_v20_components(data, fs, target_frames, verbose=False,
-                                  workers=None, profile="standard"):
+                                  workers=None, profile="standard",
+                                  shared_zone_acc=False):
     if workers is None:
         workers = V20_WORKERS
     if profile == "fast":
@@ -139,7 +140,7 @@ def stretch_signal_v20_components(data, fs, target_frames, verbose=False,
             workers=int(workers), band_target_fs=V20_FAST_BAND_TARGET_FS,
             fixed_gains=V20_FAST_FIXED_GAINS,
             posteq_table=V20_FAST_POSTEQ_TABLE,
-            downsample_core=True)
+            downsample_core=True, shared_zone_acc=bool(shared_zone_acc))
     if profile != "standard":
         raise ValueError("unknown V20 profile: %r" % (profile,))
     if V20_CORE_DOWN:
@@ -149,20 +150,23 @@ def stretch_signal_v20_components(data, fs, target_frames, verbose=False,
             data, fs, target_frames, verbose=verbose, edges=V20_BAND_EDGES,
             workers=int(workers), band_target_fs=V20_CORE_BAND_TARGET_FS,
             fixed_gains=V20_FIXED_GAINS, posteq_table=V20_POSTEQ_TABLE,
-            downsample_core=True)
+            downsample_core=True, shared_zone_acc=bool(shared_zone_acc))
     return v19.stretch_signal_v19_components(
         data, fs, target_frames, verbose=verbose, edges=V20_BAND_EDGES,
         workers=int(workers), band_target_fs=V20_BAND_TARGET_FS,
-        fixed_gains=None, posteq_table=V20_POSTEQ_TABLE)
+        fixed_gains=None, posteq_table=V20_POSTEQ_TABLE,
+        shared_zone_acc=bool(shared_zone_acc))
 
 
 def process_wav(input_path, output_path, ratio=1.038, pitch_semitones=0.0,
-                verbose=True, output_format="flac", profile="standard"):
+                verbose=True, output_format="flac", profile="standard",
+                shared_zone_acc=False):
     orig = v18.stretch_signal_v18_components
 
     def _stretch_for_profile(data, fs, target_frames, verbose=False):
         return stretch_signal_v20_components(
-            data, fs, target_frames, verbose=verbose, profile=profile)
+            data, fs, target_frames, verbose=verbose, profile=profile,
+            shared_zone_acc=bool(shared_zone_acc))
 
     v18.stretch_signal_v18_components = _stretch_for_profile
     try:

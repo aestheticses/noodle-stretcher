@@ -621,7 +621,7 @@ def stretch_signal_v1_components(data, fs, target_frames, verbose=False,
     with _v1_core(profile):
         return v20.stretch_signal_v20_components(
             data, fs, target_frames, verbose=verbose, workers=int(workers),
-            profile=profile)
+            profile=profile, shared_zone_acc=True)
 
 
 def process_wav(input_path, output_path, ratio=1.2, pitch_semitones=0.0,
@@ -631,7 +631,8 @@ def process_wav(input_path, output_path, ratio=1.2, pitch_semitones=0.0,
     with _v1_core(profile):
         info = v20.process_wav(
             input_path, output_path, ratio=ratio, pitch_semitones=pitch_semitones,
-            verbose=verbose, output_format=output_format, profile=profile)
+            verbose=verbose, output_format=output_format, profile=profile,
+            shared_zone_acc=True)
     info = dict(info)
     info["version"] = "V1"
     info["algorithm_label"] = "V1"
