@@ -251,81 +251,98 @@ def plan_events_v1(x, target_frames, dither_seed=None, profile=None):
     # 同一套标量运算换成本地 Python list，逐项保持整数/浮点表达式顺序：
     # 不合并判据、不改抖动、不跳锚点。numpy 数组访问会把每个标量装箱成
     # numpy scalar，并在 GIL 内多花数倍时间。
-    a_py = anchors.tolist()
-    c_py = periods.tolist()
-    nd_py = [N * d for d in dither.tolist()]
+    # 事件规划是 V1 的主导热点（8 秒参考音频有 1254 万个锚点）。逐锚点
+    # 运算改成本地 Python list 后明显更快，但把整条锚点表一次性转成 list
+    # 会制造大量 Python int/float，长期占用内存。因此按 16384 个锚点一块
+    # 转换，既保留 list 循环的速度，也不让多线程同时持有整带 Python 对象。
+    # 整数恒等式 (T-N)*a - N*delta == T*a - N*(a+delta) 与原来的逐项
+    # 判据、抖动表达式顺序完全相同。
+    PLAN_CHUNK = 16384
+    td = T - N
+    base_safe = (not m) or (abs(td) * int(anchors[-1]) < (1 << 62))
+    nc_safe = (not m) or (N * int(periods.max()) < (1 << 62))
     gs_py = gap_starts.tolist()
     ge_py = gap_ends.tolist()
-    # (T-N)*anchor - N*delta 与原式 T*a - N*(a+delta) 是完全相同的整数
-    # （delta 是累计插入/删除量）。用 ndelta=N*delta 记累计量，避免逐锚点
-    # 重复做两次大整数乘法。极端长输入若会溢出 int64，退回 Python 大整数。
-    td = T - N
-    if m and abs(td) * int(anchors[-1]) < (1 << 62):
-        base_py = (td * anchors).tolist()
-    else:
-        base_py = [td * a for a in a_py]
-    if m and N * int(periods.max()) < (1 << 62):
-        nc_py = (N * periods).tolist()
-    else:
-        nc_py = [N * c for c in c_py]
     if R > 1.0:
         ndelta = 0  # N*(已插入 - 已删除)；插入分支只用正数
         inserted = 0
         gap_zero = np.zeros(ng, dtype=np.int64)
+        counts_py = []
         if ng == 0:
-            counts_py = []
             if rule == "zero_sign":
-                for base, c, nc, nd in zip(base_py, c_py, nc_py, nd_py):
-                    err_eff = base - ndelta + nd
-                    k = 0
-                    while err_eff > 0:
-                        k += 1
-                        ndelta += nc
-                        inserted += c
-                        err_eff -= nc
-                    counts_py.append(k)
+                for start in range(0, m, PLAN_CHUNK):
+                    stop = min(start + PLAN_CHUNK, m)
+                    base_chunk = ((td * anchors[start:stop]).tolist()
+                                  if base_safe else
+                                  [td * int(x) for x in anchors[start:stop].tolist()])
+                    c_chunk = periods[start:stop].tolist()
+                    nc_chunk = ((N * periods[start:stop]).tolist()
+                                if nc_safe else [N * c for c in c_chunk])
+                    nd_chunk = (N * dither[start:stop]).tolist()
+                    for base, c, nc, nd in zip(base_chunk, c_chunk, nc_chunk, nd_chunk):
+                        err_eff = base - ndelta + nd
+                        k = 0
+                        while err_eff > 0:
+                            k += 1
+                            ndelta += nc
+                            inserted += c
+                            err_eff -= nc
+                        counts_py.append(k)
             else:
-                for base, c, nc, nd in zip(base_py, c_py, nc_py, nd_py):
+                for start in range(0, m, PLAN_CHUNK):
+                    stop = min(start + PLAN_CHUNK, m)
+                    base_chunk = ((td * anchors[start:stop]).tolist()
+                                  if base_safe else
+                                  [td * int(x) for x in anchors[start:stop].tolist()])
+                    c_chunk = periods[start:stop].tolist()
+                    nc_chunk = ((N * periods[start:stop]).tolist()
+                                if nc_safe else [N * c for c in c_chunk])
+                    nd_chunk = (N * dither[start:stop]).tolist()
+                    for base, c, nc, nd in zip(base_chunk, c_chunk, nc_chunk, nd_chunk):
+                        err_eff = base - ndelta + nd
+                        k = 0
+                        while 2 * err_eff > nc:
+                            k += 1
+                            ndelta += nc
+                            inserted += c
+                            err_eff -= nc
+                        counts_py.append(k)
+        else:
+            gi = 0
+            for start in range(0, m, PLAN_CHUNK):
+                stop = min(start + PLAN_CHUNK, m)
+                a_chunk = anchors[start:stop].tolist()
+                base_chunk = ((td * anchors[start:stop]).tolist()
+                              if base_safe else [td * int(x) for x in a_chunk])
+                c_chunk = periods[start:stop].tolist()
+                nc_chunk = ((N * periods[start:stop]).tolist()
+                            if nc_safe else [N * c for c in c_chunk])
+                nd_chunk = (N * dither[start:stop]).tolist()
+                for a, base, c, nc, nd in zip(a_chunk, base_chunk, c_chunk, nc_chunk, nd_chunk):
+                    # 位于本自然周期之前的长静音平台：原平台保留，只按当前累计时间误差补零。
+                    while gi < ng and gs_py[gi] < a:
+                        e_gap = ge_py[gi]
+                        err_end_num = td * e_gap - ndelta
+                        if err_end_num > 0:
+                            z = (err_end_num + N - 1) // N  # ceil，使静音后不再落后
+                            gap_zero[gi] = z
+                            ndelta += N * z
+                        gi += 1
                     err_eff = base - ndelta + nd
                     k = 0
-                    while 2 * err_eff > nc:
-                        k += 1
-                        ndelta += nc
-                        inserted += c
-                        err_eff -= nc
+                    if rule == "zero_sign":
+                        while err_eff > 0:
+                            k += 1
+                            ndelta += nc
+                            inserted += c
+                            err_eff -= nc
+                    else:
+                        while 2 * err_eff > nc:
+                            k += 1
+                            ndelta += nc
+                            inserted += c
+                            err_eff -= nc
                     counts_py.append(k)
-            counts = np.asarray(counts_py, dtype=np.int32)
-        else:
-            counts = np.zeros(m, dtype=np.int32)
-            gi = 0
-            for i in range(m):
-                a = a_py[i]
-                c = c_py[i]
-                # 位于本自然周期之前的长静音平台：原平台保留，只按当前累计时间误差补零。
-                while gi < ng and gs_py[gi] < a:
-                    e_gap = ge_py[gi]
-                    err_end_num = td * e_gap - ndelta
-                    if err_end_num > 0:
-                        z = (err_end_num + N - 1) // N  # ceil，使静音后不再落后
-                        gap_zero[gi] = z
-                        ndelta += N * z
-                    gi += 1
-                err_eff = base_py[i] - ndelta + nd_py[i]
-                nc = nc_py[i]
-                k = 0
-                if rule == "zero_sign":
-                    while err_eff > 0:
-                        k += 1
-                        ndelta += nc
-                        inserted += c
-                        err_eff -= nc
-                else:
-                    while 2 * err_eff > nc:
-                        k += 1
-                        ndelta += nc
-                        inserted += c
-                        err_eff -= nc
-                counts[i] = k
             while gi < ng:
                 e_gap = ge_py[gi]
                 err_end_num = td * e_gap - ndelta
@@ -334,6 +351,7 @@ def plan_events_v1(x, target_frames, dither_seed=None, profile=None):
                     gap_zero[gi] = z
                     ndelta += N * z
                 gi += 1
+        counts = np.asarray(counts_py, dtype=np.int32)
         plan.update(kind="insert", anchors=anchors, ends=ends, periods=periods,
                     counts=counts, inserted=int(inserted), gap_zero_insert=gap_zero,
                     gap_starts=gap_starts, gap_ends=gap_ends,
@@ -345,51 +363,36 @@ def plan_events_v1(x, target_frames, dither_seed=None, profile=None):
         skip_idx = []
         gap_delete_start = np.full(ng, -1, dtype=np.int64)
         gap_delete_len = np.zeros(ng, dtype=np.int64)
-        if ng == 0:
-            i = 0
-            if rule == "zero_sign":
-                while i < m:
-                    c = c_py[i]
-                    err_eff = base_py[i] - ndelta + nd_py[i]
-                    if err_eff < 0:
-                        skip_idx.append(i)
-                        ndelta -= nc_py[i]
-                        removed += c
-                        i += 2
-                    else:
-                        i += 1
-            else:
-                while i < m:
-                    c = c_py[i]
-                    nc = nc_py[i]
-                    err_eff = base_py[i] - ndelta + nd_py[i]
-                    if 2 * err_eff < -nc:
-                        skip_idx.append(i)
-                        ndelta -= nc
-                        removed += c
-                        i += 2
-                    else:
-                        i += 1
-        else:
-            gi = 0
-            i = 0
-            while i < m:
-                a = a_py[i]
-                c = c_py[i]
-                # 长静音平台：只允许删掉平台内部最末尾的静音样本；不碰相邻有声周期。
-                while gi < ng and gs_py[gi] < a:
-                    e_gap = ge_py[gi]
-                    err_end_num = td * e_gap - ndelta
-                    if err_end_num < 0:
-                        d = min(ge_py[gi] - gs_py[gi],
-                                int((-err_end_num + N // 2) // N))
-                        if d > 0:
-                            gap_delete_start[gi] = e_gap - d
-                            gap_delete_len[gi] = d
-                            ndelta -= N * d
-                    gi += 1
-                nc = nc_py[i]
-                err_eff = base_py[i] - ndelta + nd_py[i]
+        i = 0
+        gi = 0
+        for start in range(0, m, PLAN_CHUNK):
+            stop = min(start + PLAN_CHUNK, m)
+            a_chunk = anchors[start:stop].tolist()
+            base_chunk = ((td * anchors[start:stop]).tolist()
+                          if base_safe else [td * int(x) for x in a_chunk])
+            c_chunk = periods[start:stop].tolist()
+            nc_chunk = ((N * periods[start:stop]).tolist()
+                        if nc_safe else [N * c for c in c_chunk])
+            nd_chunk = (N * dither[start:stop]).tolist()
+            while i < stop:
+                j = i - start
+                c = c_chunk[j]
+                nc = nc_chunk[j]
+                if ng:
+                    a = a_chunk[j]
+                    # 长静音平台：只允许删掉平台内部最末尾的静音样本；不碰相邻有声周期。
+                    while gi < ng and gs_py[gi] < a:
+                        e_gap = ge_py[gi]
+                        err_end_num = td * e_gap - ndelta
+                        if err_end_num < 0:
+                            d = min(ge_py[gi] - gs_py[gi],
+                                    int((-err_end_num + N // 2) // N))
+                            if d > 0:
+                                gap_delete_start[gi] = e_gap - d
+                                gap_delete_len[gi] = d
+                                ndelta -= N * d
+                        gi += 1
+                err_eff = base_chunk[j] - ndelta + nd_chunk[j]
                 if (err_eff < 0 if rule == "zero_sign" else 2 * err_eff < -nc):
                     skip_idx.append(i)
                     ndelta -= nc
@@ -397,6 +400,7 @@ def plan_events_v1(x, target_frames, dither_seed=None, profile=None):
                     i += 2
                 else:
                     i += 1
+        if ng:
             while gi < ng:
                 e_gap = ge_py[gi]
                 err_end_num = td * e_gap - ndelta
