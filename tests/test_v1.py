@@ -136,7 +136,7 @@ class V1Test(unittest.TestCase):
         self.assertEqual(st["endpoint_pad"], T - p["natural_len"])
         self.assertLess(st["endpoint_pad"], np.max(p["periods"]))
 
-    def test_monkeypatch_restored_and_process_smoke(self):
+    def test_monkeypatch_restored_and_fast_profile_process_smoke(self):
         fs = 48000
         n = 6000  # 0.125 s
         t = np.arange(n) / fs
@@ -177,13 +177,65 @@ class V1Test(unittest.TestCase):
             self.assertFalse(info.get("inserted_cycle_scaled"))
             self.assertIs(v19.stretch_band_v19_joint, orig)
             self.assertIs(v20.V20_CORE_BAND_TARGET_FS, orig_std_targets)
-            self.assertEqual(info.get("core_admission_ratio"), 0.11)
+            # fast 是单独定义的档位：关闭抖动、准入0.16；standard不被它污染。
+            self.assertEqual(info.get("profile"), "fast")
+            self.assertEqual(info.get("core_admission_ratio"), 0.16)
             self.assertEqual(info.get("trigger_rule"), "half_period")
             self.assertEqual(info.get("anchor_mode"),
                              "all_rising_and_falling_zero_crossings")
-            self.assertEqual(info.get("dither_mode"), "uniform")
+            self.assertEqual(info.get("dither_mode"), "off")
             self.assertEqual(info.get("dither_seed"), 20261227)
-            self.assertEqual(info.get("dither_amplitude_frames"), 0.1)
+            self.assertEqual(info.get("dither_amplitude_frames"), 0.0)
+            self.assertIsNone(info.get("dither_per_channel_seed"))
+            # 调用结束后，standard 默认和环境可调常量必须原样恢复。
+            self.assertEqual(v1.V1_CORE_ADMISSION_RATIO, 0.11)
+            self.assertEqual(v1.V1_DITHER_MODE, "uniform")
+            self.assertEqual(v1.V1_DITHER_AMPLITUDE, 0.1)
+
+    def test_profile_locks_and_fast_plan_disables_time_error_dither(self):
+        fs = 48000
+        n = 24000
+        t = np.arange(n) / fs
+        x = 0.2 * np.sin(2 * np.pi * 440.0 * t + 0.1) + 0.01 * np.sin(2 * np.pi * 1234 * t)
+        T = int(round(1.2 * n))
+        # standard 默认值锁定：准入0.11、±0.1抖动、全部过零候选。
+        self.assertEqual(v1._profile_settings("standard"),
+                         {"profile": "standard", "core_admission_ratio": 0.11,
+                          "dither_mode": "uniform",
+                          "dither_amplitude_frames": 0.1})
+        self.assertEqual(v1._profile_settings("fast"),
+                         {"profile": "fast", "core_admission_ratio": 0.16,
+                          "dither_mode": "off",
+                          "dither_amplitude_frames": 0.0})
+        expected_fast_fs = v1.make_core_target_fs(v20.V20_FAST_BAND_EDGES,
+                                                   admission_ratio=0.16)
+        self.assertTrue(np.array_equal(v1.V1_FAST_TARGET_FS, expected_fast_fs))
+        self.assertFalse(np.array_equal(
+            v1.V1_FAST_TARGET_FS,
+            v1.make_core_target_fs(v20.V20_FAST_BAND_EDGES, admission_ratio=0.11)))
+        self.assertEqual(int(v1.V1_STD_TARGET_FS[54]), 48000)
+        # 同一个信号：fast 不生成抖动，且事件确实按无抖动的原始误差计划。
+        p_std = v1.plan_events_v1(x, T, profile="standard")
+        p_fast = v1.plan_events_v1(x, T, profile="fast")
+        self.assertEqual(p_std["dither_mode"], "uniform")
+        self.assertEqual(p_std["dither_amplitude_frames"], 0.1)
+        self.assertEqual(p_fast["dither_mode"], "off")
+        self.assertEqual(p_fast["dither_amplitude_frames"], 0.0)
+        self.assertTrue(np.all(p_fast["dither_frames"] == 0.0))
+        self.assertEqual(p_fast["trigger_rule"], "half_period")
+        self.assertTrue(p_fast["rising_anchor"][0] != p_fast["rising_anchor"][1])
+        # 上下文内 fast 生效，退出后全部恢复，不污染 standard。
+        with v1._v1_core("fast"):
+            self.assertEqual(v1.V1_CORE_ADMISSION_RATIO, 0.16)
+            self.assertEqual(v1.V1_DITHER_MODE, "off")
+            self.assertEqual(v1.V1_DITHER_AMPLITUDE, 0.0)
+            self.assertTrue(np.array_equal(v1.v20.V20_CORE_BAND_TARGET_FS,
+                                           v1.V1_STD_TARGET_FS))
+            self.assertTrue(np.array_equal(v1.v20.V20_FAST_BAND_TARGET_FS,
+                                           v1.V1_FAST_TARGET_FS))
+        self.assertEqual(v1.V1_CORE_ADMISSION_RATIO, 0.11)
+        self.assertEqual(v1.V1_DITHER_MODE, "uniform")
+        self.assertEqual(v1.V1_DITHER_AMPLITUDE, 0.1)
 
     def test_dither_deterministic_per_seed_and_can_disable(self):
         fs = 48000

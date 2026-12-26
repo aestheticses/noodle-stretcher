@@ -38,10 +38,11 @@
 保留 V20 不变的部分：H46 / V20 87带等频带边界、六区核心降采样、每个自然
 周期只升采样一次的六区累加、固定逐带增益、cleanup、逐声道 RMS 恢复、后EQ、
 低通互补支路（0–首边界仍是 V20 的线性时间插值）以及末端条件升调/输入升采样。
-**V1 自己的六区核心准入系数为0.11**（V20原0.22再降50%）：带的上界
-须 <= 0.11×目标核心采样率才准入该低rate区，否则升到更高rate；standard有
-31条带、fast有13条带因此升档（例：standard第55带 3.42–3.62kHz 由24k升到
-44.1k原生）。只覆盖 V1 运行期间的 v20 目标表，退出即恢复，不改V20默认。
+**V1 的分档配置**：standard 的六区核心准入系数为0.11（V20原0.22再降50%），
+默认抖动±0.1帧；fast 按产品定义**关闭时间误差抖动**，准入系数为0.16，
+活动带仍为44带。带的上界须 <= 准入系数×目标核心采样率才准入该低rate区，
+否则升到更高rate（standard第55带 3.42–3.62kHz 由24k升到44.1k原生）。
+只覆盖 V1 运行期间的 v20 目标表，退出即恢复，不改V20默认。
 V1是UI/CLI唯一对外算法版本；内部复用v17–v20的频带/渲染数学库（旧版本不再作为
 可选后端对外暴露）。V21阶段的tile spool仍只是内部历史实验，不接入V1默认路径。
 """
@@ -75,6 +76,9 @@ V1_DITHER_AMPLITUDE = float(os.environ.get("V1_DITHER_AMPLITUDE", "0.1"))
 V1_CORE_ADMISSION_RATIO = float(
     os.environ.get("V1_CORE_ADMISSION_RATIO", "0.11"))
 V1_CORE_RATES = (8000, 9600, 12000, 16000, 24000)
+V1_FAST_CORE_ADMISSION_RATIO = 0.16
+V1_FAST_DITHER_MODE = "off"
+V1_FAST_DITHER_AMPLITUDE = 0.0
 
 
 def make_core_target_fs(edges, admission_ratio=None):
@@ -94,7 +98,27 @@ def make_core_target_fs(edges, admission_ratio=None):
 
 
 V1_STD_TARGET_FS = make_core_target_fs(v20.V20_BAND_EDGES)
-V1_FAST_TARGET_FS = make_core_target_fs(v20.V20_FAST_BAND_EDGES)
+V1_FAST_TARGET_FS = make_core_target_fs(
+    v20.V20_FAST_BAND_EDGES, admission_ratio=V1_FAST_CORE_ADMISSION_RATIO)
+
+
+def _profile_settings(profile):
+    """返回当前调用生效的 V1 参数；standard 保留可复现实验的环境覆盖。"""
+    if profile == "fast":
+        return {
+            "profile": "fast",
+            "core_admission_ratio": V1_FAST_CORE_ADMISSION_RATIO,
+            "dither_mode": V1_FAST_DITHER_MODE,
+            "dither_amplitude_frames": V1_FAST_DITHER_AMPLITUDE,
+        }
+    if profile == "standard":
+        return {
+            "profile": "standard",
+            "core_admission_ratio": V1_CORE_ADMISSION_RATIO,
+            "dither_mode": V1_DITHER_MODE,
+            "dither_amplitude_frames": V1_DITHER_AMPLITUDE,
+        }
+    raise ValueError("unknown V1 profile: %r" % (profile,))
 
 
 def _quiet_runs_at_least(quiet, min_len):
@@ -108,7 +132,7 @@ def _quiet_runs_at_least(quiet, min_len):
     return st[keep], en[keep]
 
 
-def plan_events_v1(x, target_frames, dither_seed=None):
+def plan_events_v1(x, target_frames, dither_seed=None, profile=None):
     """单声道单带的纯时间误差事件计划（不缩放、不重采样）。
 
     返回 dict；insert 时 counts 为每个锚点原样复制的份数，delete 时 skip 为跳过标记。
@@ -126,11 +150,18 @@ def plan_events_v1(x, target_frames, dither_seed=None):
         raise ValueError("x and target_frames must be non-empty")
     rule = V1_TRIGGER_RULE
     seed = V1_DITHER_SEED if dither_seed is None else int(dither_seed)
+    if profile is None:
+        dither_mode = V1_DITHER_MODE
+        dither_amplitude = V1_DITHER_AMPLITUDE
+    else:
+        _cfg = _profile_settings(profile)
+        dither_mode = _cfg["dither_mode"]
+        dither_amplitude = _cfg["dither_amplitude_frames"]
     plan = {"N": N, "T": T, "ratio": T / float(N), "silence_gap_count": 0,
             "trigger_rule": rule,
-            "dither_mode": V1_DITHER_MODE,
+            "dither_mode": dither_mode,
             "dither_seed": seed,
-            "dither_amplitude_frames": V1_DITHER_AMPLITUDE,
+            "dither_amplitude_frames": dither_amplitude,
             "dither_units": "frames (added to err_num/N as err_num + N*dither)",
             "tolerance": 0.0 if rule == "zero_sign" else "period/2",
             "tolerance_rule": ("sign_of_exact_integer_time_error" if rule == "zero_sign"
@@ -206,10 +237,10 @@ def plan_events_v1(x, target_frames, dither_seed=None):
     periods = (ends - anchors).astype(np.int64)
     m = int(anchors.size)
     plan["rising_anchor"] = rising
-    if V1_DITHER_MODE == "uniform" and V1_DITHER_AMPLITUDE != 0.0:
+    if dither_mode == "uniform" and dither_amplitude != 0.0:
         rng = np.random.Generator(np.random.PCG64(int(seed)))
-        dither = rng.uniform(-abs(V1_DITHER_AMPLITUDE),
-                             abs(V1_DITHER_AMPLITUDE), size=m)
+        dither = rng.uniform(-abs(dither_amplitude),
+                             abs(dither_amplitude), size=m)
     else:
         dither = np.zeros(m, dtype=np.float64)
     plan["dither_frames"] = dither
@@ -412,9 +443,11 @@ def _assemble_plan_v1(x, plan):
     return _endpoint_fit(out, T)
 
 
-def stretch_band_v1(x, target_frames, return_stats=False, dither_seed=None):
+def stretch_band_v1(x, target_frames, return_stats=False, dither_seed=None,
+                    profile=None):
     """单声道单带：纯自然周期整块插/删 + 末端裁/补，无任何周期缩放。"""
-    plan = plan_events_v1(x, target_frames, dither_seed=dither_seed)
+    plan = plan_events_v1(x, target_frames, dither_seed=dither_seed,
+                          profile=profile)
     y = _assemble_plan_v1(x, plan)
     if not return_stats:
         return y
@@ -463,20 +496,33 @@ def stretch_band_v1_joint(x, fs, target_frames, lo_hz, hi_hz):
 
 
 @contextmanager
-def _v1_core():
-    """只在本次调用内：换事件核心 + 换更严格的六区核心采样率准入表。"""
+def _v1_core(profile="standard"):
+    """只在本次调用内换事件核心和分档配置，退出后完整恢复。"""
+    global V1_CORE_ADMISSION_RATIO, V1_DITHER_MODE, V1_DITHER_AMPLITUDE
+    _profile_settings(profile)  # 校验 profile
     orig_joint = v19.stretch_band_v19_joint
     orig_std = v20.V20_CORE_BAND_TARGET_FS
     orig_fast = v20.V20_FAST_BAND_TARGET_FS
+    orig_ratio = V1_CORE_ADMISSION_RATIO
+    orig_dither_mode = V1_DITHER_MODE
+    orig_dither_amplitude = V1_DITHER_AMPLITUDE
     v19.stretch_band_v19_joint = stretch_band_v1_joint
     v20.V20_CORE_BAND_TARGET_FS = V1_STD_TARGET_FS
     v20.V20_FAST_BAND_TARGET_FS = V1_FAST_TARGET_FS
+    if profile == "fast":
+        # fast 是产品定义：关闭时间误差抖动，准入0.16；不是环境覆盖的副作用。
+        V1_CORE_ADMISSION_RATIO = V1_FAST_CORE_ADMISSION_RATIO
+        V1_DITHER_MODE = V1_FAST_DITHER_MODE
+        V1_DITHER_AMPLITUDE = V1_FAST_DITHER_AMPLITUDE
     try:
         yield
     finally:
         v19.stretch_band_v19_joint = orig_joint
         v20.V20_CORE_BAND_TARGET_FS = orig_std
         v20.V20_FAST_BAND_TARGET_FS = orig_fast
+        V1_CORE_ADMISSION_RATIO = orig_ratio
+        V1_DITHER_MODE = orig_dither_mode
+        V1_DITHER_AMPLITUDE = orig_dither_amplitude
 
 
 def stretch_signal_v1_components(data, fs, target_frames, verbose=False,
@@ -484,7 +530,8 @@ def stretch_signal_v1_components(data, fs, target_frames, verbose=False,
     """V1 核心：临时替换 V19 的单带核心，其余完全复用 V20 流程。"""
     if workers is None:
         workers = V1_WORKERS
-    with _v1_core():
+    _profile_settings(profile)
+    with _v1_core(profile):
         return v20.stretch_signal_v20_components(
             data, fs, target_frames, verbose=verbose, workers=int(workers),
             profile=profile)
@@ -493,7 +540,8 @@ def stretch_signal_v1_components(data, fs, target_frames, verbose=False,
 def process_wav(input_path, output_path, ratio=1.2, pitch_semitones=0.0,
                 verbose=True, output_format="flac", profile="standard"):
     """整文件入口：仅换事件核心为 V1，V20 外层/保存/低通支路不变。"""
-    with _v1_core():
+    effective = _profile_settings(profile)
+    with _v1_core(profile):
         info = v20.process_wav(
             input_path, output_path, ratio=ratio, pitch_semitones=pitch_semitones,
             verbose=verbose, output_format=output_format, profile=profile)
@@ -509,12 +557,14 @@ def process_wav(input_path, output_path, ratio=1.2, pitch_semitones=0.0,
                                 if V1_TRIGGER_RULE == "zero_sign"
                                 else "half_current_natural_period")
     info["trigger_rule"] = V1_TRIGGER_RULE
-    info["core_admission_ratio"] = V1_CORE_ADMISSION_RATIO
+    info["profile"] = profile
+    info["core_admission_ratio"] = effective["core_admission_ratio"]
     info["anchor_mode"] = "all_rising_and_falling_zero_crossings"
-    info["dither_mode"] = V1_DITHER_MODE
+    info["dither_mode"] = effective["dither_mode"]
     info["dither_seed"] = V1_DITHER_SEED
-    info["dither_amplitude_frames"] = V1_DITHER_AMPLITUDE
-    info["dither_per_channel_seed"] = "base_seed + channel_index"
+    info["dither_amplitude_frames"] = effective["dither_amplitude_frames"]
+    info["dither_per_channel_seed"] = (
+        "base_seed + channel_index" if effective["dither_mode"] != "off" else None)
     return info
 
 
