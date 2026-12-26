@@ -256,31 +256,41 @@ def plan_events_v1(x, target_frames, dither_seed=None, profile=None):
     nd_py = [N * d for d in dither.tolist()]
     gs_py = gap_starts.tolist()
     ge_py = gap_ends.tolist()
+    # (T-N)*anchor - N*delta 与原式 T*a - N*(a+delta) 是完全相同的整数
+    # （delta 是累计插入/删除量）。用 ndelta=N*delta 记累计量，避免逐锚点
+    # 重复做两次大整数乘法。极端长输入若会溢出 int64，退回 Python 大整数。
+    td = T - N
+    if m and abs(td) * int(anchors[-1]) < (1 << 62):
+        base_py = (td * anchors).tolist()
+    else:
+        base_py = [td * a for a in a_py]
+    if m and N * int(periods.max()) < (1 << 62):
+        nc_py = (N * periods).tolist()
+    else:
+        nc_py = [N * c for c in c_py]
     if R > 1.0:
-        delta = 0  # 已插入 - 已删除；插入分支只用正数
+        ndelta = 0  # N*(已插入 - 已删除)；插入分支只用正数
         inserted = 0
         gap_zero = np.zeros(ng, dtype=np.int64)
         if ng == 0:
             counts_py = []
             if rule == "zero_sign":
-                for a, c, nd in zip(a_py, c_py, nd_py):
-                    err_eff = T * a - N * (a + delta) + nd
-                    nc = N * c
+                for base, c, nc, nd in zip(base_py, c_py, nc_py, nd_py):
+                    err_eff = base - ndelta + nd
                     k = 0
                     while err_eff > 0:
                         k += 1
-                        delta += c
+                        ndelta += nc
                         inserted += c
                         err_eff -= nc
                     counts_py.append(k)
             else:
-                for a, c, nd in zip(a_py, c_py, nd_py):
-                    err_eff = T * a - N * (a + delta) + nd
-                    nc = N * c
+                for base, c, nc, nd in zip(base_py, c_py, nc_py, nd_py):
+                    err_eff = base - ndelta + nd
                     k = 0
                     while 2 * err_eff > nc:
                         k += 1
-                        delta += c
+                        ndelta += nc
                         inserted += c
                         err_eff -= nc
                     counts_py.append(k)
@@ -294,35 +304,35 @@ def plan_events_v1(x, target_frames, dither_seed=None, profile=None):
                 # 位于本自然周期之前的长静音平台：原平台保留，只按当前累计时间误差补零。
                 while gi < ng and gs_py[gi] < a:
                     e_gap = ge_py[gi]
-                    err_end_num = T * e_gap - N * (e_gap + delta)
+                    err_end_num = td * e_gap - ndelta
                     if err_end_num > 0:
                         z = (err_end_num + N - 1) // N  # ceil，使静音后不再落后
                         gap_zero[gi] = z
-                        delta += z
+                        ndelta += N * z
                     gi += 1
-                err_eff = T * a - N * (a + delta) + nd_py[i]
-                nc = N * c
+                err_eff = base_py[i] - ndelta + nd_py[i]
+                nc = nc_py[i]
                 k = 0
                 if rule == "zero_sign":
                     while err_eff > 0:
                         k += 1
-                        delta += c
+                        ndelta += nc
                         inserted += c
                         err_eff -= nc
                 else:
                     while 2 * err_eff > nc:
                         k += 1
-                        delta += c
+                        ndelta += nc
                         inserted += c
                         err_eff -= nc
                 counts[i] = k
             while gi < ng:
                 e_gap = ge_py[gi]
-                err_end_num = T * e_gap - N * (e_gap + delta)
+                err_end_num = td * e_gap - ndelta
                 if err_end_num > 0:
                     z = (err_end_num + N - 1) // N
                     gap_zero[gi] = z
-                    delta += z
+                    ndelta += N * z
                 gi += 1
         plan.update(kind="insert", anchors=anchors, ends=ends, periods=periods,
                     counts=counts, inserted=int(inserted), gap_zero_insert=gap_zero,
@@ -330,7 +340,7 @@ def plan_events_v1(x, target_frames, dither_seed=None, profile=None):
                     raw_zero_inserted=int(gap_zero.sum()),
                     natural_len=N + int(inserted) + int(gap_zero.sum()))
     else:
-        delta = 0  # 负数，等于 -removed
+        ndelta = 0  # 负数，等于 -N*removed
         removed = 0
         skip_idx = []
         gap_delete_start = np.full(ng, -1, dtype=np.int64)
@@ -339,24 +349,23 @@ def plan_events_v1(x, target_frames, dither_seed=None, profile=None):
             i = 0
             if rule == "zero_sign":
                 while i < m:
-                    a = a_py[i]
                     c = c_py[i]
-                    err_eff = T * a - N * (a + delta) + nd_py[i]
+                    err_eff = base_py[i] - ndelta + nd_py[i]
                     if err_eff < 0:
                         skip_idx.append(i)
-                        delta -= c
+                        ndelta -= nc_py[i]
                         removed += c
                         i += 2
                     else:
                         i += 1
             else:
                 while i < m:
-                    a = a_py[i]
                     c = c_py[i]
-                    err_eff = T * a - N * (a + delta) + nd_py[i]
-                    if 2 * err_eff < -(N * c):
+                    nc = nc_py[i]
+                    err_eff = base_py[i] - ndelta + nd_py[i]
+                    if 2 * err_eff < -nc:
                         skip_idx.append(i)
-                        delta -= c
+                        ndelta -= nc
                         removed += c
                         i += 2
                     else:
@@ -370,33 +379,34 @@ def plan_events_v1(x, target_frames, dither_seed=None, profile=None):
                 # 长静音平台：只允许删掉平台内部最末尾的静音样本；不碰相邻有声周期。
                 while gi < ng and gs_py[gi] < a:
                     e_gap = ge_py[gi]
-                    err_end_num = T * e_gap - N * (e_gap + delta)
+                    err_end_num = td * e_gap - ndelta
                     if err_end_num < 0:
                         d = min(ge_py[gi] - gs_py[gi],
                                 int((-err_end_num + N // 2) // N))
                         if d > 0:
                             gap_delete_start[gi] = e_gap - d
                             gap_delete_len[gi] = d
-                            delta -= d
+                            ndelta -= N * d
                     gi += 1
-                err_eff = T * a - N * (a + delta) + nd_py[i]
-                if (err_eff < 0 if rule == "zero_sign" else 2 * err_eff < -(N * c)):
+                nc = nc_py[i]
+                err_eff = base_py[i] - ndelta + nd_py[i]
+                if (err_eff < 0 if rule == "zero_sign" else 2 * err_eff < -nc):
                     skip_idx.append(i)
-                    delta -= c
+                    ndelta -= nc
                     removed += c
                     i += 2
                 else:
                     i += 1
             while gi < ng:
                 e_gap = ge_py[gi]
-                err_end_num = T * e_gap - N * (e_gap + delta)
+                err_end_num = td * e_gap - ndelta
                 if err_end_num < 0:
                     d = min(ge_py[gi] - gs_py[gi],
                             int((-err_end_num + N // 2) // N))
                     if d > 0:
                         gap_delete_start[gi] = e_gap - d
                         gap_delete_len[gi] = d
-                        delta -= d
+                        ndelta -= N * d
                 gi += 1
         skip = np.zeros(m, dtype=bool)
         if skip_idx:
