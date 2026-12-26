@@ -62,6 +62,19 @@ class V20BandsTest(unittest.TestCase):
         self.assertEqual(float(v20.V20_POSTEQ_FREQ[-1]), 24000.0)
         self.assertTrue(np.all(v20.V20_POSTEQ_GAIN_DB >= 0.0))
 
+    def test_fast_profile_tables(self):
+        # Fast=44活动带H46 merged + 同一组六区采样率。
+        self.assertEqual(len(v20.V20_FAST_BAND_EDGES), 46)
+        r = v20.V20_FAST_BAND_TARGET_FS
+        self.assertEqual(r.size, 44)
+        expected = {8000: 18, 9600: 1, 12000: 2, 16000: 2,
+                    24000: 3, 48000: 18}
+        for rate, cnt in expected.items():
+            self.assertEqual(int(np.sum(r == rate)), cnt)
+        self.assertEqual(v20.V20_FAST_FIXED_GAINS.shape, (44,))
+        self.assertEqual(v20.V20_FAST_POSTEQ_TABLE.shape, (4097, 2))
+        self.assertTrue(np.all(np.isfinite(v20.V20_FAST_FIXED_GAINS)))
+
 
 if __name__ == "__main__":
     unittest.main()

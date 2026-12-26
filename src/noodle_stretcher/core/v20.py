@@ -1,4 +1,8 @@
-"""V20：新双倍密度频带（半音中点边界）+ V19重建版累计误差/共享立体声核心。
+"""V20：V19重建版累计误差/共享立体声核心；两种质量档位。
+
+profile="standard"（默认）：87活动带、半音中点边界、最快6区核心降采样；
+profile="fast"（低质量更快）：44活动带H46 merged表、同六区/抽帧/大区累计；
+两档各有自己的固定逐带增益与后EQ校准表。
 
 频带设计（A4=440，十二平均律）：
 - 极低频支路：0–B1（B1=A0/A#0中点=28.3058Hz），线性插值，不设更低边界；
@@ -18,6 +22,7 @@ import os
 import numpy as np
 
 from . import v18, v19
+from ..gpu import gpu2pipe
 
 
 def _midi_to_hz(m):
@@ -99,11 +104,44 @@ def _make_core_band_target_fs(edges):
 V20_CORE_BAND_TARGET_FS = _make_core_band_target_fs(V20_BAND_EDGES)
 V20_CORE_DOWN = os.environ.get("V20_CORE_DOWN", "1") == "1"
 
+# ---- V20-Fast：44活动带的H46 merged表（低质量/更快档） ----
+V20_FAST_BAND_EDGES = list(gpu2pipe._fixed_band_edges())
+
+
+def _make_fast_band_target_fs(edges):
+    """Fast版六区：与标准版相同采样率梯度[8000..48000]，按0.22×rate准入。"""
+    rates = (8000, 9600, 12000, 16000, 24000)
+    out = []
+    for k in range(1, len(edges) - 1):
+        hi = float(edges[k + 1])
+        cand = [r for r in rates if hi <= 0.22 * r]
+        out.append(min(cand) if cand else 48000)
+    return np.asarray(out, dtype=np.int32)
+
+
+V20_FAST_BAND_TARGET_FS = _make_fast_band_target_fs(V20_FAST_BAND_EDGES)
+_FAST_CAL_PATH = os.path.join(os.path.dirname(__file__), "v20_fast_calibration.npz")
+with np.load(_FAST_CAL_PATH) as _fcal:
+    V20_FAST_FIXED_GAINS = _fcal["band_gain"].astype(np.float64).copy()
+    _ff = _fcal["posteq_freq"].astype(np.float64).copy()
+    _fg = _fcal["posteq_gain_db"].astype(np.float64).copy()
+V20_FAST_POSTEQ_TABLE = np.column_stack([_ff, _fg])
+
 
 def stretch_signal_v20_components(data, fs, target_frames, verbose=False,
-                                  workers=None):
+                                  workers=None, profile="standard"):
     if workers is None:
         workers = V20_WORKERS
+    if profile == "fast":
+        return v19.stretch_signal_v19_components(
+            data, fs, target_frames, verbose=verbose,
+            edges=V20_FAST_BAND_EDGES,
+            workers=int(workers), band_target_fs=V20_FAST_BAND_TARGET_FS,
+            fixed_gains=V20_FAST_FIXED_GAINS,
+            posteq_table=V20_FAST_POSTEQ_TABLE,
+            downsample_core=True)
+    if profile != "standard":
+        raise ValueError("unknown V20 profile: %r" % (profile,))
     if V20_CORE_DOWN:
         # 默认：核心/cleanup都用最快6区（0.22×采样率准入、抽帧+大区累计）。
         # 固定逐带增益与后EQ已按这条路径重新标定。
@@ -119,9 +157,14 @@ def stretch_signal_v20_components(data, fs, target_frames, verbose=False,
 
 
 def process_wav(input_path, output_path, ratio=1.038, pitch_semitones=0.0,
-                verbose=True, output_format="flac"):
+                verbose=True, output_format="flac", profile="standard"):
     orig = v18.stretch_signal_v18_components
-    v18.stretch_signal_v18_components = stretch_signal_v20_components
+
+    def _stretch_for_profile(data, fs, target_frames, verbose=False):
+        return stretch_signal_v20_components(
+            data, fs, target_frames, verbose=verbose, profile=profile)
+
+    v18.stretch_signal_v18_components = _stretch_for_profile
     try:
         return v18.process_wav(input_path, output_path, ratio=ratio,
                                pitch_semitones=pitch_semitones, verbose=verbose,
@@ -137,9 +180,11 @@ def main(argv=None):
     ap.add_argument("--ratio", type=float, default=1.2)
     ap.add_argument("--pitch", type=float, default=0.0)
     ap.add_argument("--output-format", choices=("flac", "opus", "aac"), default="flac")
+    ap.add_argument("--profile", choices=("standard", "fast"), default="standard",
+                    help="standard=87带高质量默认；fast=44带H46低频带表，更快、质量稍低")
     a = ap.parse_args(argv)
     process_wav(a.input, a.output, ratio=a.ratio, pitch_semitones=a.pitch,
-                output_format=a.output_format)
+                output_format=a.output_format, profile=a.profile)
 
 
 if __name__ == "__main__":
