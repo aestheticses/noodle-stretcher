@@ -596,6 +596,10 @@ def _v18_cleanup_gain_cos(sos, nfft):
         = (b0²+b1²+b2²−2b0b2) + 2(b0b1+b1b2)x + 4b0b2 x²,  x=cos w。
     这样每个频带只需一条缓存的 cos(w) 向量做实数 Horner，不再建复数 z、
     不再对4个二阶节各算多次复数乘加；数值与复数路径仅差 float64 舍入。
+
+    C3：逐元素仍按原来的 IEEE 运算顺序（每步 ufunc 各自舍入，无 FMA/重排），
+    只是改用 out= 复用的 float64 工作缓冲，并按频点分块让工作集留在缓存里；
+    不再对全长 x 做广播临时数组，返回的 float32 与旧写法逐位完全相同。
     """
     M = int(nfft) // 2 + 1
     with _CLEANUP_COS_LOCK:
@@ -608,7 +612,7 @@ def _v18_cleanup_gain_cos(sos, nfft):
             _CLEANUP_COS_CACHE[int(nfft)] = x
         else:
             _CLEANUP_COS_CACHE.move_to_end(int(nfft))
-    gain = np.ones(M, dtype=np.float64)
+    coefs = []
     for row in np.asarray(sos, dtype=np.float64):
         b0, b1, b2, a0, a1, a2 = map(float, row)
         mb0 = b0 * b0 + b1 * b1 + b2 * b2 - 2.0 * b0 * b2
@@ -617,10 +621,34 @@ def _v18_cleanup_gain_cos(sos, nfft):
         ma0 = a0 * a0 + a1 * a1 + a2 * a2 - 2.0 * a0 * a2
         ma1 = 2.0 * (a0 * a1 + a1 * a2)
         ma2 = 4.0 * a0 * a2
-        num = (mb2 * x + mb1) * x + mb0
-        den = (ma2 * x + ma1) * x + ma0
-        gain *= num / np.maximum(den, 1e-300)
-    return gain.astype(np.float32)
+        coefs.append((mb0, mb1, mb2, ma0, ma1, ma2))
+    out = np.empty(M, dtype=np.float32)
+    chunk = min(32768, M)
+    num = np.empty(chunk, dtype=np.float64)
+    den = np.empty(chunk, dtype=np.float64)
+    gain = np.empty(chunk, dtype=np.float64)
+    for start in range(0, M, chunk):
+        stop = min(start + chunk, M)
+        n = stop - start
+        xs = x[start:stop]
+        nb = num[:n]
+        db = den[:n]
+        gb = gain[:n]
+        gb.fill(1.0)
+        for mb0, mb1, mb2, ma0, ma1, ma2 in coefs:
+            np.multiply(mb2, xs, out=nb)
+            np.add(nb, mb1, out=nb)
+            np.multiply(nb, xs, out=nb)
+            np.add(nb, mb0, out=nb)
+            np.multiply(ma2, xs, out=db)
+            np.add(db, ma1, out=db)
+            np.multiply(db, xs, out=db)
+            np.add(db, ma0, out=db)
+            np.maximum(db, 1e-300, out=db)
+            np.divide(nb, db, out=nb)
+            np.multiply(gb, nb, out=gb)
+        out[start:stop] = gb
+    return out
 
 
 def _fft_cleanup_cpu_cached(x, lo, hi, fs, cache):
