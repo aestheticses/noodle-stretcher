@@ -181,7 +181,7 @@ class V21FreeTest(unittest.TestCase):
                              "all_rising_and_falling_zero_crossings")
             self.assertEqual(info.get("dither_mode"), "uniform")
             self.assertEqual(info.get("dither_seed"), 20261227)
-            self.assertEqual(info.get("dither_amplitude_frames"), 1.0)
+            self.assertEqual(info.get("dither_amplitude_frames"), 0.2)
 
     def test_dither_deterministic_per_seed_and_can_disable(self):
         fs = 48000
@@ -198,6 +198,7 @@ class V21FreeTest(unittest.TestCase):
         self.assertEqual(len(p1["dither_frames"]), len(p1["anchors"]))
         self.assertTrue(np.all(p1["dither_frames"] > -1.0))
         self.assertTrue(np.all(p1["dither_frames"] < 1.0))
+        self.assertLessEqual(np.max(np.abs(p1["dither_frames"])), 0.2)
         self.assertFalse(np.array_equal(p1["counts"], p3["counts"]))
         old_mode = v21_free.V21_FREE_DITHER_MODE
         v21_free.V21_FREE_DITHER_MODE = "off"

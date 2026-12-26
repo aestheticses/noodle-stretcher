@@ -22,7 +22,7 @@
      R>1 仅 `err_num>0` 插，R<1仅 `err_num<0` 删。
    阈值用了当前周期的半长，短周期会比长周期更容易触发（这是本规则的代价，
    实测对比见交接文档）。没有固定每5周期规则、无最大余数分配。
-   默认再给**归一化帧误差**加确定性均匀抖动 d∈(-1,1)帧：比较用
+   默认再给**归一化帧误差**加确定性均匀抖动 d∈(-0.2,+0.2)帧：比较用
    `err_num + N*d`（不是给整数分子直接加±1）；每声道固定种子独立流
    （base seed+ch）。`V21_FREE_DITHER_MODE=off`可关；种子/幅度可经
    `V21_FREE_DITHER_SEED`/`V21_FREE_DITHER_AMPLITUDE`覆盖。
@@ -61,13 +61,13 @@ V21_FREE_SILENCE_REL = 1e-8  # 同 V18：相对带峰值低于 -160 dB 视为静
 V21_FREE_TRIGGER_RULE = os.environ.get("V21_FREE_TRIGGER_RULE", "half_period")
 if V21_FREE_TRIGGER_RULE not in ("half_period", "zero_sign"):
     raise ValueError("V21_FREE_TRIGGER_RULE must be half_period or zero_sign")
-# 归一化误差（帧）上的确定性均匀抖动：d∈(-1,1) 帧，比较 err_num + N*d。
+# 归一化误差（帧）上的确定性均匀抖动：默认 d∈(-0.2,+0.2) 帧，比较 err_num + N*d。
 # 每个声道用固定种子的独立流；关掉用 V21_FREE_DITHER_MODE=off。
 V21_FREE_DITHER_MODE = os.environ.get("V21_FREE_DITHER_MODE", "uniform")
 if V21_FREE_DITHER_MODE not in ("uniform", "off"):
     raise ValueError("V21_FREE_DITHER_MODE must be uniform or off")
 V21_FREE_DITHER_SEED = int(os.environ.get("V21_FREE_DITHER_SEED", "20261227"))
-V21_FREE_DITHER_AMPLITUDE = float(os.environ.get("V21_FREE_DITHER_AMPLITUDE", "1.0"))
+V21_FREE_DITHER_AMPLITUDE = float(os.environ.get("V21_FREE_DITHER_AMPLITUDE", "0.2"))
 # 六区核心的大区准入：带的上界 <= ratio × 目标核心采样率才准入该低rate区。
 # V20原为0.22；V21-free本轮按要求再降50% → 0.11（更多带升到高采样率核心）。
 # 可用环境变量覆盖以做对照；不影响 v20 自己的默认表。
