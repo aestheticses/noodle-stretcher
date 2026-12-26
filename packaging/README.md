@@ -5,6 +5,10 @@
 - `noodle_stretcher_cpu.spec`：**CPU-only 发布包**（当前 Release 唯一预编译版本）。排除
   `torch`/CUDA/GPU子包，运行时钩子 `cpu_only_runtime_hook.py` 设置
   `NOODLE_STRETCHER_CPU_ONLY=1`，界面默认 CPU 并禁用 GPU 选项。
+  CPU路径使用 **V20**（V19重建版周期核心 + 87带标准/44带Fast两档）；界面“质量”
+  下拉框和CLI `--profile standard|fast` 可选。两档固定逐带增益/后EQ校准表
+  `v20_calibration.npz` 与 `v20_fast_calibration.npz` 随 `noodle_stretcher/core` 打包。
+  同一个exe内部用 `--backend-v20` 作为队列子进程（V17旧接口 `--backend` 保留兼容）。
 - `noodle_stretcher.spec`：**GPU 全量包**模板，在安装了 CUDA 版 PyTorch 的开发环境中
   自行构建（约4.3GB，不提供预编译下载）。
 

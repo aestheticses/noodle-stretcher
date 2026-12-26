@@ -17,6 +17,9 @@ def main(argv=None):
     if args and args[0] == "--backend":
         from noodle_stretcher.core.v17 import main as backend_main
         return backend_main(args[1:])
+    if args and args[0] == "--backend-v20":
+        from noodle_stretcher.core.v20 import main as backend_main
+        return backend_main(args[1:])
     if args and args[0] == "--backend-lab":
         if os.environ.get("NOODLE_STRETCHER_CPU_ONLY", "").strip() == "1":
             print("当前为 CPU-only 预编译版，不含 GPU 后端运行库。"

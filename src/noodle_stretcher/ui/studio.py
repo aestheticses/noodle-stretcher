@@ -1344,7 +1344,8 @@ class StretchStudioWindow(QWidget):
         self._run_device = "cpu" if CPU_ONLY_BUILD else "gpu"
         self._run_format = "flac"
         self._run_phase = "render"
-        self._run_engine = "v17"
+        self._run_engine = "v20"
+        self._run_profile = "standard"
         self._last_export_info = None
         self._last_export_error = ""
         self._lab_seg_index = 0
@@ -1572,6 +1573,23 @@ class StretchStudioWindow(QWidget):
                 "当前是CPU-only预编译包，不包含PyTorch/CUDA GPU运行库。"
                 "需要GPU加速请从源码安装CUDA版PyTorch后运行，或自行打包GPU版。")
         head.addWidget(self.device_note)
+        head.addSpacing(6)
+        qual_lab = BiLabel("质量", "QUALITY", 10.5, 5.6, C_MUTED, C_DIM)
+        head.addWidget(qual_lab)
+        self.quality_combo = QComboBox()
+        self.quality_combo.setObjectName("formatCombo")
+        self.quality_combo.setFont(font("Microsoft YaHei UI", 9.8))
+        self.quality_combo.setFixedWidth(150)
+        self.quality_combo.setFixedHeight(34)
+        self.quality_combo.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.quality_combo.addItem("standard · 高质量", "standard")
+        self.quality_combo.addItem("fast · 更快略低", "fast")
+        self.quality_combo.setToolTip(
+            "V20 CPU质量档：standard=87活动带（默认高质量）；"
+            "fast=44活动带H46、速度约2倍但质量稍低。"
+            "两档各有独立的固定逐带增益与后EQ校准。")
+        self.quality_combo.currentIndexChanged.connect(self._on_quality_changed)
+        head.addWidget(self.quality_combo)
         head.addSpacing(6)
         fmt_lab = BiLabel("输出格式", "FORMAT", 10.5, 5.6, C_MUTED, C_DIM)
         head.addWidget(fmt_lab)
@@ -2325,7 +2343,7 @@ class StretchStudioWindow(QWidget):
             self.start_btn.setToolTip("" if can_start else self._disk_guard_message)
             self.stop_btn.setEnabled(False)
         self.drop.setEnabled(not self._running)
-        for w in (self.device_switch, self.format_combo, self.pitch_slider, self.pitch_spin,
+        for w in (self.device_switch, self.quality_combo, self.format_combo, self.pitch_slider, self.pitch_spin,
                   self.zoom_slider, self.zoom_spin, self.browse_btn, self.output_edit):
             w.setEnabled(not self._running)
         # 目标长度：运行中也只读；无参照文件或无时长时禁用
@@ -2573,10 +2591,20 @@ class StretchStudioWindow(QWidget):
             if not self._running:
                 self._set_status("已切换 GPU  ·  新版优化 gpu2pipe 就绪", "muted")
         else:
-            self.device_note.setText("CPU · 旧版就绪")
+            self.device_note.setText("CPU · V20就绪")
             self.device_note.setStyleSheet(f"color:{C_MUTED};")
             if not self._running:
-                self._set_status("已切换 CPU  ·  V17 串行后端就绪", "muted")
+                self._set_status("已切换 CPU  ·  V20后端就绪（standard/fast可选）", "muted")
+        self._refresh_disk_estimate()
+
+    def _on_quality_changed(self, index: int = 0):
+        if getattr(self, "_running", False):
+            return
+        prof = self.quality_combo.currentData() or "standard"
+        if prof == "fast":
+            self._set_status("CPU质量档：fast（44带，稍低质量，更快）", "muted")
+        else:
+            self._set_status("CPU质量档：standard（87带，高质量默认）", "muted")
         self._refresh_disk_estimate()
 
     def _on_format_changed(self, index: int = 0):
@@ -2677,6 +2705,7 @@ class StretchStudioWindow(QWidget):
         self._run_pitch = float(self.pitch_spin.value())
         self._run_device = self.device_switch.device().lower()
         self._run_format = self.format_combo.currentData() or "flac"
+        self._run_profile = self.quality_combo.currentData() or "standard"
         self._run_phase = "render"
         self._queue = list(self._rows)
         self._queue_index = 0
@@ -2728,7 +2757,7 @@ class StretchStudioWindow(QWidget):
         self._last_export_info = None
         self._last_export_error = ""
         self._run_phase = "render"
-        self._run_engine = "gpu2pipe" if self._use_new_gpu(row) else "v17"
+        self._run_engine = "gpu2pipe" if self._use_new_gpu(row) else "v20"
         self._set_file_progress(0.04)
         src = row.path
         if src.suffix.lower() == ".m4a":
@@ -2775,16 +2804,19 @@ class StretchStudioWindow(QWidget):
                 str(src), str(backend_out),
                 "--ratio", repr(float(self._run_ratio)),
                 "--pitch", repr(float(self._run_pitch)),
-                "--device", self._run_device,
+                "--profile", self._run_profile,
             ]
         if getattr(sys, "frozen", False):
             # PyInstaller 应用：同一个 exe --backend 进入命令行后端，不再找源码脚本。
-            backend_flag = "--backend-lab" if self._run_engine == "gpu2pipe" else "--backend"
+            if self._run_engine == "gpu2pipe":
+                backend_flag = "--backend-lab"
+            else:
+                backend_flag = "--backend-v20"
             child = [sys.executable, backend_flag] + run_args
         elif self._run_engine == "gpu2pipe":
             child = [sys.executable, "-B", "-m", "noodle_stretcher.gpu.gpu2pipe"] + run_args
         else:
-            child = [sys.executable, "-B", "-m", "noodle_stretcher.core.v17"] + run_args
+            child = [sys.executable, "-B", "-m", "noodle_stretcher.core.v20"] + run_args
         proc.start(sys.executable, child[1:])
 
     def _unique_output_path(self, src: Path) -> Path:
@@ -2794,11 +2826,15 @@ class StretchStudioWindow(QWidget):
         if abs(self._run_pitch) > 1e-12:
             pitch = f"_p{self._run_pitch:+g}st"
         spec = OUTPUT_FORMAT_SPECS.get(self._run_format) or OUTPUT_FORMAT_SPECS["flac"]
-        base = self._output_dir / f"{stem}_V17_x{ratio}{pitch}{spec['tag']}{spec['suffix']}"
+        if getattr(self, "_run_engine", "v20") == "v20":
+            algo_tag = "V20fast" if getattr(self, "_run_profile", "standard") == "fast" else "V20"
+        else:
+            algo_tag = "V17"
+        base = self._output_dir / f"{stem}_{algo_tag}_x{ratio}{pitch}{spec['tag']}{spec['suffix']}"
         candidate = base
         n = 2
         while candidate.exists():
-            candidate = self._output_dir / f"{stem}_V17_x{ratio}{pitch}{spec['tag']}_{n}{spec['suffix']}"
+            candidate = self._output_dir / f"{stem}_{algo_tag}_x{ratio}{pitch}{spec['tag']}_{n}{spec['suffix']}"
             n += 1
         return candidate
 
@@ -2838,6 +2874,16 @@ class StretchStudioWindow(QWidget):
                     self._set_file_progress(0.04 + 0.88 * self._lab_seg_index / self._lab_seg_total)
                 else:
                     self._set_file_progress(0.9)
+                return
+        if self._run_engine == "v20":
+            if low.startswith("[v18] plan "):
+                self._set_file_progress(0.08)
+                return
+            if low.startswith("[v19] parallel bands done"):
+                self._set_file_progress(0.86)
+                return
+            if low.startswith("[v18] written "):
+                self._set_file_progress(0.985)
                 return
         if "input upsample " in low:
             self._set_file_progress(0.06)
