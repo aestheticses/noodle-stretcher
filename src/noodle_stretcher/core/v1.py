@@ -428,7 +428,9 @@ def _assemble_plan_v1(x, plan):
     T = int(plan["T"])
     kind = plan["kind"]
     if kind == "identity":
-        return x.copy()
+        if N == T:
+            return x.copy()
+        return _endpoint_fit(x, T)
     if kind == "silence_all":
         return np.zeros(T, dtype=np.float64)
     if kind == "fallback_endpoint":
@@ -436,7 +438,11 @@ def _assemble_plan_v1(x, plan):
     anchors, ends = plan["anchors"], plan["ends"]
     periods = plan["periods"]
     natural_len = int(plan["natural_len"])
-    out = np.empty(natural_len, dtype=np.float64)
+    # 直接按目标长度 T 分配（zeros：静音缺口与 natural_len<T 的尾部补零天然就位），
+    # 写入时按 T 截断。旧实现先分配 natural_len 再 _endpoint_fit(out, T) ->
+    # out[:T].copy()；常见 natural_len 只比 T 多 0–2 帧，却多一次整带拷贝。
+    # op 仍按完整 natural_len 计数（用于末尾一致性检查），T 以外的位置不再写入。
+    out = np.zeros(T, dtype=np.float64)
     op = 0
     if kind == "insert":
         counts = plan["counts"]
@@ -454,10 +460,12 @@ def _assemble_plan_v1(x, plan):
                 pos = gap_pos
                 if pos > src:
                     n = pos - src
-                    out[op:op + n] = x[src:pos]
+                    if op < T:
+                        take = n if op + n <= T else T - op
+                        out[op:op + take] = x[src:src + take]
                     op += n
                 z = int(gap_zero[gap_idx[gi]])
-                out[op:op + z] = 0.0
+                # out 已全零：平台补零只需推进逻辑位置，不再写入。
                 op += z
                 src = pos
                 gi += 1
@@ -468,16 +476,22 @@ def _assemble_plan_v1(x, plan):
                 c = int(periods[i])
                 if pos > src:
                     n = pos - src
-                    out[op:op + n] = x[src:pos]
+                    if op < T:
+                        take = n if op + n <= T else T - op
+                        out[op:op + take] = x[src:src + take]
                     op += n
                 cyc = x[pos:pos + c]
                 for _ in range(k):
-                    out[op:op + c] = cyc
+                    if op < T:
+                        take = c if op + c <= T else T - op
+                        out[op:op + take] = cyc[:take]
                     op += c
                 src = pos
                 ni += 1
         n = N - src
-        out[op:op + n] = x[src:]
+        if op < T and n > 0:
+            take = n if op + n <= T else T - op
+            out[op:op + take] = x[src:src + take]
         op += n
     elif kind == "delete":
         skip = plan["skip"]
@@ -498,18 +512,22 @@ def _assemble_plan_v1(x, plan):
                 continue
             if z > src:
                 n = z - src
-                out[op:op + n] = x[src:z]
+                if op < T:
+                    take = n if op + n <= T else T - op
+                    out[op:op + take] = x[src:src + take]
                 op += n
             src = e
         n = N - src
-        out[op:op + n] = x[src:]
+        if op < T and n > 0:
+            take = n if op + n <= T else T - op
+            out[op:op + take] = x[src:src + take]
         op += n
     else:
         raise ValueError("unknown event plan kind: %r" % kind)
     if op != natural_len:
         raise RuntimeError("v1 natural length mismatch: %d != %d" %
                            (op, natural_len))
-    return _endpoint_fit(out, T)
+    return out
 
 
 def stretch_band_v1(x, target_frames, return_stats=False, dither_seed=None,

@@ -395,7 +395,7 @@ def _stretch_signal_v19_components_parallel(data, fs, target_frames, verbose,
             for ch in range(nc):
                 bands[:, ch] = _sfft.irfft(Xs[ch] * hlo, n=N)
             del hlo
-            if np.any(bands != 0.0):
+            if np.any(bands):
                 tf = int(fs)
                 if band_target_fs is not None:
                     tf = min(int(round(float(fs))), int(band_target_fs[k - 1]))
@@ -411,7 +411,39 @@ def _stretch_signal_v19_components_parallel(data, fs, target_frames, verbose,
                     Tds = T
                 else:
                     Tds = max(1, int(round(T * (tf / float(fs)))))
-                yclean_all = np.empty((Tds, nc), dtype=np.float64)
+                if not shared_zone_acc and tf not in acc_w:
+                    acc_w[tf] = np.zeros((Tds, nc), dtype=np.float64)
+
+                def _accumulate_channel(ch, yclean):
+                    # 与旧版（先写 yclean_all 再统一累加）同样的标量 gain 运算、
+                    # 同样的 += 顺序；只是每声道 cleanup 完立即累加，不再中转一份
+                    # (Tds, nc) float64 缓冲。
+                    if fixed_gains is None:
+                        # 动态增益路径旧实现用 yclean_all 的列视图做 np.dot；
+                        # 列视图与连续数组的 BLAS 求和可能差末位，这里显式还原
+                        # 同布局列视图（只有 fixed_gains=None 的旧路径会走）。
+                        col = np.empty((int(yclean.size), nc), dtype=np.float64)
+                        col[:, ch] = yclean
+                        yclean = col[:, ch]
+                        in_power = float(np.dot(bands[:, ch], bands[:, ch]) / max(1, N))
+                    if fixed_gains is not None:
+                        gain = float(fixed_gains[k - 1])
+                    else:
+                        out_power = float(np.dot(yclean, yclean) / max(1, yclean.size))
+                        gain = 1.0
+                        if out_power > 0.0 and in_power > 0.0:
+                            rr = in_power / out_power
+                            if rr > 0.0 and math.isfinite(rr):
+                                gain = min(max(math.sqrt(rr), 10.0 ** (-12.0 / 20.0)),
+                                           10.0 ** (12.0 / 20.0))
+                    if gain_out is not None:
+                        gain_out[k - 1, ch] = gain
+                    if shared_zone_acc:
+                        with acc_locks[tf]:
+                            shared_accs[tf][:, ch] += yclean * gain
+                    else:
+                        acc_w[tf][:, ch] += yclean * gain
+
                 if downsample_core and tf != fs_i:
                     # 实验分支：核心也降采样（0.22×目标采样率准入）。
                     if Mstep > 1:
@@ -430,7 +462,7 @@ def _stretch_signal_v19_components_parallel(data, fs, target_frames, verbose,
                         cleaned_ds, _ = v18._fft_cleanup_cpu_cached(
                             y_ds[:, ch].astype(np.float32), edges[k], edges[k + 1],
                             tf, local_cleanup_cache)
-                        yclean_all[:, ch] = cleaned_ds.astype(np.float64, copy=False)
+                        _accumulate_channel(ch, cleaned_ds.astype(np.float64, copy=False))
                         del cleaned_ds
                     del y_ds
                 else:
@@ -446,40 +478,16 @@ def _stretch_signal_v19_components_parallel(data, fs, target_frames, verbose,
                             cleaned_ds, _ = v18._fft_cleanup_cpu_cached(
                                 y_ds.astype(np.float32), edges[k], edges[k + 1],
                                 tf, local_cleanup_cache)
-                            yclean_all[:, ch] = cleaned_ds.astype(np.float64, copy=False)
+                            _accumulate_channel(ch, cleaned_ds.astype(np.float64, copy=False))
                             del cleaned_ds, y_ds
                     else:
                         for ch in range(nc):
                             cleaned, _ = v18._fft_cleanup_cpu_cached(
                                 y[:, ch].astype(np.float32), edges[k], edges[k + 1],
                                 fs, local_cleanup_cache)
-                            yclean_all[:, ch] = cleaned.astype(np.float64, copy=False)
+                            _accumulate_channel(ch, cleaned.astype(np.float64, copy=False))
                             del cleaned
                     del y
-                if not shared_zone_acc and tf not in acc_w:
-                    acc_w[tf] = np.zeros((Tds, nc), dtype=np.float64)
-                for ch in range(nc):
-                    if fixed_gains is None:
-                        in_power = float(np.dot(bands[:, ch], bands[:, ch]) / max(1, N))
-                    yclean = yclean_all[:, ch]
-                    if fixed_gains is not None:
-                        gain = float(fixed_gains[k - 1])
-                    else:
-                        out_power = float(np.dot(yclean, yclean) / max(1, yclean.size))
-                        gain = 1.0
-                        if out_power > 0.0 and in_power > 0.0:
-                            rr = in_power / out_power
-                            if rr > 0.0 and math.isfinite(rr):
-                                gain = min(max(math.sqrt(rr), 10.0 ** (-12.0 / 20.0)),
-                                           10.0 ** (12.0 / 20.0))
-                    if gain_out is not None:
-                        gain_out[k - 1, ch] = gain
-                    if shared_zone_acc:
-                        with acc_locks[tf]:
-                            shared_accs[tf][:, ch] += yclean * gain
-                    else:
-                        acc_w[tf][:, ch] += yclean * gain
-                del yclean_all
             del bands
         return acc_w
 
