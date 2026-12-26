@@ -97,7 +97,7 @@ def _make_core_band_target_fs(edges):
 
 
 V20_CORE_BAND_TARGET_FS = _make_core_band_target_fs(V20_BAND_EDGES)
-V20_CORE_DOWN = os.environ.get("V20_CORE_DOWN", "0") == "1"
+V20_CORE_DOWN = os.environ.get("V20_CORE_DOWN", "1") == "1"
 
 
 def stretch_signal_v20_components(data, fs, target_frames, verbose=False,
@@ -105,17 +105,17 @@ def stretch_signal_v20_components(data, fs, target_frames, verbose=False,
     if workers is None:
         workers = V20_WORKERS
     if V20_CORE_DOWN:
-        # 实验：核心/cleanup都用新6区（0.22×采样率准入）；该路径的固定
-        # 校准表尚未重标定，先用原来的动态逐带增益，避免拿错表。
+        # 默认：核心/cleanup都用最快6区（0.22×采样率准入、抽帧+大区累计）。
+        # 固定逐带增益与后EQ已按这条路径重新标定。
         return v19.stretch_signal_v19_components(
             data, fs, target_frames, verbose=verbose, edges=V20_BAND_EDGES,
             workers=int(workers), band_target_fs=V20_CORE_BAND_TARGET_FS,
-            fixed_gains=None, posteq_table=V20_POSTEQ_TABLE,
+            fixed_gains=V20_FIXED_GAINS, posteq_table=V20_POSTEQ_TABLE,
             downsample_core=True)
     return v19.stretch_signal_v19_components(
         data, fs, target_frames, verbose=verbose, edges=V20_BAND_EDGES,
         workers=int(workers), band_target_fs=V20_BAND_TARGET_FS,
-        fixed_gains=V20_FIXED_GAINS, posteq_table=V20_POSTEQ_TABLE)
+        fixed_gains=None, posteq_table=V20_POSTEQ_TABLE)
 
 
 def process_wav(input_path, output_path, ratio=1.038, pitch_semitones=0.0,
