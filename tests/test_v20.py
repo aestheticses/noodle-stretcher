@@ -39,6 +39,21 @@ class V20BandsTest(unittest.TestCase):
         self.assertEqual(int(np.sum(r == 24000)), 13)
         self.assertEqual(int(np.sum(r == 48000)), 14)
 
+    def test_core_downsample_best_zone_counts(self):
+        # 实验核心降采样最快6区：[8000,9600,12000,16000,24000,48000]。
+        r = v20.V20_CORE_BAND_TARGET_FS
+        self.assertEqual(r.size, 87)
+        expected = {8000: 42, 9600: 3, 12000: 4, 16000: 5,
+                    24000: 7, 48000: 26}
+        for rate, cnt in expected.items():
+            self.assertEqual(int(np.sum(r == rate)), cnt)
+        # 每个带的上界都不超过目标采样率的0.22倍（除不降采样的最高区）。
+        edges = v20.V20_BAND_EDGES
+        for k in range(1, 88):
+            rate = int(r[k - 1])
+            if rate < 48000:
+                self.assertLessEqual(float(edges[k + 1]), 0.22 * rate + 1e-6)
+
     def test_calibration_tables(self):
         self.assertEqual(v20.V20_FIXED_GAINS.shape, (87,))
         self.assertTrue(np.all(np.isfinite(v20.V20_FIXED_GAINS)))

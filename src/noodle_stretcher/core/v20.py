@@ -72,10 +72,46 @@ def _make_band_target_fs(edges):
 V20_BAND_TARGET_FS = _make_band_target_fs(V20_BAND_EDGES)
 
 
+def _make_core_band_target_fs(edges):
+    """实验最快6区（大区1～6从低频到高频）：目标采样率
+    [8000,9600,12000,16000,24000,48000]，全部是48000的整数分之一。
+
+    每个低rate区准入上界≈0.22×目标采样率（取不超上界的最近V20边界）：
+      大区1 ≤1709.90→8000；大区2 ≤2033.42→9600；
+      大区3 ≤2561.95→12000；大区4 ≤3419.79→16000；
+      大区5 ≤5123.90→24000；大区6 其余→48000不降。
+    """
+    cuts = (float(edges[43]), float(edges[46]), float(edges[50]),
+            float(edges[55]), float(edges[62]))
+    rates = (8000, 9600, 12000, 16000, 24000)
+    out = []
+    for k in range(1, len(edges) - 1):
+        hi = float(edges[k + 1])
+        rate = 48000
+        for j, cut in enumerate(cuts):
+            if hi <= cut:
+                rate = rates[j]
+                break
+        out.append(rate)
+    return np.asarray(out, dtype=np.int32)
+
+
+V20_CORE_BAND_TARGET_FS = _make_core_band_target_fs(V20_BAND_EDGES)
+V20_CORE_DOWN = os.environ.get("V20_CORE_DOWN", "0") == "1"
+
+
 def stretch_signal_v20_components(data, fs, target_frames, verbose=False,
                                   workers=None):
     if workers is None:
         workers = V20_WORKERS
+    if V20_CORE_DOWN:
+        # 实验：核心/cleanup都用新6区（0.22×采样率准入）；该路径的固定
+        # 校准表尚未重标定，先用原来的动态逐带增益，避免拿错表。
+        return v19.stretch_signal_v19_components(
+            data, fs, target_frames, verbose=verbose, edges=V20_BAND_EDGES,
+            workers=int(workers), band_target_fs=V20_CORE_BAND_TARGET_FS,
+            fixed_gains=None, posteq_table=V20_POSTEQ_TABLE,
+            downsample_core=True)
     return v19.stretch_signal_v19_components(
         data, fs, target_frames, verbose=verbose, edges=V20_BAND_EDGES,
         workers=int(workers), band_target_fs=V20_BAND_TARGET_FS,

@@ -234,7 +234,8 @@ def stretch_band_v19(x, fs, target_frames, lo_hz, hi_hz):
 def stretch_signal_v19_components(data, fs, target_frames, verbose=False, edges=None,
                                     workers=1, band_target_fs=None,
                                     fixed_gains=None, gain_out=None,
-                                    apply_posteq=True, posteq_table=None):
+                                    apply_posteq=True, posteq_table=None,
+                                    downsample_core=False):
     """双声道联合的 H46 分带→V19→cleanup/逐带能量→整声道 EQ。"""
     data = np.asarray(data, dtype=np.float64)
     if data.ndim != 2:
@@ -248,7 +249,8 @@ def stretch_signal_v19_components(data, fs, target_frames, verbose=False, edges=
             data, fs, target_frames, verbose=verbose, edges=edges,
             workers=int(workers), band_target_fs=band_target_fs,
             fixed_gains=fixed_gains, gain_out=gain_out,
-            apply_posteq=apply_posteq, posteq_table=posteq_table)
+            apply_posteq=apply_posteq, posteq_table=posteq_table,
+            downsample_core=downsample_core)
     if band_target_fs is not None or fixed_gains is not None or gain_out is not None:
         raise ValueError("band_target_fs 多速率路径需要 workers>1")
     last = len(edges) - 1
@@ -323,7 +325,8 @@ def _stretch_signal_v19_components_parallel(data, fs, target_frames, verbose,
                                               fixed_gains=None,
                                               gain_out=None,
                                               apply_posteq=True,
-                                              posteq_table=None):
+                                              posteq_table=None,
+                                              downsample_core=False):
     """V20用的线程并行外层。
 
     每个worker处理一组交错的活动带（k = 1+w, 1+w+workers,...），各自按
@@ -353,7 +356,9 @@ def _stretch_signal_v19_components_parallel(data, fs, target_frames, verbose,
     del zp
 
     def worker(w):
-        acc_w = np.zeros((T, nc), dtype=np.float64)
+        # 每个worker按目标采样率分组累计低rate输出；最后每个大区只升采样1次
+        # （而不是每带一次），大幅减少upfirdn成本。
+        acc_w = {}
         local_cleanup_cache = {}
         for k in range(1 + w, last, workers):
             hlo = v17._highpass_mask(freqs, edges[k], df, nyq, widths[k])
@@ -369,28 +374,69 @@ def _stretch_signal_v19_components_parallel(data, fs, target_frames, verbose,
                 tf = int(fs)
                 if band_target_fs is not None:
                     tf = min(int(round(float(fs))), int(band_target_fs[k - 1]))
-                # 核心始终在原fs跑：实测把1108Hz带降到6000Hz后每周期仅5.4样本，
-                # 整数过零周期舍入会产生可闻音高偏/旁带。降采样只用于线性
-                # cleanup阶段（核心之后），既提速又不改变V19事件级音高精度。
-                y = stretch_band_v19_joint(bands, fs, T, edges[k], edges[k + 1])
+                tf = int(round(float(tf)))
+                fs_i = int(round(float(fs)))
+                # 频带已经被分频掩膜限带在≤0.22×tf，远低于目标Nyquist，
+                # 若fs/tf是整数，直接每M步抽1个样本(抽帧)即可，无需再做
+                # 抗混叠resample_poly；后续升采样仍用带限插值。
+                Mstep = (fs_i // tf) if (tf > 0 and fs_i % tf == 0) else 0
+                if Mstep > 1:
+                    Tds = (T + Mstep - 1) // Mstep
+                elif Mstep == 1:
+                    Tds = T
+                else:
+                    Tds = max(1, int(round(T * (tf / float(fs)))))
+                yclean_all = np.empty((Tds, nc), dtype=np.float64)
+                if downsample_core and tf != fs_i:
+                    # 实验分支：核心也降采样（0.22×目标采样率准入）。
+                    if Mstep > 1:
+                        bands_ds = np.ascontiguousarray(bands[::Mstep])
+                    else:
+                        ratio = tf / float(fs)
+                        Nds = max(1, int(round(N * ratio)))
+                        bands_ds = np.empty((Nds, nc), dtype=np.float64)
+                        for ch in range(nc):
+                            bands_ds[:, ch] = v18._v18_resample_bandlimited_cached(
+                                bands[:, ch], Nds)
+                    y_ds = stretch_band_v19_joint(
+                        bands_ds, tf, Tds, edges[k], edges[k + 1])
+                    del bands_ds
+                    for ch in range(nc):
+                        cleaned_ds, _ = v18._fft_cleanup_cpu_cached(
+                            y_ds[:, ch].astype(np.float32), edges[k], edges[k + 1],
+                            tf, local_cleanup_cache)
+                        yclean_all[:, ch] = cleaned_ds.astype(np.float64, copy=False)
+                        del cleaned_ds
+                    del y_ds
+                else:
+                    y = stretch_band_v19_joint(bands, fs, T, edges[k], edges[k + 1])
+                    if tf != fs_i:
+                        # 核心在全fs跑，核心输出才降到低rate做cleanup。
+                        for ch in range(nc):
+                            if Mstep > 1:
+                                y_ds = np.ascontiguousarray(y[::Mstep, ch])
+                            else:
+                                y_ds = v18._v18_resample_bandlimited_cached(
+                                    y[:, ch], Tds)
+                            cleaned_ds, _ = v18._fft_cleanup_cpu_cached(
+                                y_ds.astype(np.float32), edges[k], edges[k + 1],
+                                tf, local_cleanup_cache)
+                            yclean_all[:, ch] = cleaned_ds.astype(np.float64, copy=False)
+                            del cleaned_ds, y_ds
+                    else:
+                        for ch in range(nc):
+                            cleaned, _ = v18._fft_cleanup_cpu_cached(
+                                y[:, ch].astype(np.float32), edges[k], edges[k + 1],
+                                fs, local_cleanup_cache)
+                            yclean_all[:, ch] = cleaned.astype(np.float64, copy=False)
+                            del cleaned
+                    del y
+                if tf not in acc_w:
+                    acc_w[tf] = np.zeros((Tds, nc), dtype=np.float64)
                 for ch in range(nc):
                     if fixed_gains is None:
                         in_power = float(np.dot(bands[:, ch], bands[:, ch]) / max(1, N))
-                    if tf != int(round(float(fs))):
-                        Tds = max(1, int(round(T * (tf / float(fs)))))
-                        y_ds = v18._v18_resample_bandlimited_cached(
-                            y[:, ch], Tds)
-                        cleaned, _ = v18._fft_cleanup_cpu_cached(
-                            y_ds.astype(np.float32), edges[k], edges[k + 1],
-                            tf, local_cleanup_cache)
-                        yclean = v18._v18_resample_bandlimited_cached(
-                            cleaned.astype(np.float64, copy=False), T)
-                        del y_ds
-                    else:
-                        cleaned, _ = v18._fft_cleanup_cpu_cached(
-                            y[:, ch].astype(np.float32), edges[k], edges[k + 1],
-                            fs, local_cleanup_cache)
-                        yclean = cleaned.astype(np.float64, copy=False)
+                    yclean = yclean_all[:, ch]
                     if fixed_gains is not None:
                         gain = float(fixed_gains[k - 1])
                     else:
@@ -403,17 +449,31 @@ def _stretch_signal_v19_components_parallel(data, fs, target_frames, verbose,
                                            10.0 ** (12.0 / 20.0))
                     if gain_out is not None:
                         gain_out[k - 1, ch] = gain
-                    acc_w[:, ch] += yclean * gain
-                    del cleaned, yclean
-                del y
+                    acc_w[tf][:, ch] += yclean * gain
+                del yclean_all
             del bands
         return acc_w
 
     with ThreadPoolExecutor(max_workers=workers) as ex:
         futs = [ex.submit(worker, w) for w in range(workers)]
-        acc = futs[0].result()
-        for f in futs[1:]:
-            acc += f.result()
+        parts = [f.result() for f in futs]
+    combined = {}
+    for part in parts:
+        for tf, a in part.items():
+            if tf in combined:
+                combined[tf] += a
+            else:
+                combined[tf] = a.copy()
+    del parts, futs
+    acc = np.zeros((T, nc), dtype=np.float64)
+    for tf, a in combined.items():
+        if tf == int(round(float(fs))):
+            acc += a
+        else:
+            # 每个大区仅一次低rate→原fs带限升采样（线性，等价逐带升后相加）。
+            for ch in range(nc):
+                acc[:, ch] += v18._v18_resample_bandlimited_cached(a[:, ch], T)
+    del combined
     if verbose:
         print("[v19] parallel bands done workers=%d elapsed=%.1fs"
               % (workers, time.perf_counter() - t0), file=sys.stderr, flush=True)
