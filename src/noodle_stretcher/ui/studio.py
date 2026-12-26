@@ -956,6 +956,23 @@ class QueueHint(QWidget):
         p.end()
 
 
+class QueueFileList(QListWidget):
+    """文件队列：始终把行宽限制在viewport内，长文件名只省略不撑破界面。"""
+
+    ROW_HEIGHT = 59
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.refresh_item_widths()
+
+    def refresh_item_widths(self):
+        w = max(40, int(self.viewport().width()) - 4)
+        for i in range(self.count()):
+            item = self.item(i)
+            if item is not None:
+                item.setSizeHint(QSize(w, self.ROW_HEIGHT))
+
+
 class QueuePanel(QFrame):
     """拖放框与文件队列合并后的同一个圆角面板。"""
 
@@ -1012,7 +1029,7 @@ class QueuePanel(QFrame):
         self.stack.setObjectName("queueStack")
         self.stack.setStyleSheet("QStackedWidget#queueStack{background:transparent;border:none;}")
         self.hint = QueueHint()
-        self.file_list = QListWidget()
+        self.file_list = QueueFileList()
         self.file_list.setObjectName("fileList")
         self.file_list.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.file_list.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
@@ -1138,6 +1155,8 @@ class AudioRow(QWidget):
         self._selected = False
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self.setFixedHeight(58)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.setMinimumWidth(0)
 
         lay = QHBoxLayout(self)
         lay.setContentsMargins(12, 5, 12, 5)
@@ -1184,6 +1203,10 @@ class AudioRow(QWidget):
         lay.addWidget(self.badge, 0, Qt.AlignmentFlag.AlignVCenter)
         lay.addLayout(col, 1)
         lay.addWidget(self.duration_label)
+
+    def sizeHint(self):
+        # 不把长文件名的文字宽度作为行宽提示；宽度由QueueFileList按viewport分配。
+        return QSize(0, 58)
 
     def set_index(self, index: int):
         self.index = index
@@ -1579,11 +1602,11 @@ class StretchStudioWindow(QWidget):
         self.quality_combo = QComboBox()
         self.quality_combo.setObjectName("formatCombo")
         self.quality_combo.setFont(font("Microsoft YaHei UI", 9.8))
-        self.quality_combo.setFixedWidth(150)
+        self.quality_combo.setFixedWidth(166)
         self.quality_combo.setFixedHeight(34)
         self.quality_combo.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.quality_combo.addItem("standard · 高质量", "standard")
-        self.quality_combo.addItem("fast · 更快略低", "fast")
+        self.quality_combo.addItem("standard 高质量", "standard")
+        self.quality_combo.addItem("fast 更快略低", "fast")
         self.quality_combo.setToolTip(
             "V20 CPU质量档：standard=87活动带（默认高质量）；"
             "fast=44活动带H46、速度约2倍但质量稍低。"
@@ -1601,7 +1624,10 @@ class StretchStudioWindow(QWidget):
         self.format_combo.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         for fmt_id in ("flac", "opus", "aac"):
             spec = OUTPUT_FORMAT_SPECS[fmt_id]
-            self.format_combo.addItem(spec["label"], fmt_id)
+            # 下拉框内用短标题，完整规格保留在提示和运行状态/导出信息里。
+            short_label = {"flac": "FLAC 无损", "opus": "Opus 220k",
+                           "aac": "AAC VBR"}.get(fmt_id, spec["label"])
+            self.format_combo.addItem(short_label, fmt_id)
         self.format_combo.setToolTip(
             "输出格式：FLAC无损母版；Opus 220kbps VBR、复杂度9（.opus，仅输入采样率<88.2kHz可选，"
             "输出标准48k并加24bit级轻微TPDF dither）；AAC纯质量VBR q3（.m4a，保持FLAC最终采样率，"
@@ -2026,12 +2052,20 @@ class StretchStudioWindow(QWidget):
             finally:
                 self.progress_bar._jelly_suppress_paint = False
                 self.status_label._jelly_suppress_paint = False
-            image.setDevicePixelRatio(1.0)  # 固定按逻辑像素映射；高DPI截图另按原尺寸缩放
+            geo = QRect(self.geometry())
+            # Qt高DPI(如125%)时grab返回物理像素图(1040×836逻辑→1300×1045像素)。
+            # 果冻底图、状态文字和命中坐标全部按逻辑像素在同一坐标系里合成，
+            # 否则状态文字会按未缩放的物理尺寸画到错误位置，甚至伸出窗口。
+            if image.width() != geo.width() or image.height() != geo.height():
+                image = image.scaled(
+                    geo.width(), geo.height(),
+                    Qt.AspectRatioMode.IgnoreAspectRatio,
+                    Qt.TransformationMode.SmoothTransformation)
+            image.setDevicePixelRatio(1.0)
         except Exception:
             return
         if image.isNull():
             return
-        geo = QRect(self.geometry())
         self._jelly_clean_image = image.copy()   # 无进度条/无状态文字的干净底图
         self._jelly_image = image
         self._jelly_base_geometry = geo
@@ -2072,6 +2106,13 @@ class StretchStudioWindow(QWidget):
         image = clean.copy()
         label_image = self.status_label.grab().toImage()
         if not label_image.isNull():
+            tw = max(1, int(round(rect.width())))
+            th = max(1, int(round(rect.height())))
+            if label_image.width() != tw or label_image.height() != th:
+                label_image = label_image.scaled(
+                    tw, th,
+                    Qt.AspectRatioMode.IgnoreAspectRatio,
+                    Qt.TransformationMode.SmoothTransformation)
             label_image.setDevicePixelRatio(1.0)
             painter = QPainter(image)
             painter.drawImage(int(round(rect.x())), int(round(rect.y())), label_image)
@@ -2234,7 +2275,8 @@ class StretchStudioWindow(QWidget):
                 meta = probe_audio(p)
                 row = AudioRow(len(self._rows) + 1, p, meta)
                 item = QListWidgetItem()
-                item.setSizeHint(QSize(0, 59))
+                item.setSizeHint(QSize(
+                    max(40, int(self.file_list.viewport().width()) - 4), 59))
                 item.setToolTip(str(p))
                 self.file_list.addItem(item)
                 self.file_list.setItemWidget(item, row)
@@ -2248,6 +2290,7 @@ class StretchStudioWindow(QWidget):
         if first_new_item is not None:
             self.file_list.setCurrentItem(first_new_item)
             self.file_list.scrollToTop()
+        self.file_list.refresh_item_widths()
         self._renumber_rows()
         self._on_selection_changed()
         self._update_buttons()
@@ -2523,6 +2566,9 @@ class StretchStudioWindow(QWidget):
             self.disk_label.setStyleSheet(f"color:{C_ERROR}; font-weight:600; padding-left:22px;")
         if not self._opus_available:
             msg += "  ·  Opus不可选（输入含≥88.2kHz）"
+        if any((r.meta.duration or 0.0) >= 60.0 and not self._use_new_gpu(r)
+               for r in rows):
+            msg += "  ·  长音频自动分块，内存峰值受控"
         self.disk_label.setFullText(msg)
         self._update_buttons()
 
@@ -2876,6 +2922,15 @@ class StretchStudioWindow(QWidget):
                     self._set_file_progress(0.9)
                 return
         if self._run_engine == "v20":
+            if low.startswith("[v18] chunked plan"):
+                self._set_file_progress(0.03)
+                return
+            m = re.match(r"\[v18\] chunk (\d+)/(\d+) done", low)
+            if m:
+                i = int(m.group(1))
+                n = max(1, int(m.group(2)))
+                self._set_file_progress(0.05 + 0.80 * i / n)
+                return
             if low.startswith("[v18] plan "):
                 self._set_file_progress(0.08)
                 return

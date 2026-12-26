@@ -8,7 +8,9 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 import sys
+import tempfile
 import threading
 import time
 from collections import OrderedDict
@@ -1455,6 +1457,174 @@ def stretch_signal_v18_components(data, fs, target_frames, verbose=False):
     return high, low
 
 
+V18_CHUNK_SECONDS = 45.0
+V18_CHUNK_OVERLAP_SECONDS = 2.0
+# 峰值内存实测：test.wav 26s(R1.038,pitch+1,8线程)约1.39GB；按工作帧数线性估计。
+# 每块核心/输出工作帧上限2.4M，留出完整输入(1.1GB)和临时输出memmap后仍<6GB。
+V18_CHUNK_WORK_FRAMES = 2_400_000
+
+
+def _v18_chunk_plan(fs, ratio, pitch_semitones):
+    s = 2.0 ** (float(pitch_semitones) / 12.0)
+    factor = max(1.0, float(ratio), float(ratio) * s)
+    length = int(min(round(V18_CHUNK_SECONDS * float(fs)),
+                     V18_CHUNK_WORK_FRAMES / factor))
+    length = max(1, length)
+    overlap = int(min(round(V18_CHUNK_OVERLAP_SECONDS * float(fs)),
+                      max(1, length // 4)))
+    return length, overlap
+
+
+def _render_full_array(data, fs_int, ratio, pitch_semitones, verbose=False):
+    """把一段输入完整渲染成保持音高的时长倍率输出；不含峰值归一/写文件。"""
+    n = int(data.shape[0])
+    nc = int(data.shape[1])
+    plan = v17.plan_controls(n, fs_int, ratio, pitch_semitones)
+    if verbose:
+        print("[v18] plan fs=%d frames=%d channels=%d ratio=%.12g pitch=%+.12g "
+              "target=%d core=%d actual_pitch=%+.6fcents" %
+              (fs_int, n, nc, plan.duration_factor, plan.pitch_semitones,
+               plan.frames_out, plan.frames_core, plan.actual_pitch_cents),
+              file=sys.stderr, flush=True)
+    if plan.needs_core:
+        high_core, low_core = stretch_signal_v18_components(
+            data, fs_int, plan.frames_core, verbose=verbose)
+    else:
+        if plan.needs_pitch_resample:
+            high_core, low_core = gpu2pipe._split_identity_components(data, fs_int)
+        else:
+            high_core = low_core = None
+    if plan.needs_pitch_resample:
+        high_out = v17._resample_bandlimited_to_frames(high_core, plan.frames_out, axis=0)
+        low_out = v17._resample_bandlimited_to_frames(low_core, plan.frames_out, axis=0)
+        rms_in = np.sqrt(np.mean(data * data, axis=0))
+        rms_out = np.sqrt(np.mean(high_out * high_out, axis=0))
+        g = np.divide(rms_in, rms_out, out=np.ones(nc), where=rms_out > 0)
+        high_out *= g
+        y_out = high_out + low_out
+        del high_out, low_out
+    else:
+        if plan.needs_core:
+            y_out = high_core + low_core
+            del high_core, low_core
+        else:
+            y_out = data.copy()
+    if y_out.shape[0] != plan.frames_out:
+        raise RuntimeError("output frames mismatch")
+    return y_out, plan
+
+
+def _process_wav_chunked(data, fs_int, input_fs, n_input, up,
+                         output_path, ratio, pitch_semitones,
+                         verbose, output_format):
+    """长音频按45s/工作帧预算分块，重叠2s等功率交叉淡化，memmap流式写。"""
+    N, nch = data.shape
+    plan = v17.plan_controls(N, fs_int, ratio, pitch_semitones)
+    M = int(plan.frames_out)
+    length, overlap = _v18_chunk_plan(fs_int, ratio, pitch_semitones)
+    step = max(1, length - overlap)
+    # 均匀分布块起点：相邻块重叠>=overlap且不超过太多；最后一块恰好在N结束。
+    n_chunks = int(math.ceil(max(0, N - length) / float(step))) + 1
+    if n_chunks <= 1:
+        starts = [0]
+    else:
+        d = (N - length) / float(n_chunks - 1)
+        starts = [int(round(i * d)) for i in range(n_chunks)]
+        starts[-1] = max(0, N - length)
+    if verbose:
+        print("[v18] chunked plan fs=%d frames=%d channels=%d ratio=%.12g "
+              "pitch=%+.12g target=%d core=%d chunk_frames=%d overlap=%d chunks=%d" %
+              (fs_int, N, nch, ratio, pitch_semitones, M, plan.frames_core,
+               length, overlap, len(starts)), file=sys.stderr, flush=True)
+    fd, tmp_path = tempfile.mkstemp(prefix=".noodle_v20_", suffix=".f32",
+                                    dir=str(Path(output_path).parent) if Path(output_path).parent.exists() else None)
+    os.close(fd)
+    try:
+        mm = np.memmap(tmp_path, dtype=np.float32, mode="w+", shape=(M, nch))
+        prev_end = 0
+        t_all = time.perf_counter()
+        for i, start in enumerate(starts):
+            end = min(N, start + length)
+            a = int(round(ratio * start))
+            b = int(round(ratio * end))
+            m = b - a
+            t0 = time.perf_counter()
+            y, _ = _render_full_array(
+                data[start:end], fs_int, m / float(end - start),
+                pitch_semitones, verbose=False)
+            if len(y) != m:
+                if len(y) > m:
+                    y = y[:m]
+                else:
+                    y = np.pad(y, ((0, m - len(y)), (0, 0)))
+            if i == 0:
+                mm[a:b] = y.astype(np.float32, copy=False)
+            else:
+                # 与上一块在输出端重叠：等功率cos/sin交叉淡化，避免相位不同造成凹口。
+                ov = max(0, min(prev_end - a, m, len(y)))
+                if ov > 0:
+                    u = (np.arange(ov, dtype=np.float64) + 1.0) / (ov + 1.0)
+                    old = np.asarray(mm[a:a + ov], dtype=np.float64)
+                    w_out = np.cos(0.5 * np.pi * u)[:, None]
+                    w_in = np.sin(0.5 * np.pi * u)[:, None]
+                    mm[a:a + ov] = (old * w_out + y[:ov] * w_in).astype(np.float32)
+                if ov < m:
+                    mm[a + ov:b] = y[ov:].astype(np.float32, copy=False)
+            prev_end = b
+            del y
+            if verbose:
+                print("[v18] chunk %d/%d done %.1fs total %.1fs" %
+                      (i + 1, len(starts), time.perf_counter() - t0,
+                       time.perf_counter() - t_all), file=sys.stderr, flush=True)
+        mm.flush()
+        # 全局峰值扫描（分块，不把整首读入内存）。
+        pre = 0.0
+        step_scan = 262144
+        for pos in range(0, M, step_scan):
+            pre = max(pre, float(np.max(np.abs(mm[pos:pos + step_scan]))))
+        norm_gain = 1.0 / pre if pre > 1.0 else 1.0
+        post = pre * norm_gain if pre > 1.0 else pre
+        if output_format == "flac":
+            with sf.SoundFile(str(output_path), "w", samplerate=fs_int,
+                              channels=nch, format="FLAC", subtype="PCM_24") as out:
+                for pos in range(0, M, step_scan):
+                    blk = np.asarray(mm[pos:pos + step_scan], dtype=np.float64)
+                    out.write(blk * norm_gain)
+        else:
+            from ..export.audio import PCMStreamEncoder
+            with PCMStreamEncoder(output_path, output_format, fs_int, nch) as enc:
+                for pos in range(0, M, step_scan):
+                    blk = np.asarray(mm[pos:pos + step_scan], dtype=np.float64)
+                    enc.write(blk * norm_gain)
+                enc.finish()
+        del mm
+    finally:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+    info = {"frames": M, "fs": fs_int, "channels": int(nch),
+            "device": "cpu_v18_single_thread", "input_fs": input_fs,
+            "input_frames": int(n_input), "working_frames": int(N),
+            "input_upsampled_to_48000": bool(up),
+            "ratio": float(plan.duration_factor),
+            "pitch_semitones": float(plan.pitch_semitones),
+            "actual_duration_factor": plan.actual_duration_factor,
+            "actual_pitch_semitones": plan.actual_pitch_semitones,
+            "core_ratio": plan.core_ratio, "core_frames": int(plan.frames_core),
+            "pre_normalize_peak": pre, "peak": post,
+            "normalized_to_0dbfs": bool(pre > 1.0), "normalize_gain": norm_gain,
+            "path": str(output_path), "output_format": output_format,
+            "long_file_chunked": True, "chunk_input_frames": int(length),
+            "chunk_overlap_frames": int(overlap), "chunk_count": int(len(starts)),
+            "chunk_work_frame_budget": int(V18_CHUNK_WORK_FRAMES)}
+    if verbose:
+        print("[v18] written %s frames=%d fs=%d peak=%.9f chunks=%d" %
+              (output_path, plan.frames_out, fs_int, post, len(starts)),
+              file=sys.stderr, flush=True)
+    return info
+
+
 def process_wav(input_path, output_path, ratio=1.2, pitch_semitones=0.0,
                 verbose=True, output_format="flac"):
     """单线程 V18 入口：读文件 → 核心 V18 → 末端变调重采样 → 电平/峰值 → 写出。
@@ -1478,6 +1648,11 @@ def process_wav(input_path, output_path, ratio=1.2, pitch_semitones=0.0,
         data, _gains_up = v17._upsample_input_to_48000(input_data, input_fs)
         fs_int = int(v17.INPUT_UPSAMPLE_TARGET_FS)
     n = int(data.shape[0])
+    chunk_len, chunk_overlap = _v18_chunk_plan(fs_int, ratio, pitch_semitones)
+    if n > chunk_len + chunk_overlap:
+        return _process_wav_chunked(
+            data, fs_int, input_fs, n_input, up, output_path,
+            ratio, pitch_semitones, verbose, output_format)
     plan = v17.plan_controls(n, fs_int, ratio, pitch_semitones)
     if verbose:
         print("[v18] plan fs=%d frames=%d channels=%d ratio=%.12g pitch=%+.12g "

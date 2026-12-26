@@ -1,0 +1,56 @@
+"""长音频分块内存控制：小块强制的端到端回归（不依赖真实长文件）。"""
+from __future__ import annotations
+
+import os
+import tempfile
+import unittest
+
+import numpy as np
+import soundfile as sf
+
+from noodle_stretcher.core import v18, v20
+
+
+class LongChunkTest(unittest.TestCase):
+    def test_chunk_plan_budget(self):
+        L, O = v18._v18_chunk_plan(44100, 1.2, 0)
+        self.assertEqual((L, O), (1984500, 88200))
+        # 大倍率/升调时自动缩短输入块，避免工作帧超预算
+        for ratio, pitch in ((4.0, 0.0), (1.0, 12.0), (1.0, -12.0)):
+            L, O = v18._v18_chunk_plan(48000, ratio, pitch)
+            s = 2.0 ** (pitch / 12.0)
+            self.assertLessEqual(L * max(1.0, ratio, ratio * s),
+                                 v18.V18_CHUNK_WORK_FRAMES + 2)
+            self.assertGreaterEqual(O, 1)
+            self.assertLessEqual(O, L)
+
+    def test_forced_small_chunks_exact_frames(self):
+        fs = 16000
+        n = fs  # 1s
+        t = np.arange(n) / fs
+        x = np.stack([0.2 * np.sin(2 * np.pi * 440 * t),
+                      0.2 * np.sin(2 * np.pi * 440 * t + 0.4)], axis=1)
+        old_l, old_o = v18.V18_CHUNK_SECONDS, v18.V18_CHUNK_OVERLAP_SECONDS
+        v18.V18_CHUNK_SECONDS = 0.25
+        v18.V18_CHUNK_OVERLAP_SECONDS = 0.05
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                inp = os.path.join(td, "in.wav")
+                out = os.path.join(td, "out.flac")
+                sf.write(inp, x, fs, subtype="PCM_24")
+                info = v20.process_wav(inp, out, ratio=1.2,
+                                       pitch_semitones=0, verbose=False,
+                                       profile="fast")
+                y, fs2 = sf.read(out, always_2d=True)
+                self.assertTrue(info.get("long_file_chunked"))
+                self.assertGreaterEqual(info.get("chunk_count", 0), 2)
+                self.assertEqual(fs2, fs)
+                self.assertEqual(y.shape, (int(round(1.2 * n)), 2))
+                self.assertTrue(np.isfinite(y).all())
+                self.assertGreater(float(np.sqrt(np.mean(y * y))), 0.01)
+        finally:
+            v18.V18_CHUNK_SECONDS, v18.V18_CHUNK_OVERLAP_SECONDS = old_l, old_o
+
+
+if __name__ == "__main__":
+    unittest.main()
