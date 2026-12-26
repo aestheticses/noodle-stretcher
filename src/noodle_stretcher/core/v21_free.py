@@ -8,14 +8,17 @@
    也不再取双声道平均后四舍五入成 qlen。
 3. **删除周期后不缩放相邻周期**：直接跳过整自然周期；不保留 V19/V20 的
    “拼完后若长度不等于 T，再对整带做一次 bandlimited 微重采样”那一步。
-4. **事件位置只由时间误差的符号决定**：对每个自然周期边界，维护
-   ``err = T*anchor/N - 实际已输出长度``（目标时间 − 实际时间）。
-   实现用精确整数分子 ``T*anchor − N*(anchor+delta)`` 比较正负，无浮点容差、
-   无固定每5周期规则、也没有随当前周期长短变化的阈值（那样会偏向短周期）。
-   - R>1：只要误差为正（输出落后目标）就原样插入当前整自然周期，每插一份
-     误差减少 ``period``；直到不再落后于目标。即经典一阶误差累积器。
-   - R<1：只要误差为负（输出超过目标）就删掉当前整周期；删后误差自然回正。
-   插入/删除事件何时发生完全由该累计时间误差的符号驱动。
+4. **事件位置只由时间误差是否越过半个当前自然周期决定**（可按需切回零阈值）：
+   对每个自然周期边界，维护
+   ``err = T*anchor/N − 实际已输出长度``（目标时间 − 实际时间）。
+   实现用精确整数分子 ``T*anchor − N*(anchor+delta)`` 与 ``N*period`` 比较：
+   - 默认 `half_period`：R>1 当 ``2*err_num > N*period``（误差>当前自然周期一半）
+     就原样插入当前整周期，每插一份误差减 ``period``；R<1 对称地
+     ``2*err_num < −N*period``（输出超前超过半周期）就删掉当前整周期。
+   - 兼容旧规则 `zero_sign`（设环境变量 `V21_FREE_TRIGGER_RULE=zero_sign`）：
+     R>1 仅 `err_num>0` 插，R<1仅 `err_num<0` 删。
+   阈值用了当前周期的半长，短周期会比长周期更容易触发（这是本规则的代价，
+   实测对比见交接文档）。没有固定每5周期规则、无最大余数分配。
    没有 V17 的固定“每5周期/每组”、没有“按块补齐总长”的最大余数分配。
 5. **整数取整余量只在末端处理**：事件全做完后的自然长度若与 T 差少量帧，
    只允许在输出末尾裁剪或补零；绝不重采样相邻周期/整带。
@@ -48,6 +51,9 @@ from . import v17, v18, v19, v20
 
 V21_FREE_WORKERS = int(os.environ.get("V21_FREE_WORKERS", "8"))
 V21_FREE_SILENCE_REL = 1e-8  # 同 V18：相对带峰值低于 -160 dB 视为静音
+V21_FREE_TRIGGER_RULE = os.environ.get("V21_FREE_TRIGGER_RULE", "half_period")
+if V21_FREE_TRIGGER_RULE not in ("half_period", "zero_sign"):
+    raise ValueError("V21_FREE_TRIGGER_RULE must be half_period or zero_sign")
 # 六区核心的大区准入：带的上界 <= ratio × 目标核心采样率才准入该低rate区。
 # V20原为0.22；V21-free本轮按要求再降50% → 0.11（更多带升到高采样率核心）。
 # 可用环境变量覆盖以做对照；不影响 v20 自己的默认表。
@@ -102,9 +108,12 @@ def plan_events_v21_free(x, target_frames):
     T = int(target_frames)
     if N < 1 or T < 1:
         raise ValueError("x and target_frames must be non-empty")
+    rule = V21_FREE_TRIGGER_RULE
     plan = {"N": N, "T": T, "ratio": T / float(N), "silence_gap_count": 0,
-            "tolerance": 0.0,
-            "tolerance_rule": "sign_of_exact_integer_time_error"}
+            "trigger_rule": rule,
+            "tolerance": 0.0 if rule == "zero_sign" else "period/2",
+            "tolerance_rule": ("sign_of_exact_integer_time_error" if rule == "zero_sign"
+                               else "half_current_natural_period")}
     if T == N:
         plan.update(kind="identity", natural_len=N)
         return plan
@@ -193,7 +202,7 @@ def plan_events_v21_free(x, target_frames):
                 gi += 1
             err_num = T * a - N * (a + delta)  # = N*err，精确整数
             k = 0
-            while err_num > 0:
+            while (err_num > 0 if rule == "zero_sign" else 2 * err_num > N * c):
                 k += 1
                 delta += c
                 inserted += c
@@ -235,7 +244,7 @@ def plan_events_v21_free(x, target_frames):
                         delta -= d
                 gi += 1
             err_num = T * a - N * (a + delta)
-            if err_num < 0:
+            if (err_num < 0 if rule == "zero_sign" else 2 * err_num < -N * c):
                 skip[i] = True
                 delta -= c
                 removed += c
@@ -450,7 +459,10 @@ def process_wav(input_path, output_path, ratio=1.2, pitch_semitones=0.0,
     info["stereo_linked"] = False
     info["inserted_cycle_scaled"] = False
     info["post_delete_neighbor_resampled"] = False
-    info["event_threshold"] = "zero_sign_of_exact_integer_time_error"
+    info["event_threshold"] = ("zero_sign_of_exact_integer_time_error"
+                                if V21_FREE_TRIGGER_RULE == "zero_sign"
+                                else "half_current_natural_period")
+    info["trigger_rule"] = V21_FREE_TRIGGER_RULE
     info["core_admission_ratio"] = V21_FREE_CORE_ADMISSION_RATIO
     return info
 

@@ -24,10 +24,22 @@ class V21FreeTest(unittest.TestCase):
         pR = v21_free.plan_events_v21_free(R, T)
         self.assertEqual(pL["kind"], "insert")
         self.assertEqual(pR["kind"], "insert")
-        # 事件触发只用精确时间误差的符号，不用当前周期/平均值当容差。
-        self.assertEqual(pL["tolerance"], 0.0)
-        self.assertEqual(pL["tolerance_rule"], "sign_of_exact_integer_time_error")
-        self.assertEqual(pR["tolerance_rule"], "sign_of_exact_integer_time_error")
+        # 当前默认：时间误差超过当前自然周期的一半才触发（整数比较2*err>N*c）。
+        self.assertEqual(pL["trigger_rule"], "half_period")
+        self.assertEqual(pL["tolerance"], "period/2")
+        self.assertEqual(pL["tolerance_rule"], "half_current_natural_period")
+        self.assertEqual(pR["tolerance_rule"], "half_current_natural_period")
+        # 旧零阈值规则仍可经开关切回，且确实使用另一套判据。
+        old_rule = v21_free.V21_FREE_TRIGGER_RULE
+        v21_free.V21_FREE_TRIGGER_RULE = "zero_sign"
+        try:
+            pz = v21_free.plan_events_v21_free(L, T)
+        finally:
+            v21_free.V21_FREE_TRIGGER_RULE = old_rule
+        self.assertEqual(pz["trigger_rule"], "zero_sign")
+        self.assertEqual(pz["tolerance"], 0.0)
+        self.assertEqual(pz["tolerance_rule"], "sign_of_exact_integer_time_error")
+        self.assertNotEqual(int(pz["counts"].sum()), 0)
         self.assertFalse(np.array_equal(pL["anchors"], pR["anchors"]))
         self.assertEqual(len(pL["anchors"]), pL["counts"].size)
         self.assertEqual(len(pR["anchors"]), pR["counts"].size)
@@ -147,6 +159,7 @@ class V21FreeTest(unittest.TestCase):
             self.assertIs(v19.stretch_band_v19_joint, orig)
             self.assertIs(v20.V20_CORE_BAND_TARGET_FS, orig_std_targets)
             self.assertEqual(info.get("core_admission_ratio"), 0.11)
+            self.assertEqual(info.get("trigger_rule"), "half_period")
 
     def test_long_silent_plateau_uses_raw_zero_fallback(self):
         """长静音平台不得被当成跨静音的巨大自然周期复制/删除。"""
