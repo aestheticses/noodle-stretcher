@@ -160,7 +160,7 @@ def stretch_signal_v20_components(data, fs, target_frames, verbose=False,
 
 def process_wav(input_path, output_path, ratio=1.038, pitch_semitones=0.0,
                 verbose=True, output_format="flac", profile="standard",
-                shared_zone_acc=False):
+                shared_zone_acc=False, stream_output=False):
     orig = v18.stretch_signal_v18_components
 
     def _stretch_for_profile(data, fs, target_frames, verbose=False):
@@ -172,7 +172,8 @@ def process_wav(input_path, output_path, ratio=1.038, pitch_semitones=0.0,
     try:
         return v18.process_wav(input_path, output_path, ratio=ratio,
                                pitch_semitones=pitch_semitones, verbose=verbose,
-                               output_format=output_format)
+                               output_format=output_format,
+                               stream_output=bool(stream_output))
     finally:
         v18.stretch_signal_v18_components = orig
 

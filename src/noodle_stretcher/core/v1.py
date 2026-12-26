@@ -632,7 +632,7 @@ def process_wav(input_path, output_path, ratio=1.2, pitch_semitones=0.0,
         info = v20.process_wav(
             input_path, output_path, ratio=ratio, pitch_semitones=pitch_semitones,
             verbose=verbose, output_format=output_format, profile=profile,
-            shared_zone_acc=True)
+            shared_zone_acc=True, stream_output=True)
     info = dict(info)
     info["version"] = "V1"
     info["algorithm_label"] = "V1"
