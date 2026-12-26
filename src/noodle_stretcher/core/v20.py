@@ -38,6 +38,39 @@ def _make_band_edges():
 V20_BAND_EDGES = _make_band_edges()
 V20_WORKERS = int(os.environ.get("V20_WORKERS", "8"))
 
+# 静态校准表：4个校准信号(test.wav、最终测试.wav、testau.wav、固定种子白噪声)
+# 在R1.038/pitch+1下测得的逐带增益(log平均)和中位响应反算的后EQ。
+_CAL_PATH = os.path.join(os.path.dirname(__file__), "v20_calibration.npz")
+with np.load(_CAL_PATH) as _cal:
+    V20_FIXED_GAINS = _cal["band_gain"].astype(np.float64).copy()
+    V20_POSTEQ_FREQ = _cal["posteq_freq"].astype(np.float64).copy()
+    V20_POSTEQ_GAIN_DB = _cal["posteq_gain_db"].astype(np.float64).copy()
+V20_POSTEQ_TABLE = np.column_stack([V20_POSTEQ_FREQ, V20_POSTEQ_GAIN_DB])
+
+
+def _make_band_target_fs(edges):
+    """四大区（只用于核心后的cleanup线性阶段；核心仍在原fs）：
+    <=2418.16Hz → 6000；2418.16..4836.32Hz → 12000；
+    4836.32..10247.80Hz → 24000；>10247.80Hz → 原fs不降采样。
+    上界约为目标采样率的0.4倍（留有余量），取最近V20半音边界。
+    """
+    cuts = (float(edges[49]), float(edges[61]), float(edges[74]))
+    rates = []
+    for k in range(1, len(edges) - 1):
+        hi = float(edges[k + 1])
+        if hi <= cuts[0]:
+            rates.append(6000)
+        elif hi <= cuts[1]:
+            rates.append(12000)
+        elif hi <= cuts[2]:
+            rates.append(24000)
+        else:
+            rates.append(48000)
+    return np.asarray(rates, dtype=np.int32)
+
+
+V20_BAND_TARGET_FS = _make_band_target_fs(V20_BAND_EDGES)
+
 
 def stretch_signal_v20_components(data, fs, target_frames, verbose=False,
                                   workers=None):
@@ -45,7 +78,8 @@ def stretch_signal_v20_components(data, fs, target_frames, verbose=False,
         workers = V20_WORKERS
     return v19.stretch_signal_v19_components(
         data, fs, target_frames, verbose=verbose, edges=V20_BAND_EDGES,
-        workers=int(workers))
+        workers=int(workers), band_target_fs=V20_BAND_TARGET_FS,
+        fixed_gains=V20_FIXED_GAINS, posteq_table=V20_POSTEQ_TABLE)
 
 
 def process_wav(input_path, output_path, ratio=1.038, pitch_semitones=0.0,

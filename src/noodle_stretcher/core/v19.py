@@ -42,6 +42,24 @@ def _dominant_channel(x):
     return int(np.argmax(p))
 
 
+def _apply_posteq_table(y, fs, table):
+    """与gpu2pipe._apply_power_equalizer_cpu_gpu_style同式的任意表格后EQ。"""
+    y64 = np.asarray(y, dtype=np.float64)
+    n = int(y64.size)
+    if n == 0:
+        return y64.copy()
+    table = np.asarray(table, dtype=np.float64)
+    freqs = np.fft.rfftfreq(n, 1.0 / float(fs))
+    gain_db = np.interp(freqs, table[:, 0], table[:, 1], left=0.0, right=0.0)
+    gain = (10.0 ** (gain_db / 20.0)).astype(np.float32)
+    out = _sfft.irfft(_sfft.rfft(y64.astype(np.float32)) * gain, n=n).astype(np.float32, copy=False)
+    rms_before = float(np.linalg.norm(y64) / math.sqrt(n))
+    rms_after = float(np.linalg.norm(out.astype(np.float64)) / math.sqrt(n))
+    if rms_before > 0.0 and rms_after > 0.0:
+        out = (out * np.float32(rms_before / rms_after)).astype(np.float32, copy=False)
+    return out.astype(np.float64)
+
+
 def _local_cycle_lengths(x, anchors, ends, master):
     """每个候选锚点处，各声道的自然周期整数长度。
 
@@ -214,7 +232,9 @@ def stretch_band_v19(x, fs, target_frames, lo_hz, hi_hz):
 
 
 def stretch_signal_v19_components(data, fs, target_frames, verbose=False, edges=None,
-                                    workers=1):
+                                    workers=1, band_target_fs=None,
+                                    fixed_gains=None, gain_out=None,
+                                    apply_posteq=True, posteq_table=None):
     """双声道联合的 H46 分带→V19→cleanup/逐带能量→整声道 EQ。"""
     data = np.asarray(data, dtype=np.float64)
     if data.ndim != 2:
@@ -226,7 +246,11 @@ def stretch_signal_v19_components(data, fs, target_frames, verbose=False, edges=
     if int(workers or 1) > 1:
         return _stretch_signal_v19_components_parallel(
             data, fs, target_frames, verbose=verbose, edges=edges,
-            workers=int(workers))
+            workers=int(workers), band_target_fs=band_target_fs,
+            fixed_gains=fixed_gains, gain_out=gain_out,
+            apply_posteq=apply_posteq, posteq_table=posteq_table)
+    if band_target_fs is not None or fixed_gains is not None or gain_out is not None:
+        raise ValueError("band_target_fs 多速率路径需要 workers>1")
     last = len(edges) - 1
     freqs = np.fft.rfftfreq(N, 1.0 / float(fs))
     df = gpu2pipe.STANDARD_BAND_FS / float(N)
@@ -294,7 +318,12 @@ def stretch_signal_v19_components(data, fs, target_frames, verbose=False, edges=
 
 
 def _stretch_signal_v19_components_parallel(data, fs, target_frames, verbose,
-                                              edges, workers):
+                                              edges, workers,
+                                              band_target_fs=None,
+                                              fixed_gains=None,
+                                              gain_out=None,
+                                              apply_posteq=True,
+                                              posteq_table=None):
     """V20用的线程并行外层。
 
     每个worker处理一组交错的活动带（k = 1+w, 1+w+workers,...），各自按
@@ -337,20 +366,43 @@ def _stretch_signal_v19_components_parallel(data, fs, target_frames, verbose,
                 bands[:, ch] = _sfft.irfft(Xs[ch] * hlo, n=N)
             del hlo
             if np.any(bands != 0.0):
+                tf = int(fs)
+                if band_target_fs is not None:
+                    tf = min(int(round(float(fs))), int(band_target_fs[k - 1]))
+                # 核心始终在原fs跑：实测把1108Hz带降到6000Hz后每周期仅5.4样本，
+                # 整数过零周期舍入会产生可闻音高偏/旁带。降采样只用于线性
+                # cleanup阶段（核心之后），既提速又不改变V19事件级音高精度。
                 y = stretch_band_v19_joint(bands, fs, T, edges[k], edges[k + 1])
                 for ch in range(nc):
-                    in_power = float(np.dot(bands[:, ch], bands[:, ch]) / max(1, N))
-                    cleaned, _ = v18._fft_cleanup_cpu_cached(
-                        y[:, ch].astype(np.float32), edges[k], edges[k + 1],
-                        fs, local_cleanup_cache)
-                    yclean = cleaned.astype(np.float64, copy=False)
-                    out_power = float(np.dot(yclean, yclean) / max(1, yclean.size))
-                    gain = 1.0
-                    if out_power > 0.0 and in_power > 0.0:
-                        ratio = in_power / out_power
-                        if ratio > 0.0 and math.isfinite(ratio):
-                            gain = min(max(math.sqrt(ratio), 10.0 ** (-12.0 / 20.0)),
-                                       10.0 ** (12.0 / 20.0))
+                    if fixed_gains is None:
+                        in_power = float(np.dot(bands[:, ch], bands[:, ch]) / max(1, N))
+                    if tf != int(round(float(fs))):
+                        Tds = max(1, int(round(T * (tf / float(fs)))))
+                        y_ds = v18._v18_resample_bandlimited_cached(
+                            y[:, ch], Tds)
+                        cleaned, _ = v18._fft_cleanup_cpu_cached(
+                            y_ds.astype(np.float32), edges[k], edges[k + 1],
+                            tf, local_cleanup_cache)
+                        yclean = v18._v18_resample_bandlimited_cached(
+                            cleaned.astype(np.float64, copy=False), T)
+                        del y_ds
+                    else:
+                        cleaned, _ = v18._fft_cleanup_cpu_cached(
+                            y[:, ch].astype(np.float32), edges[k], edges[k + 1],
+                            fs, local_cleanup_cache)
+                        yclean = cleaned.astype(np.float64, copy=False)
+                    if fixed_gains is not None:
+                        gain = float(fixed_gains[k - 1])
+                    else:
+                        out_power = float(np.dot(yclean, yclean) / max(1, yclean.size))
+                        gain = 1.0
+                        if out_power > 0.0 and in_power > 0.0:
+                            rr = in_power / out_power
+                            if rr > 0.0 and math.isfinite(rr):
+                                gain = min(max(math.sqrt(rr), 10.0 ** (-12.0 / 20.0)),
+                                           10.0 ** (12.0 / 20.0))
+                    if gain_out is not None:
+                        gain_out[k - 1, ch] = gain
                     acc_w[:, ch] += yclean * gain
                     del cleaned, yclean
                 del y
@@ -371,7 +423,13 @@ def _stretch_signal_v19_components_parallel(data, fs, target_frames, verbose,
         rms_raw = float(np.sqrt(np.mean(acc[:, ch] * acc[:, ch])))
         if rms_in > 0.0 and rms_raw > 0.0:
             acc[:, ch] *= rms_in / rms_raw
-        high[:, ch] = gpu2pipe._apply_power_equalizer_cpu_gpu_style(acc[:, ch], fs)
+        if apply_posteq:
+            if posteq_table is not None:
+                high[:, ch] = _apply_posteq_table(acc[:, ch], fs, posteq_table)
+            else:
+                high[:, ch] = gpu2pipe._apply_power_equalizer_cpu_gpu_style(acc[:, ch], fs)
+        else:
+            high[:, ch] = acc[:, ch]
     return high, low_out
 
 

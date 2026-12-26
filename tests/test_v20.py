@@ -31,6 +31,22 @@ class V20BandsTest(unittest.TestCase):
         # V19组件默认边为H46；直接验证固定表本身未被改
         self.assertEqual(len(gpu2pipe._fixed_band_edges()), 46)
 
+    def test_multirate_zone_counts(self):
+        r = v20.V20_BAND_TARGET_FS
+        self.assertEqual(r.size, 87)
+        self.assertEqual(int(np.sum(r == 6000)), 48)
+        self.assertEqual(int(np.sum(r == 12000)), 12)
+        self.assertEqual(int(np.sum(r == 24000)), 13)
+        self.assertEqual(int(np.sum(r == 48000)), 14)
+
+    def test_calibration_tables(self):
+        self.assertEqual(v20.V20_FIXED_GAINS.shape, (87,))
+        self.assertTrue(np.all(np.isfinite(v20.V20_FIXED_GAINS)))
+        self.assertEqual(v20.V20_POSTEQ_TABLE.shape, (4097, 2))
+        self.assertEqual(float(v20.V20_POSTEQ_FREQ[0]), 0.0)
+        self.assertEqual(float(v20.V20_POSTEQ_FREQ[-1]), 24000.0)
+        self.assertTrue(np.all(v20.V20_POSTEQ_GAIN_DB >= 0.0))
+
 
 if __name__ == "__main__":
     unittest.main()

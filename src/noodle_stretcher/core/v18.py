@@ -41,8 +41,12 @@ K_INS_MULTI = 5
 _RESAMPLE_FIR_CACHE = OrderedDict()
 _RESAMPLE_FIR_CACHE_MAX = 1024
 _RESAMPLE_FIR_LOCK = threading.Lock()
+_RESAMPLE_MATRIX_CACHE = OrderedDict()
+_RESAMPLE_MATRIX_CACHE_MAX = 512
+_RESAMPLE_MATRIX_MAX = 256
+_RESAMPLE_MATRIX_LOCK = threading.Lock()
 _CLEANUP_COS_CACHE = OrderedDict()
-_CLEANUP_COS_CACHE_MAX = 2
+_CLEANUP_COS_CACHE_MAX = 8
 _CLEANUP_COS_LOCK = threading.Lock()
 # 简化版 V18 的分段间隔：段目标长度 = SIMPLE_SEGMENT_SECONDS*fs + T_s。
 # 2026-12-26 用户为对比气声顺滑度，可临时调成 0.01（默认仍 0.1）。
@@ -632,7 +636,9 @@ def _fft_cleanup_cpu_cached(x, lo, hi, fs, cache):
     prefix = np.float32(2.0) * x[0] - x[1:pad + 1][::-1]
     suffix = np.float32(2.0) * x[-1] - x[-(pad + 1):-1][::-1]
     padded = np.concatenate((prefix, x, suffix)).astype(np.float32, copy=False)
-    nfft = 1 << max(0, (int(padded.size) - 1).bit_length())
+    # 不再强制下一个2次幂：scipy.fft.next_fast_len(real=True) 对
+    # 1,401,242点给出1,406,250（而非2,097,152），明显省FFT和增益构造。
+    nfft = int(_sfft.next_fast_len(int(padded.size), real=True))
     key = (float(lo), float(hi), float(fs), int(nfft))
     gain = cache.get(key) if cache is not None else None
     if gain is None:
@@ -1216,7 +1222,31 @@ def _v18_resample_bandlimited_cached(x, target, axis=0):
                 _RESAMPLE_FIR_CACHE[key] = h
             else:
                 _RESAMPLE_FIR_CACHE.move_to_end(key)
-        y = _sp_signal.resample_poly(x, up, down, axis=axis, window=h)
+        # V19/V20事件核心会做数十万次极小块的 n→n±1 重采样；scipy每次
+        # upfirdn的调用开销占大头。对n<=256的一维块，缓存其线性插值矩阵
+        # M（由同一resample_poly对单位阵作用一次得到，数学上等价），
+        # 每次只需 M@x；一次构建多次复用。
+        if (x.ndim == 1 and axis == 0 and n <= _RESAMPLE_MATRIX_MAX
+                and target <= _RESAMPLE_MATRIX_MAX):
+            mkey = (n, target)
+            with _RESAMPLE_MATRIX_LOCK:
+                M = _RESAMPLE_MATRIX_CACHE.get(mkey)
+                if M is not None:
+                    _RESAMPLE_MATRIX_CACHE.move_to_end(mkey)
+            if M is None:
+                M = _sp_signal.resample_poly(np.eye(n, dtype=np.float64),
+                                             up, down, axis=0, window=h)
+                if M.shape[0] > target:
+                    M = M[:target]
+                elif M.shape[0] < target:
+                    M = np.vstack([M, np.zeros((target - M.shape[0], n))])
+                with _RESAMPLE_MATRIX_LOCK:
+                    _RESAMPLE_MATRIX_CACHE[mkey] = M
+                    if len(_RESAMPLE_MATRIX_CACHE) > _RESAMPLE_MATRIX_CACHE_MAX:
+                        _RESAMPLE_MATRIX_CACHE.popitem(last=False)
+            y = M @ x
+        else:
+            y = _sp_signal.resample_poly(x, up, down, axis=axis, window=h)
     m = int(y.shape[axis])
     if m > target:
         sl = [slice(None)] * y.ndim
