@@ -111,7 +111,7 @@ from ..export.audio import OUTPUT_FORMAT_SPECS, opus_input_rate_allowed
 
 APP_NAME_CN = "音乐拉面师傅"
 APP_NAME_EN = "NOODLE STRETCHER"
-APP_VERSION = "v0.1.0"
+APP_VERSION = "v0.2.0"
 ALGORITHM_NAME = "SLCI-TSM 子带局部周期插值时间尺度修正算法"
 SUPPORTED_EXT = {".wav", ".mp3", ".ogg", ".flac", ".m4a"}
 # CPU-only 预编译包由打包runtime hook置1：默认CPU、GPU按钮禁用且不发GPU子进程。

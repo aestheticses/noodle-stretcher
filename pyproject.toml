@@ -8,7 +8,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "noodle-stretcher"
-version = "0.1.0"
+version = "0.2.0"
 description = "音乐拉面师傅 — SLCI-TSM 子带局部周期插值时间尺度修正算法与桌面界面"
 readme = "README.md"
 requires-python = ">=3.10"
