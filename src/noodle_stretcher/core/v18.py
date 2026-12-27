@@ -1509,6 +1509,7 @@ V18_CHUNK_OVERLAP_SECONDS = 0.2
 # （例如 48k/1.2 时约 ±1.5 s）。
 V18_CHUNK_SEARCH_SECONDS = 5.0
 V18_CHUNK_LOUDNESS_FINE_SECONDS = 0.2
+V18_CHUNK_LOUDNESS_HOP_SECONDS = 0.01
 # 峰值内存实测：test.wav 26s(R1.038,pitch+1,8线程)约1.39GB；按工作帧数线性估计。
 # 每块核心/输出工作帧上限2.4M，留出完整输入(1.1GB)和临时输出memmap后仍<6GB。
 V18_CHUNK_WORK_FRAMES = 2_400_000
@@ -1533,7 +1534,7 @@ def _v18_low_loudness_cut(data, lo, hi, fs):
     """在 data[lo:hi] 内找一个低响度剪口。
 
     双声道合并平均功率的 RMS（非 LUFS）：
-      1. 在整个搜索区间上直接滑动 0.2 s 细窗，找功率最低的位置（无粗窗）；
+      1. 在整个搜索区间上按 10 ms hop 离散滑动 0.2 s 细窗，找功率最低的位置；
       2. 在细窗里取离中心最近的跨零边界（双声道中点），找不到就取 |mid| 最小处。
     返回 (cut, fine_db, fine_lo, fine_hi, is_zero_cross)。
     """
@@ -1550,8 +1551,10 @@ def _v18_low_loudness_cut(data, lo, hi, fs):
     np.cumsum(power, out=cs[1:])
     wf = max(1, min(int(round(V18_CHUNK_LOUDNESS_FINE_SECONDS * float(fs))), m))
     if m > wf:
-        fsums = cs[wf:] - cs[:-wf]
-        jf = int(np.argmin(fsums))
+        hop = max(1, int(round(V18_CHUNK_LOUDNESS_HOP_SECONDS * float(fs))))
+        starts = np.arange(0, m - wf + 1, hop, dtype=np.int64)
+        fsums = cs[starts + wf] - cs[starts]
+        jf = int(starts[int(np.argmin(fsums))])
     else:
         jf = 0
     fine_lo = lo + jf
@@ -1780,6 +1783,7 @@ def _process_wav_chunked(data, fs_int, input_fs, n_input, up,
             "chunk_cut_records": cut_records,
             "chunk_search_seconds": float(V18_CHUNK_SEARCH_SECONDS),
             "chunk_min_loudness_window_seconds": float(V18_CHUNK_LOUDNESS_FINE_SECONDS),
+            "chunk_search_hop_seconds": float(V18_CHUNK_LOUDNESS_HOP_SECONDS),
             "chunk_work_frame_budget": int(V18_CHUNK_WORK_FRAMES)}
     if verbose:
         print("[v18] written %s frames=%d fs=%d peak=%.9f chunks=%d" %
@@ -1921,6 +1925,7 @@ def _process_wav_chunked_stream(data, fs_int, input_fs, n_input, up,
             "chunk_cut_records": cut_records,
             "chunk_search_seconds": float(V18_CHUNK_SEARCH_SECONDS),
             "chunk_min_loudness_window_seconds": float(V18_CHUNK_LOUDNESS_FINE_SECONDS),
+            "chunk_search_hop_seconds": float(V18_CHUNK_LOUDNESS_HOP_SECONDS),
             "chunk_work_frame_budget": int(V18_CHUNK_WORK_FRAMES),
             "spool_codec": spool_stats["codec"],
             "spool_block_bytes": spool_stats["block_bytes"],
