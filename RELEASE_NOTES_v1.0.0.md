@@ -27,13 +27,13 @@
   已改为 V1-only；`CHANGELOG.md` 与 `docs/PERFORMANCE.md` 已备齐。
 - 单一 CPU-only onedir 已用 PyInstaller 6.22.3 重建到 `dist\音乐拉面师傅_CPU\`
   （329 文件，280.7 MiB；主 exe 签名前 10,906,150 B，追加 Authenticode 签名后
-  10,908,064 B，最终 SHA256
-  `887f0196b997c5832550a5e39b6d7fe59c219a225710fc62b6cf86e22598e7b3`）。
+  10,907,928 B，最终 SHA256
+  `74570613c911e987f819a4d9b961a7e837d2f3a7da59cd294b8dd7ef4603b9eb`）。
   无参数模拟双击只打开主窗口、无可见控制台；带参数 `--help`/`--version` 与直达/`--backend-v1`
   的 standard/fast FLAC 与源码 API SHA256 相同；`.opus` 输入可处理；Opus/AAC 输出可解码；
   旧标志返回 2。
-- 主 exe 已加**自签名开发者签名**：Subject `CN=NOODLE STRETCHER Developer, O=NOODLE STRETCHER`，
-  指纹 `63E0AA356764A71EA3C13130E453A330CA29FE9F`，Authenticode + SHA-256，无时间戳。
+- 主 exe 已加**自签名开发者签名**：Subject `CN=赵水六`，
+  指纹 `859E6E00156882E3471BF36B6D2B94190B80148E`，Authenticode + SHA-256，无时间戳。
   该证书**不受公共 CA 信任，不会消除 SmartScreen/未知发布者警告**；`Get-AuthenticodeSignature`
   的 `Status` 为 `UnknownError`（证书链终止于不受信任根）但 `SignatureType=Authenticode`
   且 signer 证书可读。仅签自己的主 exe，不签第三方 `_internal` DLL。见 `packaging/SIGNING.md`。

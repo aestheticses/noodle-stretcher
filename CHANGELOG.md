@@ -54,9 +54,9 @@
   命令行 `--help`/`--version`/直达参数以及 `--backend-v1` 的 standard/fast FLAC 与源码
   参考逐字节相同；Opus 输入、Opus/AAC 输出可解码；无参数双击模拟仅出现主窗口、无可见
   控制台窗口；旧标志返回 2。
-- 主 exe 追加**自签开发者 Authenticode 签名**（`CN=NOODLE STRETCHER Developer`，SHA-256，
-  无时间戳；签名后 10,908,064 B，SHA256
-  `887f0196b997c5832550a5e39b6d7fe59c219a225710fc62b6cf86e22598e7b3`）。该证书不受公共
+- 主 exe 追加**自签开发者 Authenticode 签名**（Subject `CN=赵水六`，SHA-256，
+  无时间戳；签名后 10,907,928 B，SHA256
+  `74570613c911e987f819a4d9b961a7e837d2f3a7da59cd294b8dd7ef4603b9eb`）。该证书不受公共
   CA 信任，已明确标注**不会消除 SmartScreen**；私钥不进仓库，见 `packaging/SIGNING.md`。
 
 ### 已知限制

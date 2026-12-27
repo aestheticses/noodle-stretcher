@@ -10,8 +10,8 @@
 已用本机 PyInstaller 6.22.3（仓库外工具目录，未改共享 `.venv`）构建：
 
 - 329 文件 / 280.7 MiB；先在重建后 10,906,150 B 的 exe 上加自签 Authenticode 签名
-  （+2,914 B，签名后 10,908,064 B），最终 SHA256
-  `887f0196b997c5832550a5e39b6d7fe59c219a225710fc62b6cf86e22598e7b3`。
+  （+1,778 B，签名后 10,907,928 B），最终 SHA256
+  `74570613c911e987f819a4d9b961a7e837d2f3a7da59cd294b8dd7ef4603b9eb`。
 - 采用 console 子系统以便命令行正常阻塞/输出；双击无参数时隐藏 console 窗口，从已有
   cmd/PowerShell 无参数启动则不会隐藏用户终端。GUI 启动后端时子进程继承隐藏控制台
   （并带 `NOODLE_STRETCHER_HIDDEN_CHILD=1` 兜底），实测没有新的可见控制台窗口。
@@ -27,8 +27,9 @@ $env:PYTHONPATH = "<PyInstaller 所在目录>"
 `dist\音乐拉面师傅_CPU\` 整个目录，并附根目录 `LICENSE`、`THIRD_PARTY_NOTICES.md`、
 `THIRD_PARTY_SOURCES.md`、`licenses/third_party/`、源码/构建信息与 Release 说明。
 
-**签名在构建之后、压缩之前**：当前 exe 有自签开发者签名（不受公共 CA 信任，不消除
-SmartScreen）；重建会抹掉签名，必须重新应用，步骤/公开证书/备份见 `packaging/SIGNING.md`。
+**签名在构建之后、压缩之前**：当前 exe 有自签开发者签名（Subject `CN=赵水六`，不受公共
+CA 信任，不消除 SmartScreen）；重建会抹掉签名，必须重新应用，步骤/公开证书/备份见
+`packaging/SIGNING.md`。
 不要签 `_internal` 里的第三方组件。
 
 Spec 含 `noodle_stretcher.ui.studio`、`cli_v1`、`core.v1` 及 v17–v20 内部数学库、

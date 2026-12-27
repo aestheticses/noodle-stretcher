@@ -132,11 +132,11 @@ fast `9568c896617ef18977472bda3b7de29a106773120f81221c70b55ba4ed8ff558`。
   `±0.1帧`、全部上升/下降过零点及 fast `0.16`/关闭抖动。
 - 已用本机 PyInstaller 6.22.3 按 `packaging/noodle_stretcher_cpu.spec` 重建为**单一统一 exe**
   `dist\音乐拉面师傅_CPU\音乐拉面师傅_CPU.exe`（329 文件、280.7 MiB；SHA256
-  `887f0196b997c5832550a5e39b6d7fe59c219a225710fc62b6cf86e22598e7b3`）。
+  `74570613c911e987f819a4d9b961a7e837d2f3a7da59cd294b8dd7ef4603b9eb`）。
   无参数（双击模拟）打开 GUI 且不留下可见控制台；带参数 `--help`/`--version` 与直达
   standard/fast FLAC 均通过（与源码参考 SHA256 相同）；Opus 输入、Opus/AAC 输出可解码；
   旧标志返回 2。详见 [docs/CLI.md](docs/CLI.md) 与 `RELEASE_NOTES_v1.0.0.md`。
-- 已附加**自签名开发者 Authenticode 签名**（Subject `CN=NOODLE STRETCHER Developer`，
+- 已附加**自签名开发者 Authenticode 签名**（Subject `CN=赵水六`，
   SHA-256，无时间戳；证书不受公共 CA 信任，因此**不消除 SmartScreen**）。证书、备份与
   重签步骤见 [packaging/SIGNING.md](packaging/SIGNING.md)。
 
