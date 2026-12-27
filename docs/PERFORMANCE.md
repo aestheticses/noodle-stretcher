@@ -120,11 +120,12 @@ V20/V21 的历史优化只当**候选库**，先确认 V1 是否真走到。审�
 
 ## 4. 静态磁盘与界面
 
-- 旧 `docs/`（V20 试听对照 8 MP3+8 MP4、listening.html、旧 V20 波形图等，共 21 个 git
-  文件、约 9.6 MiB）已归档到仓库外 `stretch_design_notes\V0.2_旧试听与图示归档_20261227\`
-  并 `git rm`；README 不再把 V20 当当前版本。仓库 tracked 从 148 files / 12,402,245 B →
-  约 2.48 MB（−80.0%，README/性能文档、UI 修复、统一 CLI 与界面图已计入）。旧试听附件仅作历史
-  资料，不是 V1 交付。
+- 旧 V20 试听（8 MP3+8 MP4、listening.html、旧 V20 波形图等）已归档到仓库外
+  `stretch_design_notes\V0.2_旧试听与图示归档_20261227\`。为发布恢复试听：`docs/audio`
+  更新为 V1 的 8 MP3+8 MP4 + README + previews.json，`docs/listening.html` 与
+  `docs/images/slci_cycle_insert_delete.*` 也改为 V1；约 9.5 MiB。仓库 tracked 从
+  148 files / 12,402,245 B → **154 files / 12,353,981 B（约 12.35 MB，−0.4%）**；
+  此前“−80%”是试听移出期间的临时树，恢复 V1 试听后不再成立。
 - 生成物：删除 `src/noodle_stretcher/gpu/_cpu_tiled_lab_traces` 的 31 个旧实验 trace
   （4,301,208 B）和各 `__pycache__`（小计 960,097 B；都是可再生、未跟踪），两类合计
   5,261,305 B。不删除 `.venv`（本机共享开发环境）。

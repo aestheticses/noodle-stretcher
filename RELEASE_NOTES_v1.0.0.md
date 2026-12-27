@@ -23,8 +23,9 @@
   自动回退到 `F:\DSH\default-workspace\output`；启动前真实可写探测并友好报错；长文件
   状态栏显示第 i/n 块处理中。25:40 MP3（standard、1.2×）为36块，首块约38秒，总耗时约
   22分钟。
-- 旧 V20 试听 demo（当前工作树 9.6 MiB）与旧 GPU 打包模板移出当前树；README、packaging 说明
-  已改为 V1-only；`CHANGELOG.md` 与 `docs/PERFORMANCE.md` 已备齐。
+- 试听更新为 V1 standard：只替换本项目一路，原声/Rubber Band/FFmpeg 保留；试听页文案、
+  封面与周期插删示意图同步更新。旧 V20 试听归档仍在仓库外；README 保持 main 的长文结构，
+  文首加 V1 更新说明并更新实际改动；`CHANGELOG.md` 与 `docs/PERFORMANCE.md` 已同步。
 - 单一 CPU-only onedir 已用 PyInstaller 6.22.3 重建到 `dist\音乐拉面师傅_CPU\`
   （329 文件，280.7 MiB；主 exe 签名前 10,906,150 B，追加 Authenticode 签名后
   10,907,928 B，最终 SHA256

@@ -44,10 +44,11 @@
 - 输出目录默认占位改为“（默认）原始文件夹”。
 
 ### 仓库与文档
-- 重写 README 为面向使用者的入口（统一 exe、GUI/命令行、格式、签名提示），详细算法/API
-  移到 `docs/ALGORITHM.md`，并加入 `docs/ui.png` 界面截图。
-- 旧 V20 试听 demo 的 `docs/audio`、`docs/listening.html`、`docs/images`（21 个 git 文件，
-  ~9.6 MiB）移出当前树并归档到仓库外历史目录，释放工作树占用。
+- 恢复 README 为 GitHub main 的长文结构（算法/操作/限制章节顺序保留），文首加入简洁的
+  “2026-12-27 更新说明”；更新算法、V1 统一入口、限制等实际变化。
+- 试听更新为 V1：`docs/audio` 只替换本项目一路（V1 standard CPU，87活动带），其余
+  原声/Rubber Band/FFmpeg 不变；`docs/listening.html` 标签、封面与
+  `docs/images/slci_cycle_insert_delete.*` 示意图同步改到 V1，并修正 Pop 原声元数据帧数。
 - 删除旧 GPU 打包模板与无用 runtime hook；补齐 `docs/PERFORMANCE.md`、本 changelog、
   `RELEASE_NOTES_v1.0.0.md`；README/packaging 说明改为 V1-only 真实入口。
 - 60 项测试通过（含真实 offscreen QProcess 界面测试与统一入口/命令行测试）。
@@ -69,4 +70,4 @@
 
 ## 0.1.0 — 2026-12-25
 
-初始公开版本（历史上游记录见仓库 git 标签/Release）。其 V20 试听材料已随 V1 发布移出当前树。
+初始公开版本（历史上游记录见仓库 git 标签/Release）。其 V20 试听已归档，当前树为 V1 试听。
