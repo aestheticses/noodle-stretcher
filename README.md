@@ -57,7 +57,7 @@ V1 先把每个声道通过 **FFT 分成许多细频段**（standard 为 87 条�
 
 ![V1：插入完整自然周期与跳过整周期示意](docs/images/slci_cycle_insert_delete.svg)
 
-*上为λ>1在过零点后原样插入一个完整自然周期；下为λ<1跳过完整自然周期。图为自然周期操作示意，非真实录音波形；PNG版见[这里](docs/images/slci_cycle_insert_delete.png)。*
+*左为 λ>1 在过零点后原样插入一个完整自然周期；右为 λ<1 跳过完整自然周期。图为结构示意，非真实录音波形；PNG 版见[这里](docs/images/slci_cycle_insert_delete.png)。*
 
 ### 1. 先决定“核心倍率”λ：时长 R 与音高 p 怎样一起工作
 
