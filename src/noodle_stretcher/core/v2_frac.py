@@ -54,6 +54,10 @@ V2_FRAC_FADE = os.environ.get("V2_FRAC_FADE", "1") == "1"
 # 自然周期与零交叉位置量化到 1/16 个原采样点：p = n + k/16。
 # 相位表默认只需 16 个相位；这不是四舍五入到整数周期。
 V2_FRAC_PERIOD_DENOM = 16
+# V1 的 planner 优化移植：按小块把 numpy 数组转成 Python list，避免每条
+# 线程同时持有整带数百万个 Python 标量；base 项在块内预先算好，循环里
+# 不再重复做 T_over_N*a - a。
+V2_FRAC_PLAN_CHUNK = 4096
 
 
 # ---------------------------------------------------------------------------
@@ -349,9 +353,6 @@ def plan_events_frac_v2(x, target_frames, dither_seed=None, profile=None,
         dither = np.zeros(m, dtype=np.float64)
     plan["dither_frames"] = dither
 
-    a_list_py = anchors.tolist()
-    p_list_py = periods.tolist()
-    d_list_py = dither.tolist()
     gs_py = gap_starts.tolist()
     ge_py = gap_ends.tolist()
     T_over_N = T / float(N)
@@ -362,30 +363,39 @@ def plan_events_frac_v2(x, target_frames, dither_seed=None, profile=None,
         extra = 0.0          # 已插入的额外输出帧数（浮点：副本 p 之和 + 整数补零）
         inserted = 0.0       # 仅副本 p 之和
         gi = 0
-        for a, p, d in zip(a_list_py, p_list_py, d_list_py):
-            while gi < ng and gs_py[gi] < a:
-                e_gap = ge_py[gi]
-                err_end = td_over_N * e_gap - extra
-                if err_end > 0.0:
-                    zc = int(math.ceil(err_end))
-                    gap_zero[gi] = zc
-                    extra += float(zc)
-                gi += 1
-            err = T_over_N * a - a - extra + d
-            k = 0
-            if rule == "zero_sign":
-                while err > 0.0:
-                    k += 1
-                    extra += p
-                    inserted += p
-                    err -= p
-            else:
-                while 2.0 * err > p:
-                    k += 1
-                    extra += p
-                    inserted += p
-                    err -= p
-            counts_py.append(k)
+        for start in range(0, m, V2_FRAC_PLAN_CHUNK):
+            stop = min(start + V2_FRAC_PLAN_CHUNK, m)
+            a_chunk = anchors[start:stop].tolist()
+            # 与原来的 T_over_N * a - a 逐步同式；先向量化算出基项，
+            # 内层循环只做 base - extra + d。
+            base_chunk = (T_over_N * anchors[start:stop]
+                          - anchors[start:stop]).tolist()
+            p_chunk = periods[start:stop].tolist()
+            d_chunk = dither[start:stop].tolist()
+            for a, base, p, d in zip(a_chunk, base_chunk, p_chunk, d_chunk):
+                while gi < ng and gs_py[gi] < a:
+                    e_gap = ge_py[gi]
+                    err_end = td_over_N * e_gap - extra
+                    if err_end > 0.0:
+                        zc = int(math.ceil(err_end))
+                        gap_zero[gi] = zc
+                        extra += float(zc)
+                    gi += 1
+                err = base - extra + d
+                k = 0
+                if rule == "zero_sign":
+                    while err > 0.0:
+                        k += 1
+                        extra += p
+                        inserted += p
+                        err -= p
+                else:
+                    while 2.0 * err > p:
+                        k += 1
+                        extra += p
+                        inserted += p
+                        err -= p
+                counts_py.append(k)
         while gi < ng:
             e_gap = ge_py[gi]
             err_end = td_over_N * e_gap - extra
@@ -420,31 +430,40 @@ def plan_events_frac_v2(x, target_frames, dither_seed=None, profile=None,
     i = 0
     gi = 0
     while i < m:
-        a = a_list_py[i]
-        p = p_list_py[i]
-        d = d_list_py[i]
-        if ng:
-            while gi < ng and gs_py[gi] < a:
-                e_gap = ge_py[gi]
-                err_end = td_over_N * e_gap + removed_total
-                if err_end < 0.0:
-                    dlen = int(math.floor(-err_end + 0.5))
-                    if dlen > 0:
-                        dlen = min(ge_py[gi] - gs_py[gi], dlen)
+        stop = min(i + V2_FRAC_PLAN_CHUNK, m)
+        a_chunk = anchors[i:stop].tolist()
+        base_chunk = (td_over_N * anchors[i:stop]).tolist()
+        p_chunk = periods[i:stop].tolist()
+        d_chunk = dither[i:stop].tolist()
+        j = 0
+        nj = len(a_chunk)
+        while j < nj:
+            a = a_chunk[j]
+            p = p_chunk[j]
+            d = d_chunk[j]
+            if ng:
+                while gi < ng and gs_py[gi] < a:
+                    e_gap = ge_py[gi]
+                    err_end = td_over_N * e_gap + removed_total
+                    if err_end < 0.0:
+                        dlen = int(math.floor(-err_end + 0.5))
                         if dlen > 0:
-                            gap_delete_start[gi] = e_gap - dlen
-                            gap_delete_len[gi] = dlen
-                            removed_total += float(dlen)
-                gi += 1
-        err = td_over_N * a + removed_total + d
-        skip_now = (err < 0.0) if rule == "zero_sign" else (2.0 * err < -p)
-        if skip_now:
-            skip[i] = True
-            skip_count += 1
-            removed_total += p
-            i += 2
-        else:
-            i += 1
+                            dlen = min(ge_py[gi] - gs_py[gi], dlen)
+                            if dlen > 0:
+                                gap_delete_start[gi] = e_gap - dlen
+                                gap_delete_len[gi] = dlen
+                                removed_total += float(dlen)
+                    gi += 1
+            err = base_chunk[j] + removed_total + d
+            skip_now = (err < 0.0) if rule == "zero_sign" else (2.0 * err < -p)
+            if skip_now:
+                skip[i + j] = True
+                skip_count += 1
+                removed_total += p
+                j += 2
+            else:
+                j += 1
+        i += j
     while gi < ng:
         e_gap = ge_py[gi]
         err_end = td_over_N * e_gap + removed_total
@@ -500,6 +519,10 @@ def _build_mapping(plan, fade_enabled=None):
     events.sort(key=lambda e: (e[0], e[1]))
 
     q = np.full(T, np.nan, dtype=np.float32)
+    # One float32 index ramp per band instead of np.arange() per natural
+    # segment / inserted cycle (events are dense: millions of tiny ranges
+    # otherwise dominate the mapping step).
+    n_all = np.arange(T, dtype=np.float32)
     out_pos = 0.0
     src_pos = 0.0
     fades = []
@@ -510,8 +533,8 @@ def _build_mapping(plan, fade_enabled=None):
         n0 = int(math.ceil(o0))
         n1 = min(T, int(math.ceil(o1)))
         if n1 > n0:
-            n = np.arange(n0, n1, dtype=np.float32)
-            q[n0:n1] = (n - np.float32(o0 - s0)).astype(np.float32, copy=False)
+            np.subtract(n_all[n0:n1], np.float32(o0 - s0),
+                        out=q[n0:n1])
         return o1
 
     for idx, (pos, kind, p, count) in enumerate(events):
@@ -528,9 +551,9 @@ def _build_mapping(plan, fade_enabled=None):
             n0 = int(math.ceil(o0))
             n1 = min(T, int(math.ceil(o1)))
             if n1 > n0:
-                n = np.arange(n0, n1, dtype=np.float32)
-                q[n0:n1] = (np.float32(pos) + (n - np.float32(o0))
-                            ).astype(np.float32, copy=False)
+                seg = q[n0:n1]
+                np.subtract(n_all[n0:n1], np.float32(o0), out=seg)
+                np.add(seg, np.float32(pos), out=seg)
             out_pos = o1
             if fade_enabled:
                 F = max(1, int(round(p / 4.0)))
@@ -579,6 +602,7 @@ def _build_delete_mapping(plan, fade_enabled):
             merged.append((float(z), float(e)))
 
     q = np.full(T, np.nan, dtype=np.float32)
+    n_all = np.arange(T, dtype=np.float32)
     fades = []
     out_pos = 0.0
     src_pos = 0.0
@@ -588,9 +612,9 @@ def _build_delete_mapping(plan, fade_enabled):
         n0 = int(math.ceil(o0))
         n1 = min(T, int(math.ceil(o1)))
         if n1 > n0:
-            n = np.arange(n0, n1, dtype=np.float32)
-            q[n0:n1] = (np.float32(s0) + (n - np.float32(o0))
-                        ).astype(np.float32, copy=False)
+            seg = q[n0:n1]
+            np.subtract(n_all[n0:n1], np.float32(o0), out=seg)
+            np.add(seg, np.float32(s0), out=seg)
         return o1
 
     for idx, (z, e) in enumerate(merged):
