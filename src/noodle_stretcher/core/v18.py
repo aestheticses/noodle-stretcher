@@ -1503,11 +1503,11 @@ def stretch_signal_v18_components(data, fs, target_frames, verbose=False):
 
 V18_CHUNK_SECONDS = 40.0
 V18_CHUNK_OVERLAP_SECONDS = 0.2
-# 长文件外层分段：不再固定落在标称时间点，而是在标称点 ±5 s 内找最低响度
-# 的短窗作为剪口（1 s 粗窗 → 0.2 s 细窗 → 最近过零点）。实际搜索半宽还会被
-# V18_CHUNK_WORK_FRAMES 的工作帧预算夹紧（例如 48k/1.2 时约 ±1.5 s）。
+# 长文件外层分段：不再固定落在标称时间点，而是在标称点 ±5 s 内直接找
+# 0.2 s 细窗的最低响度剪口（无粗窗），再取细窗内最近的过零点。
+# 实际搜索半宽还会被 V18_CHUNK_WORK_FRAMES 的工作帧预算夹紧
+# （例如 48k/1.2 时约 ±1.5 s）。
 V18_CHUNK_SEARCH_SECONDS = 5.0
-V18_CHUNK_LOUDNESS_COARSE_SECONDS = 1.0
 V18_CHUNK_LOUDNESS_FINE_SECONDS = 0.2
 # 峰值内存实测：test.wav 26s(R1.038,pitch+1,8线程)约1.39GB；按工作帧数线性估计。
 # 每块核心/输出工作帧上限2.4M，留出完整输入(1.1GB)和临时输出memmap后仍<6GB。
@@ -1533,9 +1533,8 @@ def _v18_low_loudness_cut(data, lo, hi, fs):
     """在 data[lo:hi] 内找一个低响度剪口。
 
     双声道合并平均功率的 RMS（非 LUFS）：
-      1. 1 s 滑动粗窗里找最低功率；
-      2. 粗窗内用 0.2 s 细窗找最低功率；
-      3. 在细窗里取离中心最近的跨零边界（双声道中点），找不到就取 |mid| 最小处。
+      1. 在整个搜索区间上直接滑动 0.2 s 细窗，找功率最低的位置（无粗窗）；
+      2. 在细窗里取离中心最近的跨零边界（双声道中点），找不到就取 |mid| 最小处。
     返回 (cut, fine_db, fine_lo, fine_hi, is_zero_cross)。
     """
     lo = max(0, int(lo))
@@ -1549,19 +1548,12 @@ def _v18_low_loudness_cut(data, lo, hi, fs):
     cs = np.empty(m + 1, dtype=np.float64)
     cs[0] = 0.0
     np.cumsum(power, out=cs[1:])
-    wc = max(1, min(int(round(V18_CHUNK_LOUDNESS_COARSE_SECONDS * float(fs))), m))
-    if m > wc:
-        sums = cs[wc:] - cs[:-wc]
-        jc = int(np.argmin(sums))
-        c0, c1 = jc, jc + wc
+    wf = max(1, min(int(round(V18_CHUNK_LOUDNESS_FINE_SECONDS * float(fs))), m))
+    if m > wf:
+        fsums = cs[wf:] - cs[:-wf]
+        jf = int(np.argmin(fsums))
     else:
-        c0, c1 = 0, m
-    wf = max(1, min(int(round(V18_CHUNK_LOUDNESS_FINE_SECONDS * float(fs))), c1 - c0))
-    if c1 - c0 > wf:
-        fsums = cs[c0 + wf:c1 + 1] - cs[c0:c1 + 1 - wf]
-        jf = c0 + int(np.argmin(fsums))
-    else:
-        jf = c0
+        jf = 0
     fine_lo = lo + jf
     fine_hi = fine_lo + wf
     fine_db = 10.0 * math.log10(max((cs[jf + wf] - cs[jf]) / float(wf), 1e-30))
