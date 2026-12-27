@@ -183,6 +183,30 @@ def human_size(n: int) -> str:
 
 
 DISK_SPACE_MARGIN = 1.10
+# 默认输出目录优先取源文件所在目录。本机受控环境拒绝 Python/重建 exe 写用户
+# Music 等目录，此时用用户确认过的工作区 output 作为可写回退。
+V1_FALLBACK_OUTPUT_DIR = Path(os.environ.get(
+    "NOODLE_STRETCHER_FALLBACK_OUTPUT",
+    r"F:\DSH\default-workspace\output"))
+
+
+def _directory_is_writable(path: Path) -> bool:
+    """用一次真实创建/删除探针判断目录可写；不走 tempfile 的重试循环。"""
+    try:
+        if not path.is_dir():
+            return False
+        probe = path / f".noodle_write_probe_{os.getpid()}_{time.monotonic_ns()}"
+        with open(probe, "xb"):
+            pass
+        try:
+            probe.unlink()
+        except OSError:
+            pass
+        return True
+    except OSError:
+        return False
+
+
 # V1/v18 长输入分块参数（与 core/v18.py 的 V18_CHUNK_* 保持一致；仅用于磁盘预估算）。
 V1_CHUNK_SECONDS = 45.0
 V1_CHUNK_OVERLAP_SECONDS = 2.0
@@ -1293,6 +1317,9 @@ class StretchStudioWindow(QWidget):
         self._disk_info = None
         self._opus_available = True
         self._run_tmp_before = set()
+        self._output_auto = True
+        self._auto_output_fallback = False
+        self._run_chunk_total = 0
         self._elapsed = QElapsedTimer()
         self._elapsed.start()
         # 果冻动画状态（启动时抓整窗截图，晃动期间隐藏真实控件，仅映射“中断”点击区）。
@@ -1655,8 +1682,10 @@ class StretchStudioWindow(QWidget):
         self.output_edit.setObjectName("outputEdit")
         self.output_edit.setFont(font("Microsoft YaHei UI", 10.5))
         self.output_edit.setFixedHeight(36)
-        self.output_edit.setText(str(Path.home() / "Music" / "StretchStudio"))
-        self.output_edit.setToolTip("处理结果的写入目录；不存在时会在编辑完成或点击开始时当场创建")
+        self.output_edit.setPlaceholderText("默认：源文件旁边；已添加的第一个源目录不可写时回退到工作区 output")
+        self.output_edit.setToolTip(
+            "默认写入源文件所在目录；源目录不可写时自动回退到 "
+            f"{V1_FALLBACK_OUTPUT_DIR}。也可输入或点“浏览…”指定其他可写目录。")
         self.output_edit.editingFinished.connect(self._on_output_edited)
         lay.addWidget(self.output_edit, 1)
         self.browse_btn = BiButton("浏览…", "BROWSE")
@@ -2138,6 +2167,26 @@ class StretchStudioWindow(QWidget):
             self._refresh_jelly_status_snapshot()
 
     # ------------------------------------------------------------------ files
+    def _apply_auto_output_dir(self):
+        """默认输出跟着第一个源文件的目录；源目录不可写时回退到可写工作区。"""
+        self._auto_output_fallback = False
+        if not self._output_auto:
+            return
+        if not self._rows:
+            self.output_edit.clear()
+            return
+        src_dir = self._rows[0].path.parent
+        if _directory_is_writable(src_dir):
+            self.output_edit.setText(str(src_dir))
+            return
+        fallback = V1_FALLBACK_OUTPUT_DIR
+        try:
+            fallback.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            pass
+        self.output_edit.setText(str(fallback))
+        self._auto_output_fallback = True
+
     def pick_files(self):
         if self._running:
             return
@@ -2189,11 +2238,18 @@ class StretchStudioWindow(QWidget):
             self.file_list.scrollToTop()
         self.file_list.refresh_item_widths()
         self._renumber_rows()
+        if added and self._output_auto:
+            self._apply_auto_output_dir()
         self._on_selection_changed()
         self._update_buttons()
         self._refresh_target_text()
         if added:
-            self._set_status(f"已添加 {added} 个文件  ·  就绪", "muted")
+            if self._output_auto and self._auto_output_fallback:
+                self._set_status(
+                    f"已添加 {added} 个文件  ·  源目录不可写，输出已回退到 "
+                    f"{self.output_edit.text()}", "warn")
+            else:
+                self._set_status(f"已添加 {added} 个文件  ·  就绪", "muted")
         elif skipped:
             self._set_status("没有添加新文件（重复或不支持的格式）", "warn")
         else:
@@ -2222,6 +2278,12 @@ class StretchStudioWindow(QWidget):
             if isinstance(w, AudioRow):
                 self._rows.append(w)
         self._renumber_rows()
+        if self._output_auto:
+            if self._rows:
+                self._apply_auto_output_dir()
+            else:
+                self.output_edit.clear()
+                self._auto_output_fallback = False
         self._on_selection_changed()
         self._update_buttons()
         self._refresh_target_text()
@@ -2235,6 +2297,9 @@ class StretchStudioWindow(QWidget):
         self.file_list.clear()
         self._rows = []
         self._renumber_rows()
+        if self._output_auto:
+            self.output_edit.clear()
+            self._auto_output_fallback = False
         self._on_selection_changed()
         self._update_buttons()
         self._refresh_target_text()
@@ -2378,6 +2443,8 @@ class StretchStudioWindow(QWidget):
             self._disk_guard_message = ""
             if free is not None:
                 msg = f"预估文件大小：添加音频后计算  ·  目标文件夹可用空间 {human_size(free)}"
+            elif not out_text:
+                msg = "预估文件大小：添加音频后计算  ·  默认输出到源文件旁边（不可写时回退）"
             else:
                 msg = "预估文件大小：添加音频后计算  ·  目标文件夹不可用"
             self.disk_label.setStyleSheet(f"color:{C_MUTED}; padding-left:22px;")
@@ -2524,6 +2591,7 @@ class StretchStudioWindow(QWidget):
             if announce:
                 self._set_status("请先指定输出目录", "warn")
             return None
+        out = Path(text)
         try:
             out = Path(os.path.expandvars(os.path.expanduser(text)))
             existed = out.exists()
@@ -2531,13 +2599,19 @@ class StretchStudioWindow(QWidget):
             if not out.is_dir():
                 raise NotADirectoryError(str(out))
             out = out.resolve()
+            if not _directory_is_writable(out):
+                if announce:
+                    self._set_status(
+                        f"输出目录不可写：{out}。请点“浏览…”换一个可写目录。", "error")
+                return None
             self.output_edit.setText(str(out))
             if announce and not existed:
                 self._set_status(f"已创建输出目录  ·  {out}", "ok")
             return out
         except PermissionError:
             if announce:
-                self._set_status("输出目录无法写入：当前进程权限受限（或被沙盒降权）。请改用独立 exe 从普通桌面启动，或换到当前进程可写目录", "error")
+                self._set_status(
+                    f"输出目录不可写：{out}。请点“浏览…”换一个可写目录。", "error")
             return None
         except Exception:
             if announce:
@@ -2545,9 +2619,15 @@ class StretchStudioWindow(QWidget):
             return None
 
     def _on_output_edited(self):
-        if not self._running:
-            self._ensure_output_dir(announce=True)
-            self._refresh_disk_estimate()
+        if self._running:
+            return
+        if self.output_edit.text().strip():
+            self._output_auto = False
+        else:
+            self._output_auto = True
+            self._apply_auto_output_dir()
+        self._ensure_output_dir(announce=True)
+        self._refresh_disk_estimate()
 
     def choose_output_dir(self):
         if self._running:
@@ -2556,6 +2636,7 @@ class StretchStudioWindow(QWidget):
         d = QFileDialog.getExistingDirectory(self, "选择输出目录", start)
         if d:
             self.output_edit.setText(str(Path(d)))
+            self._output_auto = False
             if self._ensure_output_dir(announce=False) is not None:
                 self._set_status(f"输出目录已就绪  ·  {self.output_edit.text()}", "muted")
                 self._refresh_disk_estimate()
@@ -2623,10 +2704,17 @@ class StretchStudioWindow(QWidget):
                                 p.name.startswith(".noodle_v21_stream_"))
         }
         # 临时目录也放在输出文件夹（M4A解码用），运行结束后统一清理。
-        self._tempdir = tempfile.TemporaryDirectory(prefix="noodle_stretcher_",
-                                                    dir=str(self._output_dir))
+        try:
+            self._tempdir = tempfile.TemporaryDirectory(prefix="noodle_stretcher_",
+                                                        dir=str(self._output_dir))
+        except OSError as exc:
+            self._tempdir = None
+            self._set_status(
+                f"无法在输出目录创建临时目录：{exc}。请点“浏览…”换一个可写目录。", "error")
+            return
         self._progress_fraction = 0.0
         self._log_buf = ""
+        self._run_chunk_total = 0
         self.progress_bar.set_progress(0.0)
         self._set_running(True)
         self._start_next_file()
@@ -2655,6 +2743,7 @@ class StretchStudioWindow(QWidget):
         self._set_status(f"正在处理 {self._queue_index + 1} / {total}  ·  {row.path.name}", "running")
         self._log_tail = ""
         self._log_buf = ""
+        self._run_chunk_total = 0
         self._run_engine = "v1"
         self._set_file_progress(0.04)
         src = row.path
@@ -2730,13 +2819,19 @@ class StretchStudioWindow(QWidget):
             return
         low = s.lower()
         if low.startswith("[v18] chunked plan"):
+            mc = re.search(r"chunks=(\d+)", low)
+            if mc:
+                self._run_chunk_total = max(1, int(mc.group(1)))
+                self._set_chunk_status(0, self._run_chunk_total)
             self._set_file_progress(0.03)
             return
         m = re.match(r"\[v18\] chunk (\d+)/(\d+) done", low)
         if m:
             i = int(m.group(1))
             n = max(1, int(m.group(2)))
+            self._run_chunk_total = n
             self._set_file_progress(0.05 + 0.80 * i / n)
+            self._set_chunk_status(i, n)
             return
         if low.startswith("[v18] plan "):
             self._set_file_progress(0.08)
@@ -2753,6 +2848,21 @@ class StretchStudioWindow(QWidget):
         if low.startswith("[v18] written "):
             self._set_file_progress(0.985)
             return
+
+    def _set_chunk_status(self, done: int, total: int):
+        """长文件每完成一块（约35s）刷新状态，让用户看见进度而不是“卡住”。"""
+        if not self._queue:
+            return
+        idx = min(self._queue_index, len(self._queue) - 1)
+        name = self._queue[idx].path.name
+        if done >= total:
+            self._set_status(
+                f"正在处理 {idx + 1} / {len(self._queue)}  ·  {name}  ·  分块 {total}/{total} 完成，收尾",
+                "running")
+        else:
+            self._set_status(
+                f"正在处理 {idx + 1} / {len(self._queue)}  ·  {name}  ·  第 {done + 1}/{total} 块处理中",
+                "running")
 
     def _set_file_progress(self, stage_fraction: float):
         total = len(self._queue)

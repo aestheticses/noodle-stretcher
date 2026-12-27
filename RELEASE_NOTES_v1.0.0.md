@@ -12,11 +12,15 @@
   Windows 进程树峰值工作集分别 −29.1%/−29.1%，累计 CPU −27.8%/−30.5%，提交内存
   −13.2%/−12.2%。测量方法/原始表见 `docs/PERFORMANCE.md`。
 - 输出 PCM 逐样本不变：standard/test 与 fast/test 每次输出 SHA256 与基线相同（各 9 次）。
-- 界面只接 V1，真实 QProcess 端到端测试（FLAC/Opus/AAC、取消失败清理等）；全量 **50 tests OK**。
+- 界面只接 V1，真实 QProcess 端到端测试（FLAC/Opus/AAC、取消失败清理等）；全量 **53 tests OK**。
+- 修复默认输出写入受限目录导致点击开始“未响应”：默认输出在源文件旁边，源目录不可写时
+  自动回退到 `F:\DSH\default-workspace\output`；启动前真实可写探测并友好报错；长文件
+  状态栏显示第 i/n 块处理中。21:40 MP3（standard、1.2×）为36块，首块约38秒，总耗时约
+  20分钟以上。
 - 旧 V20 试听 demo（当前工作树 9.6 MiB）与旧 GPU 打包模板移出当前树；README、packaging 说明
   已改为 V1-only；`CHANGELOG.md` 与 `docs/PERFORMANCE.md` 已备齐。
 - CPU-only onedir 已用 PyInstaller 6.22.3 重建到 `dist\音乐拉面师傅_CPU\`（329 文件，
-  280.7 MiB；主 exe 10,899,220 B，SHA256 `ae9d5a33dbccc603136ed1dba8bf1648071ef3fe64e63db0da84496c94dabeb7`）。
+  280.7 MiB；主 exe 10,901,385 B，SHA256 `7c6c526988f5176e863e8dc9bdedab097f09f6874f36bdda6f82b1c4dad182dd`）。
   exe 实跑 `--backend-v1` standard/fast FLAC 与源码 API 的 SHA256 相同；Opus/AAC 解码
   28,800 帧/48 kHz/2ch；旧标志返回 2；offscreen GUI 启动 8 s 存活。
 

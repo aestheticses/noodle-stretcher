@@ -29,13 +29,17 @@
 - CLI 移除 `--backend`、`--backend-v20`、`--backend-lab`、`--export-audio`；未知 `--…` 返回 2。
 - 修复强制取消时 `.noodle_v21_stream_*.f32` / `.noodle_v20_*.f32` 临时 spool 残留：
   按运行前快照只删本次新增文件，正常/失败/取消都清理；预置旧文件保留。
+- 修复点击开始“未响应”：默认输出改为源文件旁边；源目录不可写时自动回退到
+  `F:\DSH\default-workspace\output` 并显示提示。启动前增加真实可写探针，不可写目录明确
+  报错，不再进入 `tempfile` 的 PermissionError 10000 次重试空转。长文件状态栏显示
+  “第 i/n 块处理中”（21:40 的 MP3 为36块，首块约38秒）。新增 3 项针对性界面测试。
 
 ### 仓库与文档
 - 旧 V20 试听 demo 的 `docs/audio`、`docs/listening.html`、`docs/images`（21 个 git 文件，
   ~9.6 MiB）移出当前树并归档到仓库外历史目录，释放工作树占用。
 - 删除旧 GPU 打包模板与无用 runtime hook；补齐 `docs/PERFORMANCE.md`、本 changelog、
   `RELEASE_NOTES_v1.0.0.md`；README/packaging 说明改为 V1-only 真实入口。
-- 50 项测试通过（含真实 offscreen QProcess 界面测试 7 项）。
+- 53 项测试通过（含真实 offscreen QProcess 界面测试 10 项）。
 - 用本地 PyInstaller 6.22.3 重建 CPU-only onedir（280.7 MiB）；exe `--backend-v1` 的
   standard/fast FLAC 与源码输出逐字节相同，Opus/AAC 可解码，旧标志返回 2，offscreen GUI
   启动保持存活。

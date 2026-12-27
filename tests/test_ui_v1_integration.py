@@ -12,6 +12,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 # 必须在 import PySide6 / studio 之前设定：offscreen 且关闭启动时的果冻动画。
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -247,6 +248,9 @@ class UiV1IntegrationTest(unittest.TestCase):
                     p.name not in pre_names for p in out.iterdir()),
                 60.0)
             self.assertTrue(saw_spool, "50s fast 未进入 chunked spool 路径")
+            self.assertTrue(_pump(self.app, lambda: w._run_chunk_total > 0, 5.0),
+                            "界面没有收到分块进度")
+            self.assertIn("块处理中", w.status_label._full)
             self.assertTrue(w._running)
             w.interrupt_processing()
             self.assertTrue(_pump(self.app, lambda: not w._running, 60.0),
@@ -260,6 +264,74 @@ class UiV1IntegrationTest(unittest.TestCase):
                              sorted(pre_names))
             self.assertEqual(pre.read_bytes(), b"keep-me")
             self.assertEqual(pre_stream.read_bytes(), b"keep-me-too")
+        finally:
+            self._close(w)
+
+    # ------------------------------------------------------------------ output
+    def test_08_default_output_is_next_to_source(self):
+        srcdir = self.tmpdir / "auto_src"
+        srcdir.mkdir(exist_ok=True)
+        src = srcdir / "auto_tone.wav"
+        _make_tone(src, 0.3)
+        w = StretchStudioWindow()
+        try:
+            self.assertTrue(w._output_auto)
+            self.assertEqual(w.output_edit.text(), "")
+            w.add_files([str(src)])
+            self.assertEqual(Path(w.output_edit.text()), srcdir)
+            self.assertFalse(w._auto_output_fallback)
+            w.quality_combo.setCurrentIndex(w.quality_combo.findData("fast"))
+            w.start_processing()
+            self.assertTrue(_pump(self.app, lambda: not w._running, 120.0))
+            self.assertEqual((w._done, w._failed), (1, []))
+            outs = list(srcdir.glob("auto_tone_V1fast_*.flac"))
+            self.assertEqual(len(outs), 1)
+            self.assertEqual(list(srcdir.glob(".noodle*")), [])
+        finally:
+            self._close(w)
+            for p in srcdir.glob("auto_tone_V1fast_*.flac"):
+                p.unlink()
+
+    def test_09_auto_output_falls_back_when_source_unwritable(self):
+        srcdir = self.tmpdir / "auto_blocked_src"
+        srcdir.mkdir(exist_ok=True)
+        src = srcdir / "blocked_tone.wav"
+        _make_tone(src, 0.3)
+        fallback = self.tmpdir / "auto_fallback_out"
+        w = StretchStudioWindow()
+        try:
+            with patch.object(
+                    studio, "_directory_is_writable",
+                    side_effect=lambda p: Path(p).resolve() == fallback.resolve()), \
+                    patch.object(studio, "V1_FALLBACK_OUTPUT_DIR", fallback):
+                w.add_files([str(src)])
+                self.assertTrue(w._output_auto)
+                self.assertTrue(w._auto_output_fallback)
+                self.assertEqual(Path(w.output_edit.text()).resolve(), fallback.resolve())
+            self.assertIn("源目录不可写", w.status_label._full)
+            self.assertIn("回退", w.status_label._full)
+            self.assertTrue(fallback.is_dir())
+        finally:
+            self._close(w)
+
+    def test_10_unwritable_output_rejected_without_tempdir_hang(self):
+        out = self.tmpdir / "blocked_out"
+        out.mkdir(exist_ok=True)
+        w = StretchStudioWindow()
+        try:
+            with patch.object(studio, "_directory_is_writable", return_value=False), \
+                    patch.object(studio.tempfile, "TemporaryDirectory",
+                                 side_effect=AssertionError("unwritable output must not enter tempfile retry")):
+                w.output_edit.setText(str(out))
+                w._on_output_edited()
+                self.assertIn("输出目录不可写", w.status_label._full)
+                w.add_files([str(self.wav)])
+                self.assertFalse(w._output_auto)
+                w.start_processing()
+                self.assertFalse(w._running)
+                self.assertIsNone(w._process)
+                self.assertIsNone(w._tempdir)
+                self.assertIn("输出目录不可写", w.status_label._full)
         finally:
             self._close(w)
 
