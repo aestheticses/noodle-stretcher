@@ -255,7 +255,7 @@ def stretch_signal_v19_components(data, fs, target_frames, verbose=False, edges=
                                     downsample_core=False,
                                     shared_zone_acc=False):
     """双声道联合的 H46 分带→V19→cleanup/逐带能量→整声道 EQ。"""
-    data = np.ascontiguousarray(data, dtype=np.float32)
+    data = np.ascontiguousarray(data, dtype=np.float16)
     if data.ndim != 2:
         raise ValueError("data must be 2-D")
     N, nc = data.shape
@@ -281,7 +281,7 @@ def stretch_signal_v19_components(data, fs, target_frames, verbose=False, edges=
     nyq = float(fs) / 2.0
     Xs = []
     zprevs = []
-    low_out = np.empty((T, nc), dtype=np.float32)
+    low_out = np.empty((T, nc), dtype=np.float16)
     for ch in range(nc):
         xch = data[:, ch]
         X = _sfft.rfft(xch, n=nfft)
@@ -289,7 +289,7 @@ def stretch_signal_v19_components(data, fs, target_frames, verbose=False, edges=
         zp = _sfft.irfft(X * h, n=nfft)[:N]
         Xs.append(X)
         zprevs.append(zp)
-        low = xch - zp
+        low = (xch - zp).astype(np.float16)
         low_out[:, ch] = v17._resample_linear(low, T)
         del h, low
     acc = np.zeros((T, nc), dtype=np.float32)
@@ -298,14 +298,14 @@ def stretch_signal_v19_components(data, fs, target_frames, verbose=False, edges=
     for k in range(1, last):
         if k + 1 < last:
             h = v17._highpass_mask(freqs, edges[k + 1], df, nyq, widths[k + 1])
-            bands = np.empty((N, nc), dtype=np.float32)
+            bands = np.empty((N, nc), dtype=np.float16)
             for ch in range(nc):
                 zn = _sfft.irfft(Xs[ch] * h, n=nfft)[:N]
                 bands[:, ch] = zprevs[ch] - zn
                 zprevs[ch] = zn
             del h
         else:
-            bands = np.column_stack(zprevs)
+            bands = np.column_stack(zprevs).astype(np.float16)
             zprevs = []
         if np.any(bands != 0.0):
             y = stretch_band_v19_joint(bands, fs, T, edges[k], edges[k + 1])
@@ -313,7 +313,7 @@ def stretch_signal_v19_components(data, fs, target_frames, verbose=False, edges=
                 in_power = float(np.sum(np.square(bands[:, ch], dtype=np.float32),
                                         dtype=np.float64) / max(1, N))
                 cleaned, _ = v18._fft_cleanup_cpu_cached(
-                    y[:, ch].astype(np.float32), edges[k], edges[k + 1],
+                    y[:, ch], edges[k], edges[k + 1],
                     fs, cleanup_cache)
                 yclean = cleaned.astype(np.float32, copy=False)
                 out_power = float(np.sum(
@@ -333,7 +333,7 @@ def stretch_signal_v19_components(data, fs, target_frames, verbose=False, edges=
             print("[v19] band %d/%d done %.1fs"
                   % (k, last - 1, time.perf_counter() - t0),
                   file=sys.stderr, flush=True)
-    high = np.empty_like(acc)
+    high = np.empty((T, nc), dtype=np.float16)
     for ch in range(nc):
         rms_in = _rms_f32(data[:, ch])
         rms_raw = _rms_f32(acc[:, ch])
@@ -361,7 +361,7 @@ def _stretch_signal_v19_components_parallel(data, fs, target_frames, verbose,
     每个频带独立做 irfft(X*(H_k-H_{k+1}))（实数FFT线性性），省掉全局z链。
     相比顺序telescoping仍是一次irfft/带/声道；scipy.fft比np.fft快数倍。
     """
-    data = np.ascontiguousarray(data, dtype=np.float32)
+    data = np.ascontiguousarray(data, dtype=np.float16)
     N, nc = data.shape
     T = int(target_frames)
     last = len(edges) - 1
@@ -373,14 +373,14 @@ def _stretch_signal_v19_components_parallel(data, fs, target_frames, verbose,
     nyq = float(fs) / 2.0
     t0 = time.perf_counter()
     Xs = []
-    low_out = np.empty((T, nc), dtype=np.float32)
+    low_out = np.empty((T, nc), dtype=np.float16)
     for ch in range(nc):
         xch = data[:, ch]
         X = _sfft.rfft(xch, n=nfft)
         h = v17._highpass_mask(freqs, edges[1], df, nyq, widths[1])
         zp = _sfft.irfft(X * h, n=nfft)[:N]
         Xs.append(X)
-        low = xch - zp
+        low = (xch - zp).astype(np.float16)
         low_out[:, ch] = v17._resample_linear(low, T)
         del h, low
     del zp
@@ -417,7 +417,7 @@ def _stretch_signal_v19_components_parallel(data, fs, target_frames, verbose,
                                      widths[k + 1])
             hlo -= hhi
             del hhi
-            bands = np.empty((N, nc), dtype=np.float32)
+            bands = np.empty((N, nc), dtype=np.float16)
             for ch in range(nc):
                 bands[:, ch] = _sfft.irfft(Xs[ch] * hlo, n=nfft)[:N]
             del hlo
@@ -444,6 +444,7 @@ def _stretch_signal_v19_components_parallel(data, fs, target_frames, verbose,
                     # 与旧版（先写 yclean_all 再统一累加）同样的标量 gain 运算、
                     # 同样的 += 顺序；只是每声道 cleanup 完立即累加，不再中转一份
                     # (Tds, nc) float64 缓冲。
+                    yclean = np.asarray(yclean, dtype=np.float32)
                     if fixed_gains is None:
                         # 动态增益路径旧实现用 yclean_all 的列视图做 np.dot；
                         # 列视图与连续数组的 BLAS 求和可能差末位，这里显式还原
@@ -481,7 +482,7 @@ def _stretch_signal_v19_components_parallel(data, fs, target_frames, verbose,
                     else:
                         ratio = tf / float(fs)
                         Nds = max(1, int(round(N * ratio)))
-                        bands_ds = np.empty((Nds, nc), dtype=np.float32)
+                        bands_ds = np.empty((Nds, nc), dtype=np.float16)
                         for ch in range(nc):
                             bands_ds[:, ch] = v18._v18_resample_bandlimited_cached(
                                 bands[:, ch], Nds)
@@ -490,9 +491,9 @@ def _stretch_signal_v19_components_parallel(data, fs, target_frames, verbose,
                     del bands_ds
                     for ch in range(nc):
                         cleaned_ds, _ = v18._fft_cleanup_cpu_cached(
-                            y_ds[:, ch].astype(np.float32), edges[k], edges[k + 1],
+                            y_ds[:, ch], edges[k], edges[k + 1],
                             tf, local_cleanup_cache)
-                        _accumulate_channel(ch, cleaned_ds.astype(np.float32, copy=False))
+                        _accumulate_channel(ch, cleaned_ds)
                         del cleaned_ds
                     del y_ds
                 else:
@@ -506,16 +507,16 @@ def _stretch_signal_v19_components_parallel(data, fs, target_frames, verbose,
                                 y_ds = v18._v18_resample_bandlimited_cached(
                                     y[:, ch], Tds)
                             cleaned_ds, _ = v18._fft_cleanup_cpu_cached(
-                                y_ds.astype(np.float32), edges[k], edges[k + 1],
+                                y_ds, edges[k], edges[k + 1],
                                 tf, local_cleanup_cache)
-                            _accumulate_channel(ch, cleaned_ds.astype(np.float32, copy=False))
+                            _accumulate_channel(ch, cleaned_ds)
                             del cleaned_ds, y_ds
                     else:
                         for ch in range(nc):
                             cleaned, _ = v18._fft_cleanup_cpu_cached(
-                                y[:, ch].astype(np.float32), edges[k], edges[k + 1],
+                                y[:, ch], edges[k], edges[k + 1],
                                 fs, local_cleanup_cache)
-                            _accumulate_channel(ch, cleaned.astype(np.float32, copy=False))
+                            _accumulate_channel(ch, cleaned)
                             del cleaned
                     del y
             del bands
@@ -547,7 +548,7 @@ def _stretch_signal_v19_components_parallel(data, fs, target_frames, verbose,
     if verbose:
         print("[v19] parallel bands done workers=%d elapsed=%.1fs"
               % (workers, time.perf_counter() - t0), file=sys.stderr, flush=True)
-    high = np.empty_like(acc)
+    high = np.empty((T, nc), dtype=np.float16)
     for ch in range(nc):
         rms_in = _rms_f32(data[:, ch])
         rms_raw = _rms_f32(acc[:, ch])

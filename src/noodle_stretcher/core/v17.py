@@ -254,7 +254,12 @@ def _resample_linear(seg, out_len):
     """线性插值把seg变成长度out_len；等长时直接复制。"""
     out_len = int(out_len)
     seg = np.asarray(seg)
-    dt = np.float32 if seg.dtype == np.float32 else np.float64
+    if seg.dtype == np.float16:
+        dt = np.float16
+    elif seg.dtype == np.float32:
+        dt = np.float32
+    else:
+        dt = np.float64
     if out_len <= 0:
         return np.empty(0, dtype=dt)
     if out_len == seg.size:
@@ -360,6 +365,9 @@ def _resample_bandlimited_to_frames(x, target, axis=0):
     多相 FIR 负责小变调时的防混叠/防镜像；末尾只裁/补不超过极少数样点。
     """
     x = np.asarray(x)
+    out16 = x.dtype == np.float16
+    if out16:
+        x = x.astype(np.float32)   # f16 存储 → f32 重采样计算，末尾回 f16
     if x.dtype != np.float32:
         x = np.asarray(x, dtype=np.float64)
     n = x.shape[axis]
@@ -367,7 +375,7 @@ def _resample_bandlimited_to_frames(x, target, axis=0):
     if target < 1:
         raise ValueError("重采样目标帧数必须 >=1")
     if n == target:
-        return x.copy()
+        return x.copy().astype(np.float16) if out16 else x.copy()
     fr = Fraction(target, n).limit_denominator(2048)
     y = signal.resample_poly(x, fr.numerator, fr.denominator, axis=axis)
     m = y.shape[axis]
@@ -379,7 +387,8 @@ def _resample_bandlimited_to_frames(x, target, axis=0):
         widths = [(0, 0)] * y.ndim
         widths[axis] = (0, target - m)
         y = np.pad(y, widths)
-    return np.ascontiguousarray(y)
+    y = np.ascontiguousarray(y)
+    return y.astype(np.float16) if out16 else y
 
 
 def _upsample_input_to_48000(data, fs):
@@ -389,6 +398,9 @@ def _upsample_input_to_48000(data, fs):
     返回 (48000Hz samples, 各声道 RMS 复原增益)。之后的核心、末端变调都用 48000。
     """
     data = np.asarray(data)
+    out16 = data.dtype == np.float16
+    if out16:
+        data = data.astype(np.float32)   # f16 输入 → f32 计算，返回 f16
     if data.dtype != np.float32:
         data = np.asarray(data, dtype=np.float64)
     if data.ndim != 2:
@@ -416,6 +428,8 @@ def _upsample_input_to_48000(data, fs):
     gains = np.divide(rms_in, rms_up, out=np.ones(nch, dtype=data.dtype),
                       where=rms_up > 0)
     y *= gains
+    if out16:
+        y = y.astype(np.float16)
     return y, gains
 
 

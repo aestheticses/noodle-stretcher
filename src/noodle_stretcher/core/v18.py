@@ -657,11 +657,14 @@ def _fft_cleanup_cpu_cached(x, lo, hi, fs, cache):
     V18 两个声道会处理同一个频带，cleanup 的增益只依赖频带边界、fs 和补零长度；
     缓存后第二声道不必重新构造复数多项式并做几十 MB 的 exp 数组。
     """
-    x = np.asarray(x, dtype=np.float32)
+    x_in = np.asarray(x)
+    is16 = x_in.dtype == np.float16
+    x = np.asarray(x_in, dtype=np.float32)   # f16 存储 → f32/complex64 计算
     total = int(x.size)
     sos, edge = gpu2pipe._cleanup_sos_and_edge(lo, hi, fs)
     if sos is None or edge == 0 or total < 64:
-        return x, {"filtered": False, "edge": int(edge), "fft_len": total}
+        return (x_in if is16 else x), {"filtered": False, "edge": int(edge),
+                                       "fft_len": total}
     pad = min(max(int(edge), 4096), max(0, total // 4))
     prefix = np.float32(2.0) * x[0] - x[1:pad + 1][::-1]
     suffix = np.float32(2.0) * x[-1] - x[-(pad + 1):-1][::-1]
@@ -677,6 +680,8 @@ def _fft_cleanup_cpu_cached(x, lo, hi, fs, cache):
             cache[key] = gain
     spec = _sfft.rfft(padded, n=nfft) * gain
     y = _sfft.irfft(spec, n=nfft)[pad:pad + total].astype(np.float32, copy=False)
+    if is16:
+        y = y.astype(np.float16)   # 回 f16 存储
     return y, {"filtered": True, "edge": int(edge), "fft_len": int(nfft),
                "pad": int(pad), "pad_kind": "odd_reflection"}
 
@@ -1227,6 +1232,9 @@ def _v18_resample_bandlimited_cached(x, target, axis=0):
     传 window=缓存的未缩放 h 与默认路径逐样本等价（up 增益仍由 scipy 内部乘）。
     """
     x = np.asarray(x)
+    out16 = x.dtype == np.float16
+    if out16:
+        x = x.astype(np.float32)   # f16 存储 → f32 重采样计算，末尾回 f16
     in32 = x.dtype == np.float32
     if not in32:
         x = np.asarray(x, dtype=np.float64)
@@ -1293,7 +1301,8 @@ def _v18_resample_bandlimited_cached(x, target, axis=0):
         widths = [(0, 0)] * y.ndim
         widths[axis] = (0, target - m)
         y = np.pad(y, widths)
-    return np.ascontiguousarray(y)
+    y = np.ascontiguousarray(y)
+    return y.astype(np.float16, copy=False) if out16 else y
 
 
 def _stretch_band_v18_simple(x, fs, target_frames, lo_hz, hi_hz):
@@ -1538,12 +1547,12 @@ def _render_full_array(data, fs_int, ratio, pitch_semitones, verbose=False):
         low_core = np.asarray(low_core, dtype=np.float32)
         high_out = v17._resample_bandlimited_to_frames(high_core, plan.frames_out, axis=0)
         low_out = v17._resample_bandlimited_to_frames(low_core, plan.frames_out, axis=0)
-        rms_in = np.sqrt(np.mean(data * data, axis=0))
-        rms_out = np.sqrt(np.mean(high_out * high_out, axis=0))
+        rms_in = np.sqrt(np.mean(data.astype(np.float32) ** 2, axis=0))
+        rms_out = np.sqrt(np.mean(high_out.astype(np.float32) ** 2, axis=0))
         g = np.divide(rms_in, rms_out, out=np.ones(nc, dtype=np.float32),
                       where=rms_out > 0)
-        high_out *= g
-        y_out = high_out + low_out
+        high_out = high_out * g
+        y_out = (high_out + low_out).astype(np.float16)
         del high_out, low_out
     else:
         if plan.needs_core:
@@ -1553,7 +1562,7 @@ def _render_full_array(data, fs_int, ratio, pitch_semitones, verbose=False):
             y_out = data.copy()
     if y_out.shape[0] != plan.frames_out:
         raise RuntimeError("output frames mismatch")
-    return y_out.astype(np.float32, copy=False), plan
+    return y_out.astype(np.float16, copy=False), plan
 
 
 def _process_wav_chunked(data, fs_int, input_fs, n_input, up,
@@ -1834,8 +1843,9 @@ def process_wav(input_path, output_path, ratio=1.2, pitch_semitones=0.0,
     if output_format not in ("flac", "opus", "aac"):
         raise ValueError("output_format must be flac/opus/aac")
     probe = sf.info(str(input_path))
-    # FP32 experiment: 输入解码即 float32，主数据路径不再回到 float64。
+    # FP16 试听实验：soundfile 不支持 float16，解码为 float32 后立即转 float16 存储。
     input_data, fs_read = sf.read(str(input_path), always_2d=True, dtype="float32")
+    input_data = input_data.astype(np.float16)
     n_input, nch = input_data.shape
     if n_input < 1:
         raise ValueError("输入音频为空")
@@ -1878,12 +1888,12 @@ def process_wav(input_path, output_path, ratio=1.2, pitch_semitones=0.0,
         low_core = np.asarray(low_core, dtype=np.float32)
         high_out = v17._resample_bandlimited_to_frames(high_core, plan.frames_out, axis=0)
         low_out = v17._resample_bandlimited_to_frames(low_core, plan.frames_out, axis=0)
-        rms_in = np.sqrt(np.mean(data * data, axis=0))
-        rms_out = np.sqrt(np.mean(high_out * high_out, axis=0))
+        rms_in = np.sqrt(np.mean(data.astype(np.float32) ** 2, axis=0))
+        rms_out = np.sqrt(np.mean(high_out.astype(np.float32) ** 2, axis=0))
         g = np.divide(rms_in, rms_out, out=np.ones(nch, dtype=np.float32),
                       where=rms_out > 0)
-        high_out *= g
-        y_out = high_out + low_out
+        high_out = high_out * g
+        y_out = (high_out + low_out).astype(np.float16)
         del high_out, low_out
     else:
         if plan.needs_core:
@@ -1899,12 +1909,14 @@ def process_wav(input_path, output_path, ratio=1.2, pitch_semitones=0.0,
         norm_gain = 1.0 / pre
         y_out *= norm_gain
     post = float(np.max(np.abs(y_out))) if y_out.size else 0.0
+    # soundfile 只接受 float32/64/int16/32；仅在文件边界转 float32 写出 PCM24。
+    y_write = y_out.astype(np.float32, copy=False)
     if output_format == "flac":
-        sf.write(str(output_path), y_out, fs_int, format="FLAC", subtype="PCM_24")
+        sf.write(str(output_path), y_write, fs_int, format="FLAC", subtype="PCM_24")
     else:
         from ..export.audio import PCMStreamEncoder
         with PCMStreamEncoder(output_path, output_format, fs_int, nch) as enc:
-            enc.write(y_out)
+            enc.write(y_write)
             enc.finish()
     info = {"frames": int(plan.frames_out), "fs": fs_int, "channels": int(nch),
             "device": "cpu_v18_single_thread", "input_fs": input_fs,
@@ -1918,7 +1930,7 @@ def process_wav(input_path, output_path, ratio=1.2, pitch_semitones=0.0,
             "pre_normalize_peak": pre, "peak": post,
             "normalized_to_0dbfs": bool(pre > 1.0), "normalize_gain": norm_gain,
             "path": str(output_path), "output_format": output_format,
-            "audio_dtype": "float32"}
+            "audio_dtype": "float16"}
     if verbose:
         print("[v18] written %s frames=%d fs=%d peak=%.9f"
               % (output_path, plan.frames_out, fs_int, post), file=sys.stderr, flush=True)

@@ -146,8 +146,8 @@ def _phase_table(taps, phases, beta):
     win = np.i0(beta * np.sqrt(np.maximum(0.0, 1.0 - (t / float(half)) ** 2))) / np.i0(beta)
     tab = np.sinc(t) * win
     tab /= tab.sum(axis=1, keepdims=True)
-    # FP32 experiment: 相位权重表以 float32 存储/供查表。
-    return np.ascontiguousarray(tab.astype(np.float32))
+    # FP16 试听实验：相位权重表以 float16 存储/供查表（计算时被提升为 f32）。
+    return np.ascontiguousarray(tab.astype(np.float16))
 
 
 def interpolate_fractional(x, q, taps=None, phases=None, beta=None,
@@ -165,7 +165,7 @@ def interpolate_fractional(x, q, taps=None, phases=None, beta=None,
         phases = V2_FRAC_PHASES
     if beta is None:
         beta = V2_FRAC_KAISER_BETA
-    x = np.asarray(x, dtype=np.float32)
+    x = np.asarray(x, dtype=np.float16)
     if x.ndim != 1:
         raise ValueError("interpolate_fractional expects 1-D x")
     q = np.asarray(q, dtype=np.float32)
@@ -177,11 +177,11 @@ def interpolate_fractional(x, q, taps=None, phases=None, beta=None,
     half = taps // 2
     pad_left = half - 1
     pad_right = half
-    xpad = np.empty(n + pad_left + pad_right, dtype=np.float32)
-    xpad[:pad_left] = np.float32(0.0)
+    xpad = np.empty(n + pad_left + pad_right, dtype=np.float16)
+    xpad[:pad_left] = np.float16(0.0)
     xpad[pad_left:pad_left + n] = x
-    xpad[pad_left + n:] = np.float32(0.0)
-    out = np.zeros(m, dtype=np.float32)
+    xpad[pad_left + n:] = np.float16(0.0)
+    out = np.zeros(m, dtype=np.float16)
     valid = np.isfinite(qs) & (qs >= 0.0) & (qs <= float(n - 1))
     if not np.any(valid):
         return out.reshape(q.shape)
@@ -620,7 +620,7 @@ def _render_channels(channels, q, fades, taps=None, phases=None, beta=None):
         y = interpolate_fractional(ch, q_safe, taps=taps, phases=phases,
                                    beta=beta)
         if not valid.all():
-            y = np.where(valid, y, np.float32(0.0)).astype(np.float32, copy=False)
+            y = np.where(valid, y, np.float16(0.0)).astype(np.float16, copy=False)
         ys.append(y)
     stats = {"fades_applied": 0, "fade_frames": 0, "fades_skipped": 0}
     if fades:
@@ -694,7 +694,7 @@ def stretch_band_v2_frac_joint(x, fs, target_frames, lo_hz, hi_hz,
     左声道整段静音而右声道有声时仍回退原 V2（V1 逐声道 fallback）。
     """
     # fs/lo_hz/hi_hz 只为签名兼容（事件计划只用样点与累计时长；回退 V2 时需要 fs）。
-    x = np.asarray(x, dtype=np.float32)
+    x = np.asarray(x, dtype=np.float16)
     if x.ndim == 1:
         x = x[:, None]
     if x.ndim != 2:
@@ -706,16 +706,16 @@ def stretch_band_v2_frac_joint(x, fs, target_frames, lo_hz, hi_hz,
     if T == N:
         _add_stats(bands_total=1, bands_identity=1)
         return x.copy()
-    L = np.ascontiguousarray(x[:, 0], dtype=np.float32)
-    R = (np.ascontiguousarray(x[:, 1], dtype=np.float32) if nc == 2 else None)
+    L = np.ascontiguousarray(x[:, 0], dtype=np.float16)
+    R = (np.ascontiguousarray(x[:, 1], dtype=np.float16) if nc == 2 else None)
     if not np.any(L != 0.0):
         if nc == 1 or not np.any(R != 0.0):
             _add_stats(bands_total=1, bands_all_zero=1)
-            return np.zeros((T, nc), dtype=np.float32)
+            return np.zeros((T, nc), dtype=np.float16)
         # 左全静音、右有声：回退原 V2 的 V1 逐声道 fallback
         _add_stats(bands_total=1, bands_fallback_v2=1)
         return v2.stretch_band_v2_joint(x, fs, T, lo_hz, hi_hz).astype(
-            np.float32, copy=False)
+            np.float16, copy=False)
     quiet_mask = None
     if nc == 2:
         quiet_mask = _quiet_mask(L) & _quiet_mask(R)
@@ -733,7 +733,7 @@ def stretch_band_v2_frac_joint(x, fs, target_frames, lo_hz, hi_hz,
     if kind not in ("insert", "delete"):
         _add_stats(bands_total=1, bands_fallback_v2=1)
         return v2.stretch_band_v2_joint(x, fs, T, lo_hz, hi_hz).astype(
-            np.float32, copy=False)
+            np.float16, copy=False)
 
     q, fades = _build_mapping(plan, fade_enabled=fade)
     channels = [L] if nc == 1 else [L, R]
@@ -808,7 +808,7 @@ def stretch_signal_v2_frac_components(data, fs, target_frames, verbose=False,
     if workers is None:
         workers = v1.V1_WORKERS
     v1._profile_settings(profile)
-    data = np.ascontiguousarray(data, dtype=np.float32)
+    data = np.ascontiguousarray(data, dtype=np.float16)
     with _collect_stats():
         with _frac_core(profile, fs=fs):
             hi, lo = v20.stretch_signal_v20_components(
@@ -860,7 +860,8 @@ def process_wav(input_path, output_path, ratio=1.2, pitch_semitones=0.0,
     info["seam_closure_check"] = "not_implemented"
     info["delete_frac_supported"] = True
     info["fractional_scope"] = "float_insert_and_delete"
-    info["audio_dtype"] = "float32"
-    info["dtype_scope"] = ("audio_path_float32; period_plan/event_scalars_float64")
+    info["audio_dtype"] = "float16"
+    info["dtype_scope"] = ("audio_storage_float16; fft_compute_complex64_f32; "
+                           "interp_accum_f32; q_f32; period_plan_float64")
     info["v2_frac_stats"] = dict(stats)
     return info
