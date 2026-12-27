@@ -13,26 +13,28 @@
   −13.2%/−12.2%。测量方法/原始表见 `docs/PERFORMANCE.md`。
 - 输出 PCM 逐样本不变：standard/test 与 fast/test 每次输出 SHA256 与基线相同（各 9 次）。
 - 界面只接 V1 并精简文案（质量只显示“标准/快速”，不展示内部参数与重复脚注）；真实
-  QProcess 端到端测试（FLAC/Opus/AAC、取消失败清理等）；全量 **56 tests OK**。
-- 新增独立命令行版 `dist\noodle-stretcher-cli\noodle-stretcher-cli.exe`（console，无 Qt），
-  入口与用法见 `docs/CLI.md`；`--help`、`--version`、standard/fast FLAC 已实跑。
+  QProcess 端到端测试（FLAC/Opus/AAC、取消失败清理等）；全量 **60 tests OK**。
+- 命令行模式与桌面界面合并到**同一个 exe**：无参数/双击=GUI，带参数=命令行
+  （`--help`/`--version`/`input output ...`）；入口与用法见 `docs/CLI.md`。双击时隐藏
+  控制台窗口；GUI 启动的后端不产生可见控制台。`--help`、`--version`、standard/fast
+  FLAC、`.opus` 输入已实跑。
+- 输入格式新增 `.opus`（Ogg Opus）：桌面版可拖入/选择并处理，命令行版直接可选。
 - 修复默认输出写入受限目录导致点击开始“未响应”：默认输出在源文件旁边，源目录不可写时
   自动回退到 `F:\DSH\default-workspace\output`；启动前真实可写探测并友好报错；长文件
   状态栏显示第 i/n 块处理中。25:40 MP3（standard、1.2×）为36块，首块约38秒，总耗时约
   22分钟。
 - 旧 V20 试听 demo（当前工作树 9.6 MiB）与旧 GPU 打包模板移出当前树；README、packaging 说明
   已改为 V1-only；`CHANGELOG.md` 与 `docs/PERFORMANCE.md` 已备齐。
-- 两个 CPU-only onedir 已用 PyInstaller 6.22.3 重建：桌面版 `dist\音乐拉面师傅_CPU\`
-  （329 文件，280.7 MiB；主 exe SHA256
-  `2a34ed8def27ab0bd9f7b0ffa093f00dfb1ae341d4215d9681921a5608d01290`）；命令行版
-  `dist\noodle-stretcher-cli\`（189 文件，205.7 MiB；主 exe SHA256
-  `82e51f457bcdb923857d5650225173e3bf083fc47587f03bad77e257e05ca07d`）。
-  桌面版 `--backend-v1` 及命令行版的 standard/fast FLAC 与源码 API SHA256 相同；Opus/AAC
-  可解码；旧标志返回 2；offscreen GUI 启动存活；CLI `--help`/`--version` 正常。
+- 单一 CPU-only onedir 已用 PyInstaller 6.22.3 重建到 `dist\音乐拉面师傅_CPU\`
+  （329 文件，280.7 MiB；主 exe 10,906,150 B，SHA256
+  `278e9f5d58464436e30180099b16228a7e1b3422c1a6e90b06d8e344a9690ee0`）。
+  无参数模拟双击只打开主窗口、无可见控制台；带参数 `--help`/`--version` 与直达/`--backend-v1`
+  的 standard/fast FLAC 与源码 API SHA256 相同；`.opus` 输入可处理；Opus/AAC 输出可解码；
+  旧标志返回 2。
 
 ## 发布前仍需完成（不阻塞源码审查）
 
-1. 发布前人工复核两个新 exe 的第三方许可/源码附件（本轮 `.venv` 未装 PyInstaller；使用本机
+1. 发布前人工复核新 exe 的第三方许可/源码附件（本轮 `.venv` 未装 PyInstaller；使用本机
    已有 PyInstaller 6.22.3 在仓库外工具目录构建，未改共享 venv）。
 2. 人工确认后：`git push -u origin release/v1.0.0`（或合并回 main）→ 打 `v1.0.0` tag →
    创建 GitHub Release、附 CPU-only 包和校验和/说明。**这些动作本轮均未执行。**
@@ -50,9 +52,9 @@
 ```powershell
 $env:PYTHONPATH="$PWD\src"
 .\.venv\Scripts\python.exe -X utf8 -m unittest discover -s tests -v
-.\.venv\Scripts\python.exe -m noodle_stretcher.cli_v1 <input.wav> <out.flac> `
+.\.venv\Scripts\python.exe -m noodle_stretcher <input.wav> <out.flac> `
   --ratio 1.038 --pitch 1 --profile standard --output-format flac
-.\dist\noodle-stretcher-cli\noodle-stretcher-cli.exe --help
+.\dist\音乐拉面师傅_CPU\音乐拉面师傅_CPU.exe --help
 git status --short
 git diff main...HEAD --stat
 ```

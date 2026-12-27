@@ -680,7 +680,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser(
         description="音乐拉面师傅 — V1 时间伸缩命令行",
         epilog="示例: noodle-stretcher-cli.exe input.wav output.flac --ratio 1.2 --profile standard")
-    ap.add_argument("input", help="输入音频文件")
+    ap.add_argument("input", help="输入音频文件：WAV / MP3 / OGG / OPUS / FLAC")
     ap.add_argument("output", help="输出音频文件（由 --output-format 决定编码；FLAC 为无损）")
     ap.add_argument("--ratio", type=float, default=1.2,
                     help="时长倍率：输出时长 / 输入时长（默认 1.2）")

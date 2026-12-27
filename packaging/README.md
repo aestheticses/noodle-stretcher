@@ -1,42 +1,44 @@
-# 打包（V1.0.0，CPU-only）
+# 打包（V1.0.0，CPU-only，单一统一 exe）
 
-本目录有两个 PyInstaller onedir 模板，均只走 **V1 CPU 后端**，一起发布到 GitHub Release：
+本目录只有一个 PyInstaller onedir 模板 `noodle_stretcher_cpu.spec`，入口
+`src/noodle_stretcher/cli.py`，产物为 `dist\音乐拉面师傅_CPU\音乐拉面师傅_CPU.exe`。
 
-| spec | 入口 | 产物 | 用途 |
-|---|---|---|---|
-| `noodle_stretcher_cpu.spec` | `src/noodle_stretcher/cli.py` | `dist\音乐拉面师傅_CPU\音乐拉面师傅_CPU.exe` | 桌面版（无控制台） |
-| `noodle_stretcher_cli.spec` | `src/noodle_stretcher/cli_v1.py` | `dist\noodle-stretcher-cli\noodle-stretcher-cli.exe` | 独立命令行版（console，不含 PySide6） |
+- **无参数 / 双击**：启动 V1 桌面界面；入口会隐藏本进程独占的控制台窗口。
+- **带参数**：启动 V1 命令行（`--help`、`--version`、`input output ...`）。
+- 两种用法共用同一个 V1 核心与可执行文件，不再单独发布命令行 exe。
 
-本轮两者均用本机已有的 PyInstaller 6.22.3（仓库外工具目录，未改共享 `.venv`）成功构建：
+已用本机 PyInstaller 6.22.3（仓库外工具目录，未改共享 `.venv`）构建：
 
-- 桌面版：329 文件 / 280.7 MiB；主 exe SHA256 `2a34ed8def27ab0bd9f7b0ffa093f00dfb1ae341d4215d9681921a5608d01290`。
-- 命令行版：189 文件 / 205.7 MiB；主 exe SHA256 `82e51f457bcdb923857d5650225173e3bf083fc47587f03bad77e257e05ca07d`。
+- 329 文件 / 280.7 MiB；主 exe 10,906,150 B，SHA256
+  `278e9f5d58464436e30180099b16228a7e1b3422c1a6e90b06d8e344a9690ee0`。
+- 采用 console 子系统以便命令行正常阻塞/输出；双击无参数时隐藏 console 窗口，从已有
+  cmd/PowerShell 无参数启动则不会隐藏用户终端。GUI 启动后端时子进程继承隐藏控制台
+  （并带 `NOODLE_STRETCHER_HIDDEN_CHILD=1` 兜底），实测没有新的可见控制台窗口。
 
-有 PyInstaller 的环境可重建：
+重建：
 
 ```powershell
 $env:PYTHONPATH = "<PyInstaller 所在目录>"
 .\.venv\Scripts\python.exe -m PyInstaller --noconfirm --clean --distpath dist --workpath build packaging\noodle_stretcher_cpu.spec
-.\.venv\Scripts\python.exe -m PyInstaller --noconfirm --clean --distpath dist --workpath build packaging\noodle_stretcher_cli.spec
 ```
 
-生成物在 `.gitignore` 的 `dist/`、`build/`，不提交 Git。发布时上传两个目录（保留各自的
-`_internal\` 整目录），并附带根目录 `LICENSE`、`THIRD_PARTY_NOTICES.md`、
+生成物在 `.gitignore` 的 `dist/`、`build/`，不提交 Git。发布时上传
+`dist\音乐拉面师傅_CPU\` 整个目录，并附根目录 `LICENSE`、`THIRD_PARTY_NOTICES.md`、
 `THIRD_PARTY_SOURCES.md`、`licenses/third_party/`、源码/构建信息与 Release 说明。
 
-两个 spec 都含 `core.v1` 及 v17–v20 内部数学库、`gpu.gpu2pipe`（V1 借用的 CPU 数值函数，
-不是 GPU 后端）、`export.audio`、`av`、三份核心数据文件；排除 `torch`/CUDA/GPU 子包。桌面版
-另含 `noodle_stretcher.ui.studio` / PySide6；命令行版明确排除 `PySide6`、`shiboken6`、
-`noodle_stretcher.ui`。V1 依赖 `numpy`/`scipy`/`soundfile`，桌面界面另需 PySide6-Essentials、av。
+Spec 含 `noodle_stretcher.ui.studio`、`cli_v1`、`core.v1` 及 v17–v20 内部数学库、
+`gpu.gpu2pipe`（V1 借用的 CPU 数值函数，不是 GPU 后端）、`export.audio`、`av` 与三份核心
+数据文件；排除 `torch`/CUDA/GPU 子包。V1 依赖 `numpy`/`scipy`/`soundfile`，界面另需
+`PySide6-Essentials`/`av`。
 
 ## 发布前冒烟状态（2026-12-27）
 
-本轮已实跑：
+已实跑：
 
-- 桌面版 `--backend-v1`：standard/fast FLAC 与源码 `v1.process_wav` 参考 SHA256 相同；
-  Opus/AAC 可解码；旧 `--backend-v20` 返回 2；无参数 offscreen 启动 5 秒存活。
-- 命令行版 `--help`、`--version` 正常；standard/fast FLAC 与桌面版/源码参考 SHA256 相同。
-- 源码测试 56 项通过；界面控件/取消行为由 10 项 offscreen QProcess 测试覆盖。打包后的
-  桌面窗口内部控件与 50 s 取消未在 exe GUI 里逐项重做。
+- 无参数（以独立新控制台模拟双击）只出现主窗口，无可见 `ConsoleWindowClass`。
+- `--help` 正常（含 OPUS 输入）；`--version` 显示 `NOODLE STRETCHER CLI 1.0.0`。
+- 命令行直达与 `--backend-v1` 的 standard/fast FLAC 与源码参考 SHA256 相同；`.opus`
+  输入可处理；Opus/AAC 输出可解码；旧 `--backend-v20` 返回 2。
+- 全量源码测试 60 项通过（界面端到端、命令行入口与统一分发）。
 
-发布前仍应人工复核新 exe 的第三方许可/源码附件（通知中的版本核验来自 v0.1.0，依赖未变）。
+发布前仍需人工复核 exe 的第三方许可/源码附件（通知版本核验来自 v0.1.0，依赖未变）。

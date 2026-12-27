@@ -6,7 +6,7 @@ import unittest
 from contextlib import redirect_stdout
 from unittest import mock
 
-from noodle_stretcher import __version__, cli_v1
+from noodle_stretcher import __version__, cli, cli_v1
 from noodle_stretcher.core import v1
 
 
@@ -25,6 +25,7 @@ class V1CliTest(unittest.TestCase):
         help_text = out.getvalue()
         for word in ("usage:", "--ratio", "--pitch", "--output-format", "--profile"):
             self.assertIn(word, help_text)
+        self.assertIn("OPUS", help_text)
         out = io.StringIO()
         with redirect_stdout(out), self.assertRaises(SystemExit) as cm:
             v1.main(["--version"])
@@ -40,6 +41,18 @@ class V1CliTest(unittest.TestCase):
         m.assert_called_once_with("in.wav", "out.flac", ratio=0.8,
                                   pitch_semitones=-2.5, verbose=True,
                                   output_format="aac", profile="fast")
+
+    def test_unified_entry_help_and_version(self):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            rc = cli.main(["noodle", "--help"])
+        self.assertEqual(rc, 0)
+        self.assertIn("--profile", out.getvalue())
+        out = io.StringIO()
+        with redirect_stdout(out):
+            rc = cli.main(["noodle", "--version"])
+        self.assertEqual(rc, 0)
+        self.assertIn(__version__, out.getvalue())
 
 
 if __name__ == "__main__":

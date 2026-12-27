@@ -123,7 +123,7 @@ V20/V21 的历史优化只当**候选库**，先确认 V1 是否真走到。审�
 - 旧 `docs/`（V20 试听对照 8 MP3+8 MP4、listening.html、旧 V20 波形图等，共 21 个 git
   文件、约 9.6 MiB）已归档到仓库外 `stretch_design_notes\V0.2_旧试听与图示归档_20261227\`
   并 `git rm`；README 不再把 V20 当当前版本。仓库 tracked 从 148 files / 12,402,245 B →
-  132 files / 约 2.35 MB（−81.1%，README/性能文档、UI 修复与 CLI 已计入）。旧试听附件仅作历史
+  约 2.35 MB（−81.1%，README/性能文档、UI 修复与统一 CLI 已计入）。旧试听附件仅作历史
   资料，不是 V1 交付。
 - 生成物：删除 `src/noodle_stretcher/gpu/_cpu_tiled_lab_traces` 的 31 个旧实验 trace
   （4,301,208 B）和各 `__pycache__`（小计 960,097 B；都是可再生、未跟踪），两类合计
@@ -132,7 +132,7 @@ V20/V21 的历史优化只当**候选库**，先确认 V1 是否真走到。审�
 - 界面删除旧 `DeviceSwitch`/GPU/旧版本分支和转码母版路径；修复任务被 taskkill /F 强杀
   后 `.noodle_v21_stream_*.f32`/`.noodle_v20_*.f32` 残留：启动前快照、只删本次新出现的，
   正常/失败/取消/无进程中断都清理；原文件保留。磁盘预估按 V1 实际 spool 保守估算。
-- 界面 V1-only + 真实 QProcess 测试（10 项）+ 命令行入口测试（3 项）等最终全量 **56 tests OK**。
+- 界面 V1-only + 真实 QProcess 测试、命令行入口与统一分发等最终全量 **60 tests OK**。
 
 ## 5. 已知限制/待发布
 
@@ -141,10 +141,11 @@ V20/V21 的历史优化只当**候选库**，先确认 V1 是否真走到。审�
   把两者混为一谈。
 - 峰值提交/私有内存只降 12–13%，未达 20% 目标；工作集降 29.1%。
 - 本轮 `.venv` 无 PyInstaller；复用本机仓库外工具目录的 PyInstaller 6.22.3 成功按
-  `packaging/noodle_stretcher_cpu.spec` 重建到 `dist\音乐拉面师傅_CPU\`（329 文件、280.7 MiB）。
-  exe 实跑 `--backend-v1` standard/fast 的 0.5 s 合成样本 FLAC，与源码 API 输出 SHA256
-  相同；Opus/AAC 可由 PyAV 解码为 28,800 帧/48 kHz/双声道；旧 `--backend-v20` 返回 2。
-  以 `QT_QPA_PLATFORM=offscreen` 启动无参 exe，8 s 后仍存活（随后由测试主动终止）。
+  `packaging/noodle_stretcher_cpu.spec` 重建单一统一 exe 到 `dist\音乐拉面师傅_CPU\`
+  （329 文件、280.7 MiB；无参数=GUI，带参数=命令行）。命令行直达/`--backend-v1` 的
+  standard/fast 0.5 s 样本 FLAC 与源码 API SHA256 相同；Opus/AAC 可解码为
+  28,800 帧/48 kHz/双声道；`.opus` 输入可处理；旧 `--backend-v20` 返回 2。无参数模拟双击
+  只出现主窗口、无可见控制台；offscreen 启动存活（随后由测试主动终止）。
 - 所有性能数字仅测本机、该合成 8 s 样本；其他音频/机器需重测。长 52 s 标准档最终流式
   smoke：57.68 s、峰值工作集 1.432 GiB、峰值临时 spool 20,726,784 B、结束后无残留，
   输出 SHA256 与临时 FLAC spool 回退实验前的稳定输出相同（`60d8f482…a2743`）。它只作

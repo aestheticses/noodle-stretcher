@@ -13,23 +13,25 @@ V20/V21 的改名回归：事件核心、时间映射与频带准入均已按 V1
 cd <仓库根>
 $env:PYTHONPATH = "$PWD\src"
 
-# 桌面界面（只走 V1）
+# 桌面界面（源码，无参数；只走 V1）
 .\.venv\Scripts\python.exe -m noodle_stretcher
 # 或 run_stretch_studio.bat
 
-# 独立命令行版（源码入口）
-.\.venv\Scripts\python.exe -m noodle_stretcher.cli_v1 --help
-.\.venv\Scripts\python.exe -m noodle_stretcher.cli_v1 input.wav output.flac `
+# 命令行（源码，带参数）
+.\.venv\Scripts\python.exe -m noodle_stretcher --help
+.\.venv\Scripts\python.exe -m noodle_stretcher input.wav output.flac `
   --ratio 1.2 --pitch 0 --profile standard --output-format flac
 
-# 打包后直接运行两个版本（Release 一起发布）
+# 打包版：只有一个 exe，双击（无参数）= 桌面界面，带参数 = 命令行
 .\dist\音乐拉面师傅_CPU\音乐拉面师傅_CPU.exe
-.\dist\noodle-stretcher-cli\noodle-stretcher-cli.exe --help
+.\dist\音乐拉面师傅_CPU\音乐拉面师傅_CPU.exe --help
 ```
 
-命令行版完整用法见 [docs/CLI.md](docs/CLI.md)。`run_backend.bat` 也进入同一个 V1 核心。
+完整命令行用法见 [docs/CLI.md](docs/CLI.md)。`run_backend.bat` 也进入同一个 V1 核心。
 支持输出 `flac`（默认 PCM24 无损）、`opus`、`aac`。旧 `--backend`、`--backend-v20`、
-`--backend-lab`、`--export-audio` 已移除并返回 2；GUI exe 仍支持 `--backend-v1` 调用同一核心。
+`--backend-lab`、`--export-audio` 已移除并返回 2；`--backend-v1` 兼容入口保留。
+输入格式：桌面版 WAV / MP3 / OGG / OPUS / FLAC / M4A；命令行版 WAV / MP3 / OGG / OPUS /
+FLAC（libsndfile 可直接读取）。
 
 Python API：
 
@@ -121,19 +123,19 @@ fast `9568c896617ef18977472bda3b7de29a106773120f81221c70b55ba4ed8ff558`。
 ## 验证
 
 - 全量单测（含真实 offscreen QProcess 界面测试）：`python -X utf8 -m unittest discover -s tests -v`
-  → **56 tests OK**（2026-12-27，最终 UI/CLI/V1 工作树；10 项界面端到端测试、3 项命令行入口测试）。
+  → **60 tests OK**（2026-12-27，最终 UI/CLI/V1 工作树；含界面端到端与统一入口/命令行测试）。
 - 覆盖：左右独立；全过零候选/正反周期；整周期零缩放；删除不重叠；静音兜底；standard/fast
   默认值与 fast 防环境投毒；共享累加确定性；长文件流式输出；CLI 旧标志拒绝；界面无旧控件；
   offscreen 端到端 standard/fast FLAC PCM 与直接 V1 相同；Opus/AAC 直出；长输入取消清理；
   3 声道失败和坏 WAV 预检。
 - 全量 `git diff --check` 通过；源码/测试/文档不含生成物；v1 默认参数锁测试覆盖 `0.11`、
   `±0.1帧`、全部上升/下降过零点及 fast `0.16`/关闭抖动。
-- 已用本机 PyInstaller 6.22.3 按 `packaging/noodle_stretcher_cpu.spec` 重建 CPU-only
-  `dist\音乐拉面师傅_CPU\`（329 文件、280.7 MiB）。exe 实跑 `--backend-v1` 的 standard/fast
-  FLAC 与源码 API 输出 SHA256 相同；Opus/AAC 可解码且帧数=28,800；旧标志返回 2；offscreen
-  启动 8 s 存活。详见 `RELEASE_NOTES_v1.0.0.md`。
-- 命令行版 `dist\noodle-stretcher-cli\`（189 文件 / 205.7 MiB）已实跑 `--help`、`--version`
-  与 standard/fast FLAC，输出 SHA256 与桌面版/源码 API 参考相同。详见 [docs/CLI.md](docs/CLI.md)。
+- 已用本机 PyInstaller 6.22.3 按 `packaging/noodle_stretcher_cpu.spec` 重建为**单一统一 exe**
+  `dist\音乐拉面师傅_CPU\音乐拉面师傅_CPU.exe`（329 文件、280.7 MiB；SHA256
+  `278e9f5d58464436e30180099b16228a7e1b3422c1a6e90b06d8e344a9690ee0`）。
+  无参数（双击模拟）打开 GUI 且不留下可见控制台；带参数 `--help`/`--version` 与直达
+  standard/fast FLAC 均通过（与源码参考 SHA256 相同）；Opus 输入、Opus/AAC 输出可解码；
+  旧标志返回 2。详见 [docs/CLI.md](docs/CLI.md) 与 `RELEASE_NOTES_v1.0.0.md`。
 
 ## 目录
 
@@ -144,11 +146,11 @@ src/noodle_stretcher/core/v18.py       内部数学库：过零、cleanup、长�
 src/noodle_stretcher/core/v19.py       内部数学库：多 worker 带/区调度
 src/noodle_stretcher/core/v20.py       内部数学库：V20 表、校准、六区资源
 src/noodle_stretcher/core/v21*.py      V21 历史实验，不对外、不被 V1 默认调用
-src/noodle_stretcher/cli.py            统一入口（--backend-v1 或界面）
-src/noodle_stretcher/cli_v1.py        独立命令行版入口（console exe 用）
+src/noodle_stretcher/cli.py            统一入口（无参数界面 / 带参数命令行）
+src/noodle_stretcher/cli_v1.py        命令行参数入口（统一 exe 与源码共用）
 src/noodle_stretcher/ui/studio.py       V1-only 桌面界面
 tests/                                 含 test_ui_v1_integration.py 真实 QProcess 测试
-packaging/                             桌面版 + 命令行版 PyInstaller 模板与说明
+packaging/                             单一统一 exe 的 PyInstaller 模板与说明
 docs/PERFORMANCE.md                    性能方法、前后数据、失败尝试与已知限制
 docs/CLI.md                            命令行版参数与用法
 ```

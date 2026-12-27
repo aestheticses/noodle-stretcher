@@ -33,24 +33,27 @@
   `F:\DSH\default-workspace\output` 并显示提示。启动前增加真实可写探针，不可写目录明确
   报错，不再进入 `tempfile` 的 PermissionError 10000 次重试空转。长文件状态栏显示
   “第 i/n 块处理中”（25:40 的 MP3 为36块，首块约38秒）。新增 3 项针对性界面测试。
-- 新增独立命令行版：`noodle_stretcher.cli_v1`、`noodle-stretcher-cli.exe`（console
-  PyInstaller 模板 `packaging/noodle_stretcher_cli.spec`）与 `docs/CLI.md`；同一 V1 核心，
-  支持 `--help`/`--version`/`--ratio`/`--pitch`/`--profile`/`--output-format`。
+- 新增命令行模式并合并打包为**单一 exe**：无参数/双击=桌面界面，带参数=命令行
+  （`--help`/`--version`/`--ratio`/`--pitch`/`--profile`/`--output-format`）。
+  入口为 `noodle_stretcher.cli`，见 `docs/CLI.md`；console 子系统 exe 在双击时会隐藏自
+  己独占的控制台，GUI 启动的后端子进程不会出现新的可见控制台。
 - 界面文案精简：移除“准入/活动带/±0.1帧/抖动”等内部参数、页面底部重复说明和冗长
   tooltip；质量下拉改“标准 / 快速”，只保留必要操作提示。
+- 新增 Opus 输入：桌面版队列/拖放/文件对话框支持 `.opus`（Ogg Opus，libsndfile 直接解码）
+  与新增端到端测试；命令行版同样接受 `.opus` 输入。
+- 输出目录默认占位改为“（默认）原始文件夹”。
 
 ### 仓库与文档
 - 旧 V20 试听 demo 的 `docs/audio`、`docs/listening.html`、`docs/images`（21 个 git 文件，
   ~9.6 MiB）移出当前树并归档到仓库外历史目录，释放工作树占用。
 - 删除旧 GPU 打包模板与无用 runtime hook；补齐 `docs/PERFORMANCE.md`、本 changelog、
   `RELEASE_NOTES_v1.0.0.md`；README/packaging 说明改为 V1-only 真实入口。
-- 56 项测试通过（含真实 offscreen QProcess 界面测试 10 项、命令行入口测试 3 项）。
-- 用本地 PyInstaller 6.22.3 重建桌面版（329 文件 / 280.7 MiB；exe SHA256
-  `2a34ed8def27ab0bd9f7b0ffa093f00dfb1ae341d4215d9681921a5608d01290`）和命令行版
-  （189 文件 / 205.7 MiB；exe SHA256
-  `82e51f457bcdb923857d5650225173e3bf083fc47587f03bad77e257e05ca07d`）。
-  两版 standard/fast FLAC 与源码输出逐字节相同；GUI 的旧标志返回 2、Opus/AAC 可解码；
-  命令行 `--help`/`--version` 正常。
+- 60 项测试通过（含真实 offscreen QProcess 界面测试与统一入口/命令行测试）。
+- 用本地 PyInstaller 6.22.3 重建单一统一 exe（329 文件 / 280.7 MiB；主 exe 10,906,150 B，
+  SHA256 `278e9f5d58464436e30180099b16228a7e1b3422c1a6e90b06d8e344a9690ee0`）。
+  命令行 `--help`/`--version`/直达参数以及 `--backend-v1` 的 standard/fast FLAC 与源码
+  参考逐字节相同；Opus 输入、Opus/AAC 输出可解码；无参数双击模拟仅出现主窗口、无可见
+  控制台窗口；旧标志返回 2。
 
 ### 已知限制
 - 运行时临时盘峰值未降 25%（长文件仍为单个 float32 spool；52 s 标准档实测 20,726,784 B）。

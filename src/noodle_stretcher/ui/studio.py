@@ -7,7 +7,7 @@
 """音乐拉面师傅 · NOODLE STRETCHER —— 暖棕灰圆角界面的 V1 音频拉伸工作台。
 
 界面只做界面该做的事：
-  * 多文件队列（WAV / MP3 / OGG / FLAC / M4A），拖放或点击添加；
+  * 多文件队列（WAV / MP3 / OGG / OPUS / FLAC / M4A），拖放或点击添加；
   * V1 单一 CPU 引擎、输出格式（FLAC / Opus 220k VBR c9 / AAC 质量VBR q3）、音高与时长倍率；
   * 目标长度与时长倍率双向联动；
   * 开始 / 中断、输出目录和本地进度状态。
@@ -50,6 +50,7 @@ from PySide6.QtCore import (
     QPoint,
     QPointF,
     QProcess,
+    QProcessEnvironment,
     QPropertyAnimation,
     QRect,
     QRectF,
@@ -109,7 +110,7 @@ from ..export.audio import OUTPUT_FORMAT_SPECS, opus_input_rate_allowed
 APP_NAME_CN = "音乐拉面师傅"
 APP_NAME_EN = "NOODLE STRETCHER"
 APP_VERSION = "v1.0.0"
-SUPPORTED_EXT = {".wav", ".mp3", ".ogg", ".flac", ".m4a"}
+SUPPORTED_EXT = {".wav", ".mp3", ".ogg", ".opus", ".flac", ".m4a"}
 # 启动后的果冻晃动：截图整窗，顶边宽度在 0.74x~1.26x 之间往复，底边固定。
 # 关闭方式：NOODLE_STRETCHER_JELLY=0（自动化/诊断时可临时禁用）。
 JELLY_ANIMATION_ENABLED = os.environ.get("NOODLE_STRETCHER_JELLY", "1").strip() != "0"
@@ -853,7 +854,7 @@ class DropZone(QWidget):
         p.setPen(QColor(C_TEXT_SOFT if enabled else C_DIM))
         p.setFont(font("Microsoft YaHei UI", 10.5))
         p.drawText(QRectF(0, 92, w, 20), int(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter),
-                   "或点击选择文件   ·   支持 WAV / MP3 / OGG / FLAC / M4A   ·   可一次拖入多个")
+                   "或点击选择文件   ·   支持 WAV / MP3 / OGG / OPUS / FLAC / M4A   ·   可一次拖入多个")
         p.end()
 
 
@@ -959,7 +960,7 @@ class QueueHint(QWidget):
         p.setFont(font("Microsoft YaHei UI", 9.8))
         p.drawText(QRectF(0, top + 88, w, 20),
                    int(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter),
-                   "支持 WAV / MP3 / OGG / FLAC / M4A")
+                   "支持 WAV / MP3 / OGG / OPUS / FLAC / M4A")
         p.end()
 
 
@@ -1666,7 +1667,7 @@ class StretchStudioWindow(QWidget):
         self.output_edit.setObjectName("outputEdit")
         self.output_edit.setFont(font("Microsoft YaHei UI", 10.5))
         self.output_edit.setFixedHeight(36)
-        self.output_edit.setPlaceholderText("默认：源文件旁边")
+        self.output_edit.setPlaceholderText("（默认）原始文件夹")
         self.output_edit.setToolTip(
             f"默认写入源文件所在目录；源目录不可写时改用 {V1_FALLBACK_OUTPUT_DIR}。")
         self.output_edit.editingFinished.connect(self._on_output_edited)
@@ -2150,7 +2151,7 @@ class StretchStudioWindow(QWidget):
             return
         paths, _ = QFileDialog.getOpenFileNames(
             self, "选择音频文件", str(Path.home()),
-            "音频文件 (*.wav *.mp3 *.ogg *.flac *.m4a);;所有文件 (*.*)"
+            "音频文件 (*.wav *.mp3 *.ogg *.opus *.flac *.m4a);;所有文件 (*.*)"
         )
         if paths:
             self.add_files(paths)
@@ -2717,6 +2718,9 @@ class StretchStudioWindow(QWidget):
         ]
         if getattr(sys, "frozen", False):
             # PyInstaller 应用：同一个 exe 用 --backend-v1 进入命令行后端。
+            env = QProcessEnvironment.systemEnvironment()
+            env.insert("NOODLE_STRETCHER_HIDDEN_CHILD", "1")
+            proc.setProcessEnvironment(env)
             child = [sys.executable, "--backend-v1"] + run_args
         else:
             child = [sys.executable, "-B", "-m", "noodle_stretcher.core.v1"] + run_args

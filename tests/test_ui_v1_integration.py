@@ -74,6 +74,9 @@ class UiV1IntegrationTest(unittest.TestCase):
 
         cls.wav = cls.tmpdir / "tone_05s.wav"
         _make_tone(cls.wav, 0.5)
+        cls.opus = cls.tmpdir / "tone_05s.opus"
+        v1.process_wav(str(cls.wav), str(cls.opus), ratio=1.0, pitch_semitones=0.0,
+                       verbose=False, output_format="opus", profile="fast")
         cls.wav50 = cls.tmpdir / "tone_50s.wav"
         _make_tone(cls.wav50, 50.0)
         cls.wav3 = cls.tmpdir / "three_channel.wav"
@@ -279,6 +282,7 @@ class UiV1IntegrationTest(unittest.TestCase):
         try:
             self.assertTrue(w._output_auto)
             self.assertEqual(w.output_edit.text(), "")
+            self.assertEqual(w.output_edit.placeholderText(), "（默认）原始文件夹")
             w.add_files([str(src)])
             self.assertEqual(Path(w.output_edit.text()), srcdir)
             self.assertFalse(w._auto_output_fallback)
@@ -336,6 +340,31 @@ class UiV1IntegrationTest(unittest.TestCase):
                 self.assertIn("输出目录不可写", w.status_label._full)
         finally:
             self._close(w)
+
+    def test_11_opus_input_e2e(self):
+        w, out = self._new_window("opus_in")
+        try:
+            self.assertIn(".opus", studio.SUPPORTED_EXT)
+            w.add_files([str(self.opus)])
+            self.assertEqual(len(w._rows), 1)
+            self.assertEqual(w._rows[0].path, self.opus)
+            self.assertIsNotNone(w._rows[0].meta.duration)
+            proc = self._start(w, self.opus, "fast", "flac")
+            self._assert_v1_args(proc, self.opus, "fast", "flac")
+            self.assertTrue(_pump(self.app, lambda: not w._running, 120.0))
+            self.assertEqual((w._done, w._failed), (1, []))
+            outs = list(out.glob("*.flac"))
+            self.assertEqual(len(outs), 1)
+            ref = self.tmpdir / "ref_opus_in.flac"
+            v1.process_wav(str(self.opus), str(ref), ratio=1.2, pitch_semitones=0.0,
+                           verbose=False, output_format="flac", profile="fast")
+            a, _ = sf.read(str(outs[0]), dtype="int32")
+            b, _ = sf.read(str(ref), dtype="int32")
+            self.assertTrue(np.array_equal(a, b))
+        finally:
+            self._close(w)
+            for p in out.glob("*.flac"):
+                p.unlink()
 
     # ------------------------------------------------------------------ errors
     def test_06_backend_failure_three_channel(self):
