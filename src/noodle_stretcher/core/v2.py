@@ -432,7 +432,7 @@ def stretch_band_v2_joint(x, fs, target_frames, lo_hz, hi_hz,
 # 复用 V20 管线
 # ---------------------------------------------------------------------------
 @contextmanager
-def _v2_core(profile="meticulous", fs=v1.V1_REFERENCE_FS):
+def _v2_core(profile="veryslow", fs=v1.V1_REFERENCE_FS):
     """只在本次调用内把 V19 单带入口换成 V2 并套用 V1 的分档/核心目标表。
 
     六档目标采样率随实际输入 fs 联动（v1.core_rates_for_fs）。
@@ -469,7 +469,7 @@ def _v2_core(profile="meticulous", fs=v1.V1_REFERENCE_FS):
 
 
 def stretch_signal_v2_components(data, fs, target_frames, verbose=False,
-                                 workers=None, profile="meticulous",
+                                 workers=None, profile="veryslow",
                                  stats_out=None):
     """V2 核心：临时替换 V19 的单带核心为 V2，其余完全复用 V20 流程。
 
@@ -491,7 +491,7 @@ def stretch_signal_v2_components(data, fs, target_frames, verbose=False,
 
 
 def process_wav(input_path, output_path, ratio=1.2, pitch_semitones=0.0,
-                verbose=True, output_format="flac", profile="meticulous"):
+                verbose=True, output_format="flac", profile="veryslow"):
     """整文件入口：仅把每带事件核心换成 V2，V20 外层/保存/低通支路不变。"""
     profile = normalize_profile(profile)
     effective = v1._profile_settings(profile)

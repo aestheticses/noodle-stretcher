@@ -51,12 +51,12 @@ class V19BoundarySmokeTest(unittest.TestCase):
         self.assertLess(float(np.max(np.abs(lead_out))),
                         2.0 * float(np.max(np.abs(x[:882, 0]))))
 
-    def test_v1_meticulous_leading_stays_at_noise_floor(self):
-        """V1 meticulous 1.2x（parallel 路径，频带分解 + 后 EQ 一起走）：开头回到输入底噪。"""
+    def test_v1_veryslow_leading_stays_at_noise_floor(self):
+        """V1 veryslow 1.2x（parallel 路径，频带分解 + 后 EQ 一起走）：开头回到输入底噪。"""
         x = _synthetic()
         target = int(round(1.2 * N))
         hi, lo = v1.stretch_signal_v1_components(
-            x.copy(), FS, target, workers=8, profile="meticulous")
+            x.copy(), FS, target, workers=8, profile="veryslow")
         y = hi + lo
         self.assertEqual(y.shape, (target, 2))
         self.assertTrue(np.isfinite(y).all())

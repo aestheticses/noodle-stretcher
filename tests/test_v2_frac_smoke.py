@@ -349,7 +349,7 @@ class V2FracSmokeTest(unittest.TestCase):
         self.assertTrue(np.all(yz == 0.0))
         self.assertEqual(vf.get_stats()["bands_all_zero"], 1)
 
-        # T<N 全管线（meticulous / fast + FLAC）跑通。
+        # T<N 全管线（veryslow / fast + FLAC）跑通。
         fs2 = 48000
         n2 = 4800
         t2 = np.arange(n2, dtype=np.float64) / fs2
@@ -361,7 +361,7 @@ class V2FracSmokeTest(unittest.TestCase):
         orig_joint = v19.stretch_band_v19_joint
         st2 = {}
         hi, lo = vf.stretch_signal_v2_frac_components(
-            x2, fs2, T2, verbose=False, workers=2, profile="meticulous",
+            x2, fs2, T2, verbose=False, workers=2, profile="veryslow",
             stats_out=st2)
         self.assertEqual(hi.shape, (T2, 2))
         self.assertEqual(lo.shape, (T2, 2))
@@ -496,11 +496,11 @@ class V2FracSmokeTest(unittest.TestCase):
             self.assertIs(v19.stretch_band_v19_joint, orig_joint)
             self.assertEqual(v1.V1_CORE_ADMISSION_RATIO, orig_ratio)
 
-            # 接着跑 meticulous：仍为 0.16/32tap/16相位/1/16网格/float q/always fade。
+            # 接着跑 veryslow：仍为 0.16/32tap/16相位/1/16网格/float q/always fade。
             info_s = vf.process_wav(inp, out_std, ratio=1.2,
                                     verbose=False, output_format="flac",
-                                    profile="meticulous")
-            self.assertEqual(info_s["profile"], "meticulous")
+                                    profile="veryslow")
+            self.assertEqual(info_s["profile"], "veryslow")
             self.assertEqual(info_s["core_admission_ratio"], 0.16)
             self.assertEqual(info_s["interpolation_taps"], 32)
             self.assertEqual(info_s["phase_count"], 16)
@@ -559,7 +559,7 @@ class V2FracSmokeTest(unittest.TestCase):
 
         st = {}
         hi, lo = vf.stretch_signal_v2_frac_components(
-            x, fs, T, verbose=False, workers=2, profile="meticulous",
+            x, fs, T, verbose=False, workers=2, profile="veryslow",
             stats_out=st)
         self.assertEqual(hi.shape, (T, 2))
         self.assertEqual(lo.shape, (T, 2))
@@ -621,7 +621,7 @@ class V2FracSmokeTest(unittest.TestCase):
 
         # 六档目标率随输入 fs 联动；v2-frac 的上下文也要套用同一张联动表。
         tfs44 = v1.make_core_target_fs(v20.V20_BAND_EDGES, fs=44100)
-        with vf._frac_core("meticulous", fs=44100):
+        with vf._frac_core("veryslow", fs=44100):
             self.assertTrue(np.array_equal(v20.V20_CORE_BAND_TARGET_FS, tfs44))
             self.assertEqual(int(v20.V20_CORE_BAND_TARGET_FS[-1]), 44100)
         self.assertIs(v20.V20_CORE_BAND_TARGET_FS, orig_std)

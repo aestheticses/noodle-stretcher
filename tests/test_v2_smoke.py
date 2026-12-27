@@ -226,7 +226,7 @@ class V2SmokeTest(unittest.TestCase):
                 i1 = v1.process_wav(inp, out_v1a, ratio=1.2, verbose=False,
                                     output_format="flac")
                 self.assertEqual(calls["n"], 0)
-                # 默认 profile=meticulous 的 V2 整文件路径也跑通。
+                # 默认 profile=veryslow 的 V2 整文件路径也跑通。
                 info = v2.process_wav(inp, out, ratio=1.2, verbose=False,
                                       output_format="flac")
                 self.assertGreater(calls["n"], 0)
@@ -243,7 +243,7 @@ class V2SmokeTest(unittest.TestCase):
             self.assertEqual(info["algorithm_label"], "V2")
             self.assertEqual(info["device"], "cpu_v2")
             self.assertTrue(info["stereo_linked"])
-            self.assertEqual(info["profile"], "meticulous")
+            self.assertEqual(info["profile"], "veryslow")
             self.assertEqual(info["frames"], T)
             self.assertEqual(info["quiet_mask_mode"], "quietL_and_quietR")
             self.assertIn("v2_stats", info)

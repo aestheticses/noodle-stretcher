@@ -1,6 +1,6 @@
 """V21：V20核心算法 + V17式内存优化（第一阶段）。
 
-与V20相同的meticulous(87带，旧名standard)/fast(44带)算法、六区核心降采样、固定校准表；
+与V20相同的veryslow(87带，旧名standard)/fast(44带)算法、六区核心降采样、固定校准表；
 区别只在内存/输出路径：
 1. 所有worker直接累加到全进程唯一的6个大区累加数组（按大区加锁）；
 2. 长音频分块仍为45s/2s交叠，但结果写普通临时float32文件，不再映射整首输出。
@@ -17,11 +17,11 @@ V21_WORKERS = int(os.environ.get("V21_WORKERS", "8"))
 
 
 def stretch_signal_v21_components(data, fs, target_frames, verbose=False,
-                                  workers=None, profile="meticulous"):
+                                  workers=None, profile="veryslow"):
     profile = normalize_profile(profile)
     if workers is None:
         workers = V21_WORKERS
-    if profile == "meticulous":
+    if profile == "veryslow":
         edges = v20.V20_BAND_EDGES
         target = v20.V20_CORE_BAND_TARGET_FS
         gains = v20.V20_FIXED_GAINS
@@ -41,7 +41,7 @@ def stretch_signal_v21_components(data, fs, target_frames, verbose=False,
 
 
 def process_wav(input_path, output_path, ratio=1.2, pitch_semitones=0.0,
-                verbose=True, output_format="flac", profile="meticulous"):
+                verbose=True, output_format="flac", profile="veryslow"):
     profile = normalize_profile(profile)
     orig = v18.stretch_signal_v18_components
 
@@ -61,14 +61,14 @@ def process_wav(input_path, output_path, ratio=1.2, pitch_semitones=0.0,
 
 def main(argv=None):
     ap = argparse.ArgumentParser(
-        description="V21：V20核心（meticulous 87带/fast 44带）+ 共享大区累加 + 流式输出")
+        description="V21：V20核心（veryslow 87带/fast 44带）+ 共享大区累加 + 流式输出")
     ap.add_argument("input")
     ap.add_argument("output")
     ap.add_argument("--ratio", type=float, default=1.2)
     ap.add_argument("--pitch", type=float, default=0.0)
     ap.add_argument("--output-format", choices=("flac", "opus", "aac"), default="flac")
     ap.add_argument("--profile", type=normalize_profile,
-                    choices=("meticulous", "fast"), default="meticulous")
+                    choices=("veryslow", "fast"), default="veryslow")
     a = ap.parse_args(argv)
     process_wav(a.input, a.output, ratio=a.ratio, pitch_semitones=a.pitch,
                 output_format=a.output_format, profile=a.profile)

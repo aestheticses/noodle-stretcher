@@ -1,6 +1,6 @@
 # 命令行用法（标准线路 V2-frac；旧 V1/V2/V3 可显式选）
 
-> 档位名说明（2026-12-28）：默认质量档 `standard` 已更名 `meticulous`（旧名 `standard` 仍作为兼容别名接受）；下文“标准线路”指默认算法线路 v2frac，不是档位名。
+> 档位名说明（2026-12-28）：默认质量档 `standard` 已更名 `veryslow`（旧名 `standard` 及短暂用过的 `meticulous` 仍作为兼容别名接受）；下文“标准线路”指默认算法线路 v2frac，不是档位名。
 
 发布包只有一个程序：`dist\音乐拉面师傅_CPU\音乐拉面师傅_CPU.exe`。
 
@@ -12,7 +12,7 @@
 
 .\dist\音乐拉面师傅_CPU\音乐拉面师傅_CPU.exe `
   "E:\Music\example.wav" "E:\Music\example_out.flac" `
-  --ratio 1.2 --pitch 0 --profile meticulous --output-format flac
+  --ratio 1.2 --pitch 0 --profile veryslow --output-format flac
 ```
 
 源码运行同一入口：
@@ -36,7 +36,7 @@ $env:PYTHONPATH = "$PWD\src"
 ```text
 usage: 音乐拉面师傅_CPU.exe [-h] [--ratio RATIO] [--pitch PITCH]
                            [--output-format {flac,opus,aac}]
-                           [--profile {meticulous,fast,ultrafast}]
+                           [--profile {veryslow,fast,ultrafast}]
                            [--stereo-mode {v2frac,v1,v2,v3}] [--version]
                            input output
 ```
@@ -48,7 +48,7 @@ usage: 音乐拉面师傅_CPU.exe [-h] [--ratio RATIO] [--pitch PITCH]
 | `--ratio` | 时长倍率，默认 `1.2`。 |
 | `--pitch` | 音高偏移，单位半音，默认 `0`。 |
 | `--output-format` | `flac`（默认，无损）、`opus`、`aac`。 |
-| `--profile` | `meticulous`（默认，一丝不苟/质量优先、最慢；旧名 `standard` 仍接受）、`fast`（速度优先）或 `ultrafast`（仅 v2frac：32 带 + FP16 链，最快）。 |
+| `--profile` | `veryslow`（默认，质量优先、最慢；旧名 `standard` / `meticulous` 仍接受）、`fast`（速度优先）或 `ultrafast`（仅 v2frac：32 带 + FP16 链，最快）。 |
 | `--stereo-mode` | `v2frac`（默认，标准线路：浮点周期 + 分数延迟）、`v1`（旧逐声道整数周期）、`v2`（旧共享左计划）、`v3`（旧相位分组实验）。 |
 | `--version` | 显示版本并退出。 |
 | `-h, --help` | 显示帮助。 |
@@ -58,7 +58,7 @@ usage: 音乐拉面师傅_CPU.exe [-h] [--ratio RATIO] [--pitch PITCH]
 
 `--profile fast` 走 V2-frac fast 档：44 活动带、准入 0.20、周期 1/4 样本
 （2 位小数/4 相位）、16-tap Kaiser（β=5.50）、q4 整数坐标、关闭接缝 fade；
-`meticulous` 档仍为 87 带、0.16 准入、1/16 样本、32 tap、16 相位与 always fade；旧名 `standard` 等价。
+`veryslow` 档仍为 87 带、0.16 准入、1/16 样本、32 tap、16 相位与 always fade；旧名 `standard` / `meticulous` 等价。
 旧 `--stereo-mode v1/v2/v3` 的 fast 参数保持原样。
 
 `--profile ultrafast` 仅支持默认的 `--stereo-mode v2frac`：32 条活动带（U32 表）、

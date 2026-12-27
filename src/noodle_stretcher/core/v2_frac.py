@@ -23,7 +23,7 @@
    `V2_FRAC_FADE=0` 可关闭。`F<2` / 后续自然段不足 / 越过源末尾时不淡化。
    它保留 V2-frac 默认始终淡化的行为（未实现 V2 的闭合检查）。
 6. 复用 V20 分带/cleanup/固定增益/RMS/后 EQ/保存流程（通过替换 v19 单带入口）。
-   V1/V2/V2-frac 的六档目标率均已改为随输入 fs 联动、meticulous（旧名 standard）
+   V1/V2/V2-frac 的六档目标率均已改为随输入 fs 联动、veryslow（旧名 standard / meticulous）
    准入0.16。
    info 标注算法参数与未实现项。
 
@@ -35,12 +35,12 @@
   V2_FRAC_KAISER_BETA（默认8.6）。
 - fast 档为独立产品参数：44 带、准入 0.20、1/4 样本网格（2 位小数/4 相位）、
   16 tap（重新标定 β）、整数 q4 坐标（q4>>2 与 q4&3）、fast 专属 fade 与
-  cleanup。meticulous 档的以上默认全部不变。
+  cleanup。veryslow 档的以上默认全部不变。
 - ultrafast 档为独立试验档（仅 v2frac）：32 条活动带（U32 表）、准入 0.24、七区
   （新增 2/3×fs 大区）、输入解码即转 FP16 且后续音频缓冲保持 FP16（FFT/乘加内部用
   f32/complex64 计算，结果回 f16）；cleanup 仍为 4 阶，其余继承 fast。逐带增益用
-  动态校准，后 EQ 沿用 fast 表。meticulous/fast 的参数与 dtype 行为全部保持不变
-  （standard 是 meticulous 的旧名别名，仍可使用）。
+  动态校准，后 EQ 沿用 fast 表。veryslow/fast 的参数与 dtype 行为全部保持不变
+  （standard / meticulous 是 veryslow 的旧名别名，仍可使用）。
 - 需要整数输出长度 T：natural_len 是浮点，超出部分按 T 截断、不足部分补零。
 """
 from __future__ import annotations
@@ -90,11 +90,11 @@ V2_FRAC_FAST_FADE_DIVISOR = int(
 
 
 def _frac_params(profile=None):
-    """返回当前档位的 V2-frac 参数；None 等同于 meticulous 当前默认。"""
+    """返回当前档位的 V2-frac 参数；None 等同于 veryslow 当前默认。"""
     profile = normalize_profile(profile)
-    if profile in (None, "meticulous"):
+    if profile in (None, "veryslow"):
         return {
-            "profile": "meticulous",
+            "profile": "veryslow",
             "taps": int(V2_FRAC_TAPS),
             "phases": int(V2_FRAC_PHASES),
             "beta": float(V2_FRAC_KAISER_BETA),
@@ -1374,10 +1374,10 @@ def stretch_band_v2_frac_joint(x, fs, target_frames, lo_hz, hi_hz,
 
 
 @contextmanager
-def _frac_core(profile="meticulous", fs=v1.V1_REFERENCE_FS):
+def _frac_core(profile="veryslow", fs=v1.V1_REFERENCE_FS):
     """临时把 v19 单带入口换成 V2-frac，并套用随输入 fs 联动的目标表。"""
     profile = normalize_profile(profile)
-    if profile not in ("meticulous", "fast", "ultrafast"):
+    if profile not in ("veryslow", "fast", "ultrafast"):
         raise ValueError("unknown V1 profile: %r" % (profile,))
     if profile != "ultrafast":
         v1._profile_settings(profile)
@@ -1431,7 +1431,7 @@ def _frac_core(profile="meticulous", fs=v1.V1_REFERENCE_FS):
 
 
 def stretch_signal_v2_frac_components(data, fs, target_frames, verbose=False,
-                                      workers=None, profile="meticulous",
+                                      workers=None, profile="veryslow",
                                       stats_out=None):
     """V2-frac 标准核心：复用 V20 分带/cleanup/增益/RMS/后 EQ。"""
     profile = normalize_profile(profile)
@@ -1453,7 +1453,7 @@ def stretch_signal_v2_frac_components(data, fs, target_frames, verbose=False,
 
 
 def process_wav(input_path, output_path, ratio=1.2, pitch_semitones=0.0,
-                verbose=True, output_format="flac", profile="meticulous"):
+                verbose=True, output_format="flac", profile="veryslow"):
     """V2-frac 整文件入口（标准线路）：每带事件核心用浮点周期 + 分数延迟。"""
     profile = normalize_profile(profile)
     if profile == "ultrafast":
@@ -1485,7 +1485,7 @@ def process_wav(input_path, output_path, ratio=1.2, pitch_semitones=0.0,
         info["algorithm_label"] = (
             "V2-frac fast (44 bands, 1/4 period, q4 integer coords)")
     else:
-        info["algorithm_label"] = "V2-frac meticulous (float period + fractional delay)"
+        info["algorithm_label"] = "V2-frac veryslow (float period + fractional delay)"
     info["device"] = "cpu_v2_frac"
     info["event_core"] = "v2_frac"
     info["stereo_mode"] = "per_band_left_fractional_plan_shared_by_right"

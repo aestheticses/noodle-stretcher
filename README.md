@@ -7,19 +7,19 @@
 当前版本：**v1.0.0** · 项目源码许可证：**MPL-2.0** · [下载预编译包](https://github.com/aestheticses/noodle-stretcher/releases)
 
 > **2026-12-28 更新说明**
-> - **档位改名**：默认质量档 `standard` 更名为 **`meticulous`**（一丝不苟、精工细作，暗含最慢）。`meticulous` 仍是原来的 87 带 / 0.16 准入 / 32-tap / 16 相位 / always fade，算法与输出不变；旧名 `standard` 仍作为兼容别名（CLI 与 Python API）接受，输出元数据统一写 `profile="meticulous"`；桌面界面不改（仍显示“标准 / 快速”，底层继续传旧别名 `standard`，由 CLI 归一为 `meticulous`）。
-> - **V2-frac `fast` 档升级**：`--profile fast` 沿用 44 条活动带，准入提高到 **0.20**；周期改为 **1/4 样本网格（2 位小数、4 相位）**，fast 路径用整数 **q4** 坐标（`q4>>2` / `q4&3`），不再做浮点 floor/相位乘法；插值改为 **16-tap Kaiser（β=5.50）**；关闭接缝 fade；fast 的 insert 映射向量化；保留双向过零锚点与 `T<N` 浮点 delete。`meticulous` 档的 0.16 / 1/16 网格 / 32 tap / 16 相位 / always fade 全部不变。
+> - **档位改名**：默认质量档 `standard` 更名为 **`veryslow`**（与 x264/ffmpeg 的慢档同名，质量优先、最慢）。`veryslow` 仍是原来的 87 带 / 0.16 准入 / 32-tap / 16 相位 / always fade，算法与输出不变；旧名 `standard`（以及短暂用过的 `meticulous`）仍作为兼容别名（CLI 与 Python API）接受，输出元数据统一写 `profile="veryslow"`；桌面界面不改（仍显示“标准 / 快速”，底层继续传旧别名 `standard`，由 CLI 归一为 `veryslow`）。
+> - **V2-frac `fast` 档升级**：`--profile fast` 沿用 44 条活动带，准入提高到 **0.20**；周期改为 **1/4 样本网格（2 位小数、4 相位）**，fast 路径用整数 **q4** 坐标（`q4>>2` / `q4&3`），不再做浮点 floor/相位乘法；插值改为 **16-tap Kaiser（β=5.50）**；关闭接缝 fade；fast 的 insert 映射向量化；保留双向过零锚点与 `T<N` 浮点 delete。`veryslow` 档的 0.16 / 1/16 网格 / 32 tap / 16 相位 / always fade 全部不变。
 > - 同机 40 s 标准测例（44.1 kHz、双声道、ratio 1.2）：旧 fast 31.21 s / 1.265 GB，新 fast **13.11 s / 1.242 GB**（wall −58.0%）；RMS 差 <0.00001 dB。旧 V1/V2/V3 的 fast 档仍是 0.16，不受此改动影响。
-> - **新增 `--profile ultrafast`（仅 V2-frac）**：U32 表 32 条活动带；准入 **0.24**，七区采样率增加 **2/3×fs**（48k 参考 32000 Hz）；输入解码后立即转 **FP16**，之后分带/插值/cleanup/累加/后 EQ 音频存储全程保持 FP16（FFT 与乘加内部用 f32/complex64 计算，结果回 f16；仅最终写文件转 f32）。cleanup 仍为 4 阶。test.wav（48 kHz、26.39 s、ratio 1.2）实测 **6.63 s / 0.869 GB**（fast 9.56 s、meticulous 37.69 s）；40 s 标准测例 9.79 s（fast 13.11 s、meticulous 52.97 s）；12 s 测例 2.83 s。
+> - **新增 `--profile ultrafast`（仅 V2-frac）**：U32 表 32 条活动带；准入 **0.24**，七区采样率增加 **2/3×fs**（48k 参考 32000 Hz）；输入解码后立即转 **FP16**，之后分带/插值/cleanup/累加/后 EQ 音频存储全程保持 FP16（FFT 与乘加内部用 f32/complex64 计算，结果回 f16；仅最终写文件转 f32）。cleanup 仍为 4 阶。test.wav（48 kHz、26.39 s、ratio 1.2）实测 **6.63 s / 0.869 GB**（fast 9.56 s、veryslow 37.69 s）；40 s 标准测例 9.79 s（fast 13.11 s、veryslow 52.97 s）；12 s 测例 2.83 s。
 > - 长文件外层分段改为 **标称 40 s、在 ±5 s 内按 10 ms hop 搜索 0.2 s 最低 RMS 细窗剪口、重叠 0.2 s**；搜索仍受 `V18_CHUNK_WORK_FRAMES` 工作帧预算约束。
 > - fast 的可调实验环境变量：`V2_FRAC_FAST_TAPS`、`V2_FRAC_FAST_BETA`、`V2_FRAC_FAST_FADE`、`V2_FRAC_FAST_FADE_DIVISOR`、`V2_FRAC_FAST_CLEANUP_ORDER`、`V20_FAST_WORKERS`；默认值即产品定义。
 
 > **2026-12-27 更新说明**
 > - **V2-frac 成为标准线路**：默认 `--stereo-mode v2frac`（CLI/UI 通过 `v1.main` 分派）走 V2-frac；左声道浮点零交叉/周期（1/16 采样点网格），左右共享同一浮点源时间映射 + 32-tap Kaiser-windowed-sinc 分数延迟；T>N 插入与 T<N 删除走同一套浮点算法；默认关闭时间误差抖动。
 > - 桌面界面、命令行与打包统一入口：两者合并为同一个 exe，无参数/双击打开界面，带参数走命令行。旧 V1 可显式用 `--stereo-mode v1`。
-> - V1 事件算法改为**全过零候选、整自然周期零缩放**；`meticulous`（旧名 `standard`）87 带 / 0.16 准入 / **关闭时间误差抖动**，`fast` 44 带 / 0.16 准入 / 关闭抖动；六档目标采样率随输入采样率联动（48k 参考比例 1/6,1/5,1/4,1/3,1/2,1）。
+> - V1 事件算法改为**全过零候选、整自然周期零缩放**；`veryslow`（当时称 `standard`）87 带 / 0.16 准入 / **关闭时间误差抖动**，`fast` 44 带 / 0.16 准入 / 关闭抖动；六档目标采样率随输入采样率联动（48k 参考比例 1/6,1/5,1/4,1/3,1/2,1）。
 > - 界面文案精简（质量只显示“标准 / 快速”），新增 **Opus 输入**，默认输出到原始文件夹。
-> - 试听对照已用 V1 meticulous 重新生成；完整变更见 [CHANGELOG.md](CHANGELOG.md)。
+> - 试听对照已用 V1 veryslow 重新生成；完整变更见 [CHANGELOG.md](CHANGELOG.md)。
 
 ---
 
@@ -29,7 +29,7 @@
 
 SLCI-TSM 做的事情很直接：**把音乐拉长或缩短，同时尽量保持原来的音高。**
 
-V1 先把每个声道通过 **FFT 分成许多细频段**（meticulous 为 87 条活动带 + 1 条极低频支路；fast 为 44 条活动带 + 1 条支路）。每个活动频段都可以单独看成一条随时间起伏的波形。V1 用**过零点**定义自然周期：对每个过零点 `cz[i]`，到下一个同方向过零点 `cz[i+2]` 之间的波形就是一个完整自然周期；上升、下降过零点都是候选锚点。
+V1 先把每个声道通过 **FFT 分成许多细频段**（veryslow 为 87 条活动带 + 1 条极低频支路；fast 为 44 条活动带 + 1 条支路）。每个活动频段都可以单独看成一条随时间起伏的波形。V1 用**过零点**定义自然周期：对每个过零点 `cz[i]`，到下一个同方向过零点 `cz[i+2]` 之间的波形就是一个完整自然周期；上升、下降过零点都是候选锚点。
 
 - **想拉长**：原来的周期都保留；当输出时间落后超过当前自然周期的**一半**时，把当前自然周期**原样复制**一份插进去。
 - **想缩短**：当输出时间超前超过当前自然周期的**一半**时，直接**跳过**这个完整自然周期。
@@ -58,7 +58,7 @@ V1 先把每个声道通过 **FFT 分成许多细频段**（meticulous 为 87 �
 |:---:|:---:|:---:|:---:|
 | [▶ 播放](https://aestheticses.github.io/noodle-stretcher/listening.html?track=ambience_vocal&v=original&autoplay=1) | [▶ 播放](https://aestheticses.github.io/noodle-stretcher/listening.html?track=ambience_vocal&v=slci_tsm&autoplay=1) | [▶ 播放](https://aestheticses.github.io/noodle-stretcher/listening.html?track=ambience_vocal&v=rubberband_r3&autoplay=1) | [▶ 播放](https://aestheticses.github.io/noodle-stretcher/listening.html?track=ambience_vocal&v=ffmpeg_atempo&autoplay=1) |
 
-**试听条件**：三个拉伸结果都到同一目标帧数。试听页播放libmp3lame `-q:a 0` V0 MP3预览（另有AAC 256kbps/H.264小MP4供下载）；都是有损编码，所以不应用这些预览做客观打分。完整规格、统一增益、峰值、SHA256与复现命令见 [docs/audio/README.md](docs/audio/README.md)；原始对齐数据在 [previews.json](docs/audio/previews.json)。本项目列是 **V1 meticulous（CPU、87 活动带，旧名 standard）** 的 1.2× 输出；其他参照保持同条件。
+**试听条件**：三个拉伸结果都到同一目标帧数。试听页播放libmp3lame `-q:a 0` V0 MP3预览（另有AAC 256kbps/H.264小MP4供下载）；都是有损编码，所以不应用这些预览做客观打分。完整规格、统一增益、峰值、SHA256与复现命令见 [docs/audio/README.md](docs/audio/README.md)；原始对齐数据在 [previews.json](docs/audio/previews.json)。本项目列是 **V1 veryslow（CPU、87 活动带，旧名 standard / meticulous）** 的 1.2× 输出；其他参照保持同条件。
 
 **怎么用**：Pop可重点听鼓点/瞬态起音是否清楚、有没有拖尾或机械重复；氛围人声可听长音的稳定、气声/齿音、空间宽度、是否有颤动/水下感。这里只提供同条件对照，**不替耳朵下“我们全面更好”的结论**；欢迎带具体时间点反馈。
 
@@ -94,13 +94,13 @@ SLCI-TSM 核心本身**只做保持音高的时间伸缩**。设输入帧数 `N`
 | 拉长2倍、降八度 | 2.0 | −12 | 0.5 | 1.00 | 核心不动→带限重采样把N帧变2N帧 |
 | 拉长1.5倍、升3.2半音 | 1.5 | +3.2 | ≈1.203 | ≈1.805 | 核心拉1.805倍→重采样落到1.5N帧 |
 
-V1 沿用 V20 的固定频带边界与帧数控制（meticulous 87 条活动带，fast 44 条）；cleanup 与后 EQ 的滤波器仍按实际 `fs` 计算。
+V1 沿用 V20 的固定频带边界与帧数控制（veryslow 87 条活动带，fast 44 条）；cleanup 与后 EQ 的滤波器仍按实际 `fs` 计算。
 
-### 2. 分带：meticulous 87 带 / fast 44 带与互补高通分解
+### 2. 分带：veryslow 87 带 / fast 44 带与互补高通分解
 
 V1 不再另造频带表，直接沿用 V20 的两套固定表，且每个声道独立做完整分带：
 
-- **meticulous（默认，旧名 standard）**：1 条极低频支路 + 87 条活动带。活动带 1 约为 28.3058–35.656 Hz，之后是 2 半音带与 1 半音带；最上面一带上界为无穷、实际到输入 Nyquist。
+- **veryslow（默认；旧名 standard / meticulous）**：1 条极低频支路 + 87 条活动带。活动带 1 约为 28.3058–35.656 Hz，之后是 2 半音带与 1 半音带；最上面一带上界为无穷、实际到输入 Nyquist。
 - **fast**：H46 合并表，1 条极低频支路 + 44 条活动带。低频/中频较疏、高频较密。
 - **极低频支路**只做线性时间插值，不做周期插删、cleanup、单带 RMS 和后 EQ；它与所有活动带相加仍恢复原信号。
 
@@ -111,7 +111,7 @@ z_k = irfft(X · h_k)
 band_k = irfft(X · (h_k − h_{k+1})) = z_k − z_{k+1}
 ```
 
-因此顺序滚动时，**同一边界的 `z_k` 只算一次、相邻两带共用**。V1 在六区核心采样率中继续使用 V20 的准入规则：带的上界 `≤ 准入系数 × 目标核心采样率` 才进低 rate 区，否则升到更高 rate；meticulous 与 fast 的默认准入系数均为 `0.16`（meticulous 可用 `V1_CORE_ADMISSION_RATIO` 覆盖）。六档目标采样率不再是固定的 48k 绝对值，而是以 48k 的 `8000/9600/12000/16000/24000/48000` 为参考比例 **随输入采样率联动**：48k→原表，44.1k→`7350/8820/11025/14700/22050/44100`，96k→`16000/19200/24000/32000/48000/96000`。
+因此顺序滚动时，**同一边界的 `z_k` 只算一次、相邻两带共用**。V1 在六区核心采样率中继续使用 V20 的准入规则：带的上界 `≤ 准入系数 × 目标核心采样率` 才进低 rate 区，否则升到更高 rate；veryslow 与 fast 的默认准入系数均为 `0.16`（veryslow 可用 `V1_CORE_ADMISSION_RATIO` 覆盖）。六档目标采样率不再是固定的 48k 绝对值，而是以 48k 的 `8000/9600/12000/16000/24000/48000` 为参考比例 **随输入采样率联动**：48k→原表，44.1k→`7350/8820/11025/14700/22050/44100`，96k→`16000/19200/24000/32000/48000/96000`。
 
 ### 3. 每个子带怎样找局部周期
 
@@ -136,7 +136,7 @@ err_num = T*a − N*(a + delta)
 
 插入后 `delta` 增加 `period`，再判当前锚点是否还要再插；同一锚点可连续插入多份。**插入的整段 `x[a:a+period]` 与源周期逐样点相同，不做带限/线性重采样，也不做双声道平均。** 旧的“每 5 个周期插第 3 个周期副本”“最大余数分配”规则已不再使用。
 
-**时间误差抖动（默认关闭）**：meticulous 与 fast 默认都不加时间误差抖动。旧的 `uniform`（`d ∈ (−0.1,+0.1)`，比较 `err_num + N*d`）仅作为实验路径保留：显式设 `V1_DITHER_MODE=uniform`、`V1_DITHER_AMPLITUDE=0.1` 时启用；固定种子 `20261227`，每声道独立流（seed + 声道号）。`V1_TRIGGER_RULE=zero_sign`、`V1_DITHER_SEED` 仍可覆盖做对照实验。
+**时间误差抖动（默认关闭）**：veryslow 与 fast 默认都不加时间误差抖动。旧的 `uniform`（`d ∈ (−0.1,+0.1)`，比较 `err_num + N*d`）仅作为实验路径保留：显式设 `V1_DITHER_MODE=uniform`、`V1_DITHER_AMPLITUDE=0.1` 时启用；固定种子 `20261227`，每声道独立流（seed + 声道号）。`V1_TRIGGER_RULE=zero_sign`、`V1_DITHER_SEED` 仍可覆盖做对照实验。
 
 所有事件完成后，自然长度若与目标还差少量整数帧，只在**输出末尾**裁剪或补零；绝不能重采样相邻周期或整带。
 
@@ -156,13 +156,13 @@ err_num = T*a − N*(a + delta)
 
 局部插删周期会让子带波形带外泄漏/产生周期边界伪影，所以每条带按原顺序做收尾：
 
-- **逐带零相位cleanup**：4阶 Butterworth 的幅频平方 `|H_sos(e^jw)|²`，零相位频域处理；meticulous 87 条活动带、fast 44 条都走此步，极低频线性支路不做 cleanup。
+- **逐带零相位cleanup**：4阶 Butterworth 的幅频平方 `|H_sos(e^jw)|²`，零相位频域处理；veryslow 87 条活动带、fast 44 条都走此步，极低频线性支路不做 cleanup。
 - **逐带能量校正**：每条活动带记录拉伸前的输入均方 `pin`，cleanup 后再算 `pout`，用 `sqrt(pin/pout)` 做增益并限制在 ±12 dB 内。
 - **相加与RMS恢复**：该声道的活动带按同一目标帧数对齐后相加，再恢复到输入该声道信号的活动带合成支路 RMS。
-- **静态后EQ**：meticulous 与 fast 各用自己的固定后 EQ 表做零相位频域幅度均衡，恢复带边小谷；这一步之后保持 RMS。
+- **静态后EQ**：veryslow 与 fast 各用自己的固定后 EQ 表做零相位频域幅度均衡，恢复带边小谷；这一步之后保持 RMS。
 - **峰值保护**：若整段峰值 `> 1`，所有声道所有样点乘同一个增益归一到 0 dBFS，再写 FLAC PCM24；否则保持原电平，声道间比例不变。
 
-所以最终输出不是某一个带的“听感”，而是多条处理后带的相干叠加：**每条声道各有整套活动带（meticulous 87 / fast 44）再加一条极低频线性时间插值支路**。`cleanup/EQ` 决定伸缩后各带怎样重新合成。
+所以最终输出不是某一个带的“听感”，而是多条处理后带的相干叠加：**每条声道各有整套活动带（veryslow 87 / fast 44）再加一条极低频线性时间插值支路**。`cleanup/EQ` 决定伸缩后各带怎样重新合成。
 
 ### 7. 它与其它时间伸缩方法的区别
 
@@ -177,14 +177,14 @@ SLCI-TSM 不是“想当然把波形拉长”。它的取舍是明确的：**尽
 
 ### 8. 设计取舍与验证状态（不要忽略）
 
-- V1 的 `meticulous` 与 `fast` 都经过自动测试（帧数、逐样本、profile 默认值、长文件流式、界面/CLI 端到端）；`0.16 / 0.16` 准入、半周期阈值和**默认关闭时间误差抖动**是 V1 的锁定定义，六档目标率随输入 fs 联动。
+- V1 的 `veryslow` 与 `fast` 都经过自动测试（帧数、逐样本、profile 默认值、长文件流式、界面/CLI 端到端）；`0.16 / 0.16` 准入、半周期阈值和**默认关闭时间误差抖动**是 V1 的锁定定义，六档目标率随输入 fs 联动。
 - 通用 `λ>1`、`λ<1` 分支与独立变调使用同族插入/删除机制，已完成数值、帧计划、多采样率与界面/打包流程验证；但**没有把“所有倍率/所有音高、所有曲风都优于其它算法”作为已验证结论**。不同算法各有取向，请以下面试听素材和自己的素材为准。
 - 原周期“保留样点”不等于数学无损：cleanup、后EQ与最后峰值归一仍会改变波形；对强非周期/瞬态信号，周期峰的含义会变弱，此时只保留原带并在末端裁/补是刻意保留的退路。
 - 算法是确定性的（默认无随机抖动；如显式启用旧抖动路径也是固定种子）；没有使用机器学习模型/外部云端服务。输入音频只在本机处理。
 
 ### 9. 把整条链路串起来：伪代码与一个具体走例
 
-忽略输入条件的低采样率上采，下面是 V1（meticulous/fast）`R=1.2、pitch=0` 主干的高层伪代码：
+忽略输入条件的低采样率上采，下面是 V1（veryslow/fast）`R=1.2、pitch=0` 主干的高层伪代码：
 
 ```text
 process(x[N], fs, R, p, profile):
@@ -192,7 +192,7 @@ process(x[N], fs, R, p, profile):
     S = 2^(p/12); L = round(M*S)         # 核心帧数
     λ = L/N                              # 核心倍率≈R*S
     if λ != 1:
-        edges = V20 band table(profile)  # meticulous 87 / fast 44 active bands + low branch
+        edges = V20 band table(profile)  # veryslow 87 / fast 44 active bands + low branch
         for each channel ch independently:
             split x[ch] into bands (telescoping high-pass masks)
             low = low-frequency branch     # linear interpolation only
@@ -220,7 +220,7 @@ M = round(1.2 × 1,266,728) = round(1,520,073.6) = 1,520,074 帧
 S = 1，L = M，λ = 1.2
 ```
 
-在 V1 meticulous 下，每个声道是 87 条活动带加 1 条极低频支路；左右声道各自找过零点、各自按半周期误差决定复制/跳过完整自然周期（默认无时间误差抖动）。最终两个声道都精确对齐到 1,520,074 帧（31.668s）；再逐带 cleanup/能量校正、相加、RMS恢复、静态后EQ，与低频支路相加；整段峰值超过 1 时按所有声道共享的增益归一到 0 dBFS 并写 FLAC PCM24。
+在 V1 veryslow 下，每个声道是 87 条活动带加 1 条极低频支路；左右声道各自找过零点、各自按半周期误差决定复制/跳过完整自然周期（默认无时间误差抖动）。最终两个声道都精确对齐到 1,520,074 帧（31.668s）；再逐带 cleanup/能量校正、相加、RMS恢复、静态后EQ，与低频支路相加；整段峰值超过 1 时按所有声道共享的增益归一到 0 dBFS 并写 FLAC PCM24。
 
 ### 10. 想读/改代码，从哪里进
 
@@ -229,7 +229,7 @@ V1 的入口在 [`src/noodle_stretcher/core/v1.py`](src/noodle_stretcher/core/v1
 | 你要看的步骤 | 函数/常量 | 作用 |
 |---|---|---|
 | 时长/音高 → 帧计划 | `v17.plan_controls()` | `M`、`L`、`S`、`λ` 与实际音高 |
-| 频带表 | `v20.V20_BAND_EDGES`、`v20.V20_FAST_BAND_EDGES` | meticulous 87 活动带 / fast 44 活动带 |
+| 频带表 | `v20.V20_BAND_EDGES`、`v20.V20_FAST_BAND_EDGES` | veryslow 87 活动带 / fast 44 活动带 |
 | 过零点 | `v18.zero_crossings()` | 一个声道一条带内的上升/下降过零点 |
 | V1 事件计划 | `v1.plan_events_v1()` | 全过零候选、半周期阈值、静音平台；默认无时间误差抖动 |
 | 整周期装配 | `v1._assemble_plan_v1()` / `v1.stretch_band_v1()` | 原样复制/跳过整周期，仅末端裁/补 |
@@ -243,11 +243,11 @@ V1 的入口在 [`src/noodle_stretcher/core/v1.py`](src/noodle_stretcher/core/v1
 
 | 参数 | 默认值 | 含义/影响 |
 |---|---|---|
-| 活动带数 | meticulous `87` / fast `44` | 各自再加 1 条极低频线性插值支路；左右声道各自分带 |
+| 活动带数 | veryslow `87` / fast `44` | 各自再加 1 条极低频线性插值支路；左右声道各自分带 |
 | 候选锚点 | 全部上升/下降过零点 | `cz[i]` 的周期到下一个同方向零点 `cz[i+2]`；不固定奇偶 |
 | 拉长/缩短触发 | `half_period` | `2*err_num > N*period` 插，`2*err_num < −N*period` 删；可设 `V1_TRIGGER_RULE=zero_sign` |
-| 六区核心准入 | V1/V2/V3：meticulous `0.16` / fast `0.16`；**V2-frac fast `0.20`** | 带的上界 `≤ 系数×目标核心采样率` 才进低 rate 区，否则升到高 rate；六档核心目标采样率按输入 fs 联动 |
-| 时间误差抖动 | **默认关闭**（meticulous / fast） | 旧实验路径可显式设 `V1_DITHER_MODE=uniform` + `V1_DITHER_AMPLITUDE=0.1`；种子 `20261227`，每声道独立流 |
+| 六区核心准入 | V1/V2/V3：veryslow `0.16` / fast `0.16`；**V2-frac fast `0.20`** | 带的上界 `≤ 系数×目标核心采样率` 才进低 rate 区，否则升到高 rate；六档核心目标采样率按输入 fs 联动 |
+| 时间误差抖动 | **默认关闭**（veryslow / fast） | 旧实验路径可显式设 `V1_DITHER_MODE=uniform` + `V1_DITHER_AMPLITUDE=0.1`；种子 `20261227`，每声道独立流 |
 | 整周期缩放 | **关闭** | 插入的周期原样复制；删除不重采样邻周期；仅输出末端裁/补 |
 | cleanup | 4阶 Butterworth 幅频平方，零相位 | 活动带逐带；极低频线性支路不做 |
 | 逐带能量校正 | `sqrt(pin/pout)`，限幅 ±12dB | cleanup 后回到输入带功率 |
@@ -264,16 +264,16 @@ V1 的入口在 [`src/noodle_stretcher/core/v1.py`](src/noodle_stretcher/core/v1
 
 | profile | 指标 | 优化前 | 优化后 | 变化 |
 |---|---:|---:|---:|---:|
-| meticulous | 端到端耗时 | 9.747 s | **5.883 s** | −39.6% |
-| meticulous | 进程树累计 CPU | 15.344 s | **11.078 s** | −27.8% |
-| meticulous | 峰值工作集 | 502.6 MiB | **356.4 MiB** | −29.1% |
-| meticulous | 峰值提交 | 1498.6 MiB | 1300.9 MiB | −13.2% |
+| veryslow | 端到端耗时 | 9.747 s | **5.883 s** | −39.6% |
+| veryslow | 进程树累计 CPU | 15.344 s | **11.078 s** | −27.8% |
+| veryslow | 峰值工作集 | 502.6 MiB | **356.4 MiB** | −29.1% |
+| veryslow | 峰值提交 | 1498.6 MiB | 1300.9 MiB | −13.2% |
 | fast | 端到端耗时 | 6.457 s | **3.992 s** | −38.2% |
 | fast | 进程树累计 CPU | 9.266 s | **6.438 s** | −30.5% |
 | fast | 峰值工作集 | 449.6 MiB | **318.7 MiB** | −29.1% |
 | fast | 峰值提交 | 1446.4 MiB | 1270.2 MiB | −12.2% |
 
-测前/测后 meticulous 与 fast 的输出 PCM 逐样本相同（每种 9 个输出哈希相同）。本轮优化包括 V1 事件规划标量循环/分块内存、cleanup 增益分块就地 Horner、去掉整带复制、共享大区累加、长文件流式输出；没有改 meticulous/fast 的锁定参数。
+测前/测后 veryslow 与 fast 的输出 PCM 逐样本相同（每种 9 个输出哈希相同）。本轮优化包括 V1 事件规划标量循环/分块内存、cleanup 增益分块就地 Horner、去掉整带复制、共享大区累加、长文件流式输出；没有改 veryslow/fast 的锁定参数。
 
 当前 V1 是 **CPU-only**：旧的 GPU 路径、PyTorch/CUDA 专项与“CPU/GPU切换”不在此版本内。8 秒参考样本在本机单次约 4–6 秒；长曲按块处理，速度随 CPU 与素材而定。
 
@@ -326,13 +326,13 @@ V1 仅使用 CPU；无需安装 torch/CUDA。测试环境为 Windows 10 x64、Py
 ```powershell
 # 打包 exe：带参数=命令行
 .\dist\音乐拉面师傅_CPU\音乐拉面师傅_CPU.exe input.wav output.flac `
-  --ratio 1.2 --pitch 0 --profile meticulous --output-format flac
+  --ratio 1.2 --pitch 0 --profile veryslow --output-format flac
 
 # 源码
 .\.venv\Scripts\python.exe -m noodle_stretcher input.wav output.flac `
-  --ratio 1.2 --pitch 0 --profile meticulous --output-format flac
+  --ratio 1.2 --pitch 0 --profile veryslow --output-format flac
 
-# 选项：--profile meticulous|fast|ultrafast（旧名 standard 仍兼容）；--output-format flac|opus|aac；--pitch 半音；--ratio 输出/输入时长
+# 选项：--profile veryslow|fast|ultrafast（旧名 standard / meticulous 仍兼容）；--output-format flac|opus|aac；--pitch 半音；--ratio 输出/输入时长
 # --version 显示版本；旧 --backend-v1 兼容入口仍保留
 ```
 
@@ -342,12 +342,12 @@ V1 仅使用 CPU；无需安装 torch/CUDA。测试环境为 Windows 10 x64、Py
 |---|---|---|
 | `V1_WORKERS` | `8` | 并行 worker 数（两档共用） |
 | `V1_TRIGGER_RULE` | `half_period` | 可设 `zero_sign` 用旧零阈值规则；默认半周期阈值 |
-| `V1_CORE_ADMISSION_RATIO` | `0.16` | **meticulous** 的六区核心准入系数（fast 固定0.16） |
-| `V1_DITHER_MODE` | `off` | **meticulous**：默认无抖动；设 `uniform` 可显式启用旧实验路径 |
-| `V1_DITHER_AMPLITUDE` | `0.0` | **meticulous** 的帧误差抖动幅度（默认0；旧实验设 `0.1`） |
+| `V1_CORE_ADMISSION_RATIO` | `0.16` | **veryslow** 的六区核心准入系数（fast 固定0.16） |
+| `V1_DITHER_MODE` | `off` | **veryslow**：默认无抖动；设 `uniform` 可显式启用旧实验路径 |
+| `V1_DITHER_AMPLITUDE` | `0.0` | **veryslow** 的帧误差抖动幅度（默认0；旧实验设 `0.1`） |
 | `V1_DITHER_SEED` | `20261227` | 抖动启用时的基准随机种子（每声道=base+ch） |
 
-meticulous 与 fast 现在默认都是 `off / 0.0`（无时间误差抖动）；meticulous 可用上面的环境变量
+veryslow 与 fast 现在默认都是 `off / 0.0`（无时间误差抖动）；veryslow 可用上面的环境变量
 显式恢复旧的 `uniform` 实验路径，fast 的 `0.16 / off / 0.0` 不受后四个环境变量改写。
 旧 V21-free 的 `V21_FREE_*` 在当前 V1 中不再使用。
 
@@ -380,7 +380,7 @@ licenses/                 第三方许可全文/SBOM
 - **立体声相位/声像**：左右声道分别独立选择周期事件，输出后左右声道相位不同步，立体声声像会明显散开，甚至几乎完全打散。
 - **仅 CPU**：V1 不提供 GPU 路径；`gpu2pipe` 只是复用的纯 CPU 数值函数。旧 GPU 特性和 PyTorch/CUDA 不在本版范围内。
 - 性能数字来自本机单次合成 8 s 样本的 5 次中位；其他机器、音频和参数需自行实测。长文件按块处理且可能耗很久，请保留原始文件。
-- `meticulous`（旧名 `standard`）允许通过 `V1_*` 环境变量做对照实验；日常使用保持默认，环境覆盖后的输出不属于 meticulous 档默认结果。
+- `veryslow`（旧名 `standard` / `meticulous`）允许通过 `V1_*` 环境变量做对照实验；日常使用保持默认，环境覆盖后的输出不属于 veryslow 档默认结果。
 - `R=1.2、pitch=0` 是测试/试听较充分的路径；通用倍率/变调经数值与流程验证，但不对所有素材/参数承诺同等听感优势。
 - Opus 只允许输入采样率<88.2kHz；AAC 纯质量 VBR q3 为 FFmpeg 实验性模式，实际码率不固定，请试听验收。试听里的 MP3/MP4 是有损预览，不能当作无损母版或客观音质评分。
 - 试听里的原声与拉伸版本时长不同（原声是输入，拉伸版到同目标帧数）；四版已按共同 RMS 对齐，但原声未拉伸。

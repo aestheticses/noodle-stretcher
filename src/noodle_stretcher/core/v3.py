@@ -423,7 +423,7 @@ def _make_joint(profile, theta, smoothing, low_energy_rel):
 
 
 @contextmanager
-def _v3_core(profile="meticulous", theta=None, smoothing=None, low_energy_rel=None):
+def _v3_core(profile="veryslow", theta=None, smoothing=None, low_energy_rel=None):
     """借用 v1._v1_core 的目标表/profile 切换，再把单带核心临时换成 V3；退出完整恢复。"""
     profile = normalize_profile(profile)
     with v1._v1_core(profile):
@@ -437,7 +437,7 @@ def _v3_core(profile="meticulous", theta=None, smoothing=None, low_energy_rel=No
 
 
 def stretch_signal_v3_components(data, fs, target_frames, verbose=False,
-                                  workers=None, profile="meticulous", theta=None,
+                                  workers=None, profile="veryslow", theta=None,
                                   smoothing=None, low_energy_rel=None):
     """V3 核心：临时替换 V19 的单带核心为 V3，其余完全复用 V20 管线。"""
     profile = normalize_profile(profile)
@@ -452,7 +452,7 @@ def stretch_signal_v3_components(data, fs, target_frames, verbose=False,
 
 
 def process_wav(input_path, output_path, ratio=1.2, pitch_semitones=0.0,
-                verbose=True, output_format="flac", profile="meticulous",
+                verbose=True, output_format="flac", profile="veryslow",
                 theta=None, smoothing=None, low_energy_rel=None):
     """整文件入口：核心换 V3，V20 外层/保存/低通支路不变。"""
     profile = normalize_profile(profile)
