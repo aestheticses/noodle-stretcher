@@ -154,14 +154,14 @@ def _phase_table(taps, phases, beta):
     return np.ascontiguousarray(tab.astype(np.float16))
 
 
-def interpolate_fractional(x, q, taps=None, phases=None, beta=None,
-                           chunk=1 << 18):
-    """带限分数延迟读取：在浮点源坐标 q[n] 处求 x 的值。
+def _interpolate_fractional_channels(channels, q, taps=None, phases=None,
+                                     beta=None, chunk=1 << 18):
+    """对 1–2 个声道共用同一套相位索引/权重做带限分数延迟读取。
 
-    x: 1-D。q: 任意形状 float（非法/NaN/越界位置返回 0）。
-    taps 默认 V2_FRAC_TAPS（32），phases 默认 V2_FRAC_PHASES（16，对齐
-    1/16 样本周期网格；也可显式传更大值），
-    beta 默认 V2_FRAC_KAISER_BETA（8.6）。边界外按 0 处理（零填充）。
+    L/R 使用同一个 q（同一份源时间映射），因此可以只算一次 ib/p0/tp 和
+    32 个权重，再分别乘到每个声道的 xpad 上。q 实际几乎总落在 16 相位
+    网格上（tp==0）；这种 chunk 走单表权重快路径；只要有一个 tp!=0 就
+    回退原来的双表线性混合，保持一般 q 的语义不变。
     """
     if taps is None:
         taps = V2_FRAC_TAPS
@@ -169,28 +169,39 @@ def interpolate_fractional(x, q, taps=None, phases=None, beta=None,
         phases = V2_FRAC_PHASES
     if beta is None:
         beta = V2_FRAC_KAISER_BETA
-    x = np.asarray(x, dtype=np.float16)
-    if x.ndim != 1:
-        raise ValueError("interpolate_fractional expects 1-D x")
+    xs = [np.asarray(ch, dtype=np.float16) for ch in channels]
+    if not xs:
+        raise ValueError("at least one channel is required")
+    if any(x.ndim != 1 for x in xs):
+        raise ValueError("_interpolate_fractional_channels expects 1-D channels")
+    n = int(xs[0].size)
+    if any(int(x.size) != n for x in xs):
+        raise ValueError("channels must have the same length")
+    nc = len(xs)
     q = np.asarray(q, dtype=np.float32)
     qs = q.reshape(-1)
-    n = int(x.size)
     m = int(qs.size)
     tab = _phase_table(int(taps), int(phases), float(beta))
     taps = int(taps)
     half = taps // 2
     pad_left = half - 1
     pad_right = half
-    xpad = np.empty(n + pad_left + pad_right, dtype=np.float16)
-    xpad[:pad_left] = np.float16(0.0)
-    xpad[pad_left:pad_left + n] = x
-    xpad[pad_left + n:] = np.float16(0.0)
-    out = np.zeros(m, dtype=np.float16)
+    xpads = []
+    for x in xs:
+        xpad = np.empty(n + pad_left + pad_right, dtype=np.float16)
+        xpad[:pad_left] = np.float16(0.0)
+        xpad[pad_left:pad_left + n] = x
+        xpad[pad_left + n:] = np.float16(0.0)
+        xpads.append(xpad)
+    outs = [np.zeros(m, dtype=np.float16) for _ in range(nc)]
     valid = np.isfinite(qs) & (qs >= 0.0) & (qs <= float(n - 1))
     if not np.any(valid):
-        return out.reshape(q.shape)
+        return [o.reshape(q.shape) for o in outs]
     qv = np.where(valid, qs, np.float32(0.0)).astype(np.float32, copy=False)
-    offs = np.arange(-half + 1, half + 1, dtype=np.int64)
+    # 相位表原本是 f16；这里转换一次成 f32，与原来 f16→f32 的运算等价
+    # （f16 到 f32 无损），同时省掉 32 个 tap 上反复的 dtype 提升。
+    tab32 = np.ascontiguousarray(tab.astype(np.float32))
+    offs = [int(v) for v in range(-half + 1, half + 1)]
     CH = int(chunk)
     for c0 in range(0, m, CH):
         c1 = min(m, c0 + CH)
@@ -202,15 +213,75 @@ def interpolate_fractional(x, q, taps=None, phases=None, beta=None,
         p0 = np.floor(pf).astype(np.int64)
         np.clip(p0, 0, phases - 1, out=p0)
         tp = (pf - p0.astype(np.float32)).astype(np.float32, copy=False)
-        acc = np.zeros(c1 - c0, dtype=np.float32)
         base = ib + pad_left
-        for j in range(taps):
-            w = (tab[p0, j] * (np.float32(1.0) - tp)
-                 + tab[p0 + 1, j] * tp)
-            acc += w * xpad[base + int(offs[j])]
-        acc[~vch] = np.float32(0.0)
-        out[c0:c1] = acc
-    return out.reshape(q.shape)
+        zero_tp = not np.any(tp)
+        if nc == 1:
+            acc = np.zeros(c1 - c0, dtype=np.float32)
+            xp0 = xpads[0]
+            if zero_tp:
+                for j, off in enumerate(offs):
+                    acc += tab32[p0, j] * xp0[base + off]
+            else:
+                omt = np.float32(1.0) - tp
+                for j, off in enumerate(offs):
+                    w = tab32[p0, j] * omt + tab32[p0 + 1, j] * tp
+                    acc += w * xp0[base + off]
+            acc[~vch] = np.float32(0.0)
+            outs[0][c0:c1] = acc
+        elif nc == 2:
+            acc0 = np.zeros(c1 - c0, dtype=np.float32)
+            acc1 = np.zeros(c1 - c0, dtype=np.float32)
+            xp0 = xpads[0]
+            xp1 = xpads[1]
+            if zero_tp:
+                for j, off in enumerate(offs):
+                    w = tab32[p0, j]
+                    idx = base + off
+                    acc0 += w * xp0[idx]
+                    acc1 += w * xp1[idx]
+            else:
+                omt = np.float32(1.0) - tp
+                for j, off in enumerate(offs):
+                    w = tab32[p0, j] * omt + tab32[p0 + 1, j] * tp
+                    idx = base + off
+                    acc0 += w * xp0[idx]
+                    acc1 += w * xp1[idx]
+            acc0[~vch] = np.float32(0.0)
+            acc1[~vch] = np.float32(0.0)
+            outs[0][c0:c1] = acc0
+            outs[1][c0:c1] = acc1
+        else:
+            accs = [np.zeros(c1 - c0, dtype=np.float32) for _ in range(nc)]
+            if zero_tp:
+                for j, off in enumerate(offs):
+                    w = tab32[p0, j]
+                    idx = base + off
+                    for ci in range(nc):
+                        accs[ci] += w * xpads[ci][idx]
+            else:
+                omt = np.float32(1.0) - tp
+                for j, off in enumerate(offs):
+                    w = tab32[p0, j] * omt + tab32[p0 + 1, j] * tp
+                    idx = base + off
+                    for ci in range(nc):
+                        accs[ci] += w * xpads[ci][idx]
+            for ci in range(nc):
+                accs[ci][~vch] = np.float32(0.0)
+                outs[ci][c0:c1] = accs[ci]
+    return [o.reshape(q.shape) for o in outs]
+
+
+def interpolate_fractional(x, q, taps=None, phases=None, beta=None,
+                           chunk=1 << 18):
+    """带限分数延迟读取：在浮点源坐标 q[n] 处求 x 的值。
+
+    x: 1-D。q: 任意形状 float（非法/NaN/越界位置返回 0）。
+    taps 默认 V2_FRAC_TAPS（32），phases 默认 V2_FRAC_PHASES（16，对齐
+    1/16 样本周期网格；也可显式传更大值），
+    beta 默认 V2_FRAC_KAISER_BETA（8.6）。边界外按 0 处理（零填充）。
+    """
+    return _interpolate_fractional_channels(
+        [x], q, taps=taps, phases=phases, beta=beta, chunk=chunk)[0]
 
 
 # ---------------------------------------------------------------------------
@@ -640,12 +711,11 @@ def _render_channels(channels, q, fades, taps=None, phases=None, beta=None):
     valid = np.isfinite(q)
     q_safe = np.where(valid, q, np.float32(0.0)).astype(np.float32, copy=False)
     n = len(channels[0])
-    for ch in channels:
-        y = interpolate_fractional(ch, q_safe, taps=taps, phases=phases,
-                                   beta=beta)
-        if not valid.all():
-            y = np.where(valid, y, np.float16(0.0)).astype(np.float16, copy=False)
-        ys.append(y)
+    ys = _interpolate_fractional_channels(
+        channels, q_safe, taps=taps, phases=phases, beta=beta)
+    if not valid.all():
+        ys = [np.where(valid, y, np.float16(0.0)).astype(np.float16, copy=False)
+              for y in ys]
     stats = {"fades_applied": 0, "fade_frames": 0, "fades_skipped": 0}
     if fades:
         T = q.size
@@ -686,10 +756,10 @@ def _render_channels(channels, q, fades, taps=None, phases=None, beta=None):
         if qcs:
             # 批量读取所有淡化段的“前段延续”，避免每次 fps 很小的窗口单独调用。
             qc_all = np.concatenate(qcs)
-            pos = 0
-            for ci, ch in enumerate(channels):
-                cont = interpolate_fractional(ch, qc_all, taps=taps,
-                                              phases=phases, beta=beta)
+            conts = _interpolate_fractional_channels(
+                channels, qc_all, taps=taps, phases=phases, beta=beta)
+            for ci in range(len(channels)):
+                cont = conts[ci]
                 y = ys[ci]
                 pos = 0
                 for (n0, F_eff), w_in in zip(meta, wins):

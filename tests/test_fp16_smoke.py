@@ -20,6 +20,26 @@ from noodle_stretcher.core import v17, v18, v19, v20, v2_frac as vf
 
 
 class FP16SmokeTest(unittest.TestCase):
+    def test_shared_weight_channels_grid_and_nongrid_q(self):
+        """L/R 共用权重（tp==0 单表快路径 + 一般相位回退）与单声道逐位一致。"""
+        n = 2000
+        t = np.arange(n, dtype=np.float64)
+        xl = (0.2 * np.sin(2 * np.pi * t / 13.5 + 0.3)).astype(np.float16)
+        xr = (0.12 * np.sin(2 * np.pi * t / 13.5 + 0.9)
+              + 0.03 * np.sin(2 * np.pi * t / 7.3)).astype(np.float16)
+        # 第一组完全在 1/16 网格上（tp==0 快路径）；第二组故意用非网格 q
+        # （至少一个 tp!=0，走原相位表线性混合回退）。
+        for q in (np.arange(500, dtype=np.float32) / np.float32(16.0),
+                  np.arange(500, dtype=np.float32) * np.float32(0.37)
+                  + np.float32(0.123)):
+            pair = vf._interpolate_fractional_channels([xl, xr], q)
+            self.assertEqual(pair[0].dtype, np.float16)
+            self.assertEqual(pair[1].dtype, np.float16)
+            self.assertTrue(np.array_equal(
+                pair[0], vf.interpolate_fractional(xl, q)))
+            self.assertTrue(np.array_equal(
+                pair[1], vf.interpolate_fractional(xr, q)))
+
     def test_phase_table_interp_and_joint_fp16(self):
         n = 2000
         t = np.arange(n, dtype=np.float64)
