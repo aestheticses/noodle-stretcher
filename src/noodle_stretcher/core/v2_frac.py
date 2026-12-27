@@ -1,10 +1,11 @@
-"""V2-frac 局部原型（实验，非默认路径）：浮点自然周期 + 带限分数延迟读取。
+"""V2-frac 局部原型（实验，非默认路径）：n+k/16 自然周期 + 带限分数延迟读取。
 
 在 V2（每频带只有左声道提案、右声道共享同一份源时间映射）的基础上：
 1. 左声道零交叉位置做**亚样本插值**（符号变化邻域线性插值到零），得到浮点
-   零交叉 z_i；自然周期 p_i = z_{i+2} - z_i 为浮点数（例如 13.5 个原采样）。
+   零交叉 z_i；再量化到 1/16 原采样网格，自然周期 p_i = z_{i+2} - z_i
+   正好是 n + k/16（例如 13.5 个原采样，不是取整后的 13/14）。
 2. 插入事件判据/计数/累计误差用浮点：err = T*a/N - (a + extra) + dither，
-   `while 2*err > p: 插入 1 份`；每份长度 p（浮点，不再取整）。累计误差仍是
+   `while 2*err > p: 插入 1 份`；每份长度 p（1/16 网格，不取整）。累计误差仍是
    V1 的半周期规则；静音平台仍按 V1 用整数补零（gap_zero_insert）。
 3. 组装不用整数切片复制：先按同一份源时间映射构造浮点源坐标 q[n]，再用
    windowed-sinc（Kaiser 窗）多相表做带限分数延迟读取，L/R 用同一份 q。
@@ -15,13 +16,15 @@
    （`V2_FRAC_FADE=1`），但**没有做 V2 的值/斜率闭合检查**（不判断是否闭合，
    所有副本接缝都淡）；环境变量 `V2_FRAC_FADE=0` 可关闭。`F<2` / 后续自然段
    不足 / 越过源末尾时不淡化。因此它是 V2 的“frac 原型”，不是完整 V2-frac。
-6. 复用 V20 分带/cleanup/固定增益/RMS/后 EQ/保存流程（通过替换 v19 单带入口），
-   不改 v1.py / v2.py / 任何默认路径。info 标注 V2-frac 原型与局限。
+6. 复用 V20 分带/cleanup/固定增益/RMS/后 EQ/保存流程（通过替换 v19 单带入口）。
+   V1/V2/V2-frac 的六档目标率均已改为随输入 fs 联动、standard 准入0.16。
+   info 标注 V2-frac 原型与局限。
 
 未做/限制：
 - 未实现浮点 delete；未做 V2 的接缝闭合检查；未调参。
 - 相位表阶段数/抽头数/β 可用环境变量或参数覆盖：V2_FRAC_TAPS（默认32）、
-  V2_FRAC_PHASES（默认1024）、V2_FRAC_KAISER_BETA（默认8.6）。
+  V2_FRAC_PHASES（默认16，与 1/16 样本周期网格对应）、
+  V2_FRAC_KAISER_BETA（默认8.6）。
 - 需要整数输出长度 T：natural_len 是浮点，超出部分按 T 截断、不足部分补零。
 """
 from __future__ import annotations
@@ -38,9 +41,12 @@ from . import v1, v2, v19, v20
 
 
 V2_FRAC_TAPS = int(os.environ.get("V2_FRAC_TAPS", "32"))
-V2_FRAC_PHASES = int(os.environ.get("V2_FRAC_PHASES", "1024"))
+V2_FRAC_PHASES = int(os.environ.get("V2_FRAC_PHASES", "16"))
 V2_FRAC_KAISER_BETA = float(os.environ.get("V2_FRAC_KAISER_BETA", "8.6"))
 V2_FRAC_FADE = os.environ.get("V2_FRAC_FADE", "1") == "1"
+# 自然周期与零交叉位置量化到 1/16 个原采样点：p = n + k/16。
+# 相位表默认只需 16 个相位；这不是四舍五入到整数周期。
+V2_FRAC_PERIOD_DENOM = 16
 
 
 # ---------------------------------------------------------------------------
@@ -136,7 +142,8 @@ def interpolate_fractional(x, q, taps=None, phases=None, beta=None,
     """带限分数延迟读取：在浮点源坐标 q[n] 处求 x 的值。
 
     x: 1-D。q: 任意形状 float（非法/NaN/越界位置返回 0）。
-    taps 默认 V2_FRAC_TAPS（32），phases 默认 V2_FRAC_PHASES（1024），
+    taps 默认 V2_FRAC_TAPS（32），phases 默认 V2_FRAC_PHASES（16，对齐
+    1/16 样本周期网格；也可显式传更大值），
     beta 默认 V2_FRAC_KAISER_BETA（8.6）。边界外按 0 处理（零填充）。
     """
     if taps is None:
@@ -270,6 +277,9 @@ def plan_events_frac_v2(x, target_frames, dither_seed=None, profile=None,
             raise ValueError("quiet_mask must be a 1-D bool array matching x")
     x_clean = np.where(quiet, 0.0, x)
     z, upfull, near1 = fractional_zero_crossings(x_clean, scale)
+    # 用户口径：周期 p 改为 n + k/16（4 位小数采样点）。把零交叉位置也
+    # 量化到同一 1/16 网格，这样 z[i+2]-z[i] 与之后的 q[n] 都严格是 1/16 的倍数。
+    z = np.round(z * V2_FRAC_PERIOD_DENOM) / V2_FRAC_PERIOD_DENOM
     if z.size < 4:
         plan.update(kind="fallback_endpoint", natural_len=float(N))
         return plan
@@ -300,6 +310,7 @@ def plan_events_frac_v2(x, target_frames, dither_seed=None, profile=None,
             if sc == 0.0:
                 continue
             zl, upl, _ = fractional_zero_crossings(seg, sc)
+            zl = np.round(zl * V2_FRAC_PERIOD_DENOM) / V2_FRAC_PERIOD_DENOM
             if zl.size < 4:
                 continue
             al = rs + zl[:-2]
@@ -589,8 +600,8 @@ def stretch_band_v2_frac_joint(x, fs, target_frames, lo_hz, hi_hz,
 
 
 @contextmanager
-def _frac_core(profile="standard"):
-    """临时把 v19 单带入口换成 V2-frac，并套用 V1 的分档/核心目标表。"""
+def _frac_core(profile="standard", fs=v1.V1_REFERENCE_FS):
+    """临时把 v19 单带入口换成 V2-frac，并套用随输入 fs 联动的目标表。"""
     v1._profile_settings(profile)
     orig_joint = v19.stretch_band_v19_joint
     orig_std = v20.V20_CORE_BAND_TARGET_FS
@@ -598,9 +609,14 @@ def _frac_core(profile="standard"):
     orig_ratio = v1.V1_CORE_ADMISSION_RATIO
     orig_mode = v1.V1_DITHER_MODE
     orig_amp = v1.V1_DITHER_AMPLITUDE
+    std_targets = v1.make_core_target_fs(
+        v20.V20_BAND_EDGES, admission_ratio=v1.V1_CORE_ADMISSION_RATIO, fs=fs)
+    fast_targets = v1.make_core_target_fs(
+        v20.V20_FAST_BAND_EDGES,
+        admission_ratio=v1.V1_FAST_CORE_ADMISSION_RATIO, fs=fs)
     v19.stretch_band_v19_joint = stretch_band_v2_frac_joint
-    v20.V20_CORE_BAND_TARGET_FS = v1.V1_STD_TARGET_FS
-    v20.V20_FAST_BAND_TARGET_FS = v1.V1_FAST_TARGET_FS
+    v20.V20_CORE_BAND_TARGET_FS = std_targets
+    v20.V20_FAST_BAND_TARGET_FS = fast_targets
     if profile == "fast":
         v1.V1_CORE_ADMISSION_RATIO = v1.V1_FAST_CORE_ADMISSION_RATIO
         v1.V1_DITHER_MODE = v1.V1_FAST_DITHER_MODE
@@ -624,7 +640,7 @@ def stretch_signal_v2_frac_components(data, fs, target_frames, verbose=False,
         workers = v1.V1_WORKERS
     v1._profile_settings(profile)
     with _collect_stats():
-        with _frac_core(profile):
+        with _frac_core(profile, fs=fs):
             hi, lo = v20.stretch_signal_v20_components(
                 data, fs, target_frames, verbose=verbose,
                 workers=int(workers), profile=profile, shared_zone_acc=True)
@@ -637,8 +653,9 @@ def process_wav(input_path, output_path, ratio=1.2, pitch_semitones=0.0,
                 verbose=True, output_format="flac", profile="standard"):
     """整文件入口：只把每带事件核心换成 V2-frac 原型。"""
     effective = v1._profile_settings(profile)
+    fs = v1._input_working_fs(input_path, pitch_semitones)
     with _collect_stats():
-        with _frac_core(profile):
+        with _frac_core(profile, fs=fs):
             info = v20.process_wav(
                 input_path, output_path, ratio=ratio,
                 pitch_semitones=pitch_semitones, verbose=verbose,

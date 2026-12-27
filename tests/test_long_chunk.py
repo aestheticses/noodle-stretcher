@@ -93,7 +93,7 @@ class LongChunkTest(unittest.TestCase):
                 out_ref = os.path.join(td, "ref.flac")
                 out_new = os.path.join(td, "new.flac")
                 sf.write(inp, x, fs, subtype="PCM_24")
-                with v1._v1_core("fast"):
+                with v1._v1_core("fast", fs=fs):
                     ref = v20.process_wav(
                         inp, out_ref, ratio=1.2, pitch_semitones=0,
                         verbose=False, profile="fast",

@@ -38,10 +38,13 @@
 保留 V20 不变的部分：H46 / V20 87带等频带边界、六区核心降采样、每个自然
 周期只升采样一次的六区累加、固定逐带增益、cleanup、逐声道 RMS 恢复、后EQ、
 低通互补支路（0–首边界仍是 V20 的线性时间插值）以及末端条件升调/输入升采样。
-**V1 的分档配置**：standard 的六区核心准入系数为0.11（V20原0.22再降50%），
-默认抖动±0.1帧；fast 按产品定义**关闭时间误差抖动**，准入系数为0.16，
-活动带仍为44带。带的上界须 <= 准入系数×目标核心采样率才准入该低rate区，
-否则升到更高rate（standard第55带 3.42–3.62kHz 由24k升到44.1k原生）。
+**V1 的分档配置**：standard 与 fast 的默认六区核心准入系数均为0.16；
+standard 默认抖动±0.1帧，fast 按产品定义**关闭时间误差抖动**、活动带仍为44带。
+六档目标采样率不再写死为 48k 的绝对值，而是沿用 48k 时的比例
+8000/9600/12000/16000/24000/48000 = fs×[1/6,1/5,1/4,1/3,1/2,1]，随实际
+进入 stretch 的输入采样率联动（44.1k→7350/8820/11025/14700/22050/44100，
+96k→16000/19200/24000/32000/48000/96000）。带的上界须 <= 准入系数×目标
+核心采样率才准入该低rate区，否则升到更高rate。
 只覆盖 V1 运行期间的 v20 目标表，退出即恢复，不改V20默认。
 V1是UI/CLI唯一对外算法版本；内部复用v17–v20的频带/渲染数学库（旧版本不再作为
 可选后端对外暴露）。V21阶段的tile spool仍只是内部历史实验，不接入V1默认路径。
@@ -72,25 +75,40 @@ if V1_DITHER_MODE not in ("uniform", "off"):
 V1_DITHER_SEED = int(os.environ.get("V1_DITHER_SEED", "20261227"))
 V1_DITHER_AMPLITUDE = float(os.environ.get("V1_DITHER_AMPLITUDE", "0.1"))
 # 六区核心的大区准入：带的上界 <= ratio × 目标核心采样率才准入该低rate区。
-# V20原为0.22；V1本轮按要求再降50% → 0.11（更多带升到高采样率核心）。
+# 目标采样率不再写死为 48k 的绝对值：六档比例 [1/6,1/5,1/4,1/3,1/2,1]
+# 随实际输入采样率联动（48k 时仍是 8000..48000，44.1k 时为
+# 7350/8820/11025/14700/22050/44100，96k 时翻倍）。准入系数默认 0.16。
 # 可用环境变量覆盖以做对照；不影响 v20 自己的默认表。
+V1_REFERENCE_FS = 48000
+V1_CORE_RATE_NUMERATORS = (8000, 9600, 12000, 16000, 24000, 48000)
+V1_CORE_RATES = V1_CORE_RATE_NUMERATORS[:-1]  # 48k 参考的候选档（兼容旧引用）
 V1_CORE_ADMISSION_RATIO = float(
-    os.environ.get("V1_CORE_ADMISSION_RATIO", "0.11"))
-V1_CORE_RATES = (8000, 9600, 12000, 16000, 24000)
+    os.environ.get("V1_CORE_ADMISSION_RATIO", "0.16"))
 V1_FAST_CORE_ADMISSION_RATIO = 0.16
 V1_FAST_DITHER_MODE = "off"
 V1_FAST_DITHER_AMPLITUDE = 0.0
 
 
-def make_core_target_fs(edges, admission_ratio=None):
-    """按准入系数生成与V20同格式的逐带核心目标采样率（最低合格档，否则48000）。"""
+def core_rates_for_fs(fs):
+    """返回六档核心目标采样率；沿用 48k 时的比例，随输入 fs 线性缩放。"""
+    scale = float(fs) / float(V1_REFERENCE_FS)
+    return tuple(int(round(r * scale)) for r in V1_CORE_RATE_NUMERATORS)
+
+
+def make_core_target_fs(edges, admission_ratio=None, fs=V1_REFERENCE_FS):
+    """按准入系数和输入 fs 生成与V20同格式的逐带核心目标采样率。
+
+    低五档及最高档都按 ``core_rates_for_fs(fs)`` 联动；最低合格档准入，
+    都不合格时用最高档（=输入 fs）。不传 fs 时是 48k 参考表。
+    """
     if admission_ratio is None:
         admission_ratio = V1_CORE_ADMISSION_RATIO
+    rates = core_rates_for_fs(fs)
     out = []
     for k in range(1, len(edges) - 1):
         hi = float(edges[k + 1])
-        rate = 48000
-        for cand in V1_CORE_RATES:
+        rate = rates[-1]
+        for cand in rates[:-1]:
             if hi <= float(admission_ratio) * cand:
                 rate = cand
                 break
@@ -101,6 +119,15 @@ def make_core_target_fs(edges, admission_ratio=None):
 V1_STD_TARGET_FS = make_core_target_fs(v20.V20_BAND_EDGES)
 V1_FAST_TARGET_FS = make_core_target_fs(
     v20.V20_FAST_BAND_EDGES, admission_ratio=V1_FAST_CORE_ADMISSION_RATIO)
+
+
+def _input_working_fs(input_path, pitch_semitones):
+    """与 v18.process_wav 相同口径：返回真正进入 stretch 的输入采样率。"""
+    import soundfile as sf
+    input_fs = int(sf.info(str(input_path)).samplerate)
+    if v17.should_upsample_input(input_fs, pitch_semitones):
+        return int(v17.INPUT_UPSAMPLE_TARGET_FS)
+    return input_fs
 
 
 def _profile_settings(profile):
@@ -610,8 +637,11 @@ def stretch_band_v1_joint(x, fs, target_frames, lo_hz, hi_hz):
 
 
 @contextmanager
-def _v1_core(profile="standard"):
-    """只在本次调用内换事件核心和分档配置，退出后完整恢复。"""
+def _v1_core(profile="standard", fs=V1_REFERENCE_FS):
+    """只在本次调用内换事件核心和分档配置，退出后完整恢复。
+
+    fs 是真正进入 stretch 的采样率；六档目标率随它联动。
+    """
     global V1_CORE_ADMISSION_RATIO, V1_DITHER_MODE, V1_DITHER_AMPLITUDE
     _profile_settings(profile)  # 校验 profile
     orig_joint = v19.stretch_band_v19_joint
@@ -620,9 +650,14 @@ def _v1_core(profile="standard"):
     orig_ratio = V1_CORE_ADMISSION_RATIO
     orig_dither_mode = V1_DITHER_MODE
     orig_dither_amplitude = V1_DITHER_AMPLITUDE
+    std_targets = make_core_target_fs(
+        v20.V20_BAND_EDGES, admission_ratio=V1_CORE_ADMISSION_RATIO, fs=fs)
+    fast_targets = make_core_target_fs(
+        v20.V20_FAST_BAND_EDGES,
+        admission_ratio=V1_FAST_CORE_ADMISSION_RATIO, fs=fs)
     v19.stretch_band_v19_joint = stretch_band_v1_joint
-    v20.V20_CORE_BAND_TARGET_FS = V1_STD_TARGET_FS
-    v20.V20_FAST_BAND_TARGET_FS = V1_FAST_TARGET_FS
+    v20.V20_CORE_BAND_TARGET_FS = std_targets
+    v20.V20_FAST_BAND_TARGET_FS = fast_targets
     if profile == "fast":
         # fast 是产品定义：关闭时间误差抖动，准入0.16；不是环境覆盖的副作用。
         V1_CORE_ADMISSION_RATIO = V1_FAST_CORE_ADMISSION_RATIO
@@ -645,7 +680,7 @@ def stretch_signal_v1_components(data, fs, target_frames, verbose=False,
     if workers is None:
         workers = V1_WORKERS
     _profile_settings(profile)
-    with _v1_core(profile):
+    with _v1_core(profile, fs=fs):
         return v20.stretch_signal_v20_components(
             data, fs, target_frames, verbose=verbose, workers=int(workers),
             profile=profile, shared_zone_acc=True)
@@ -655,7 +690,8 @@ def process_wav(input_path, output_path, ratio=1.2, pitch_semitones=0.0,
                 verbose=True, output_format="flac", profile="standard"):
     """整文件入口：仅换事件核心为 V1，V20 外层/保存/低通支路不变。"""
     effective = _profile_settings(profile)
-    with _v1_core(profile):
+    fs = _input_working_fs(input_path, pitch_semitones)
+    with _v1_core(profile, fs=fs):
         info = v20.process_wav(
             input_path, output_path, ratio=ratio, pitch_semitones=pitch_semitones,
             verbose=verbose, output_format=output_format, profile=profile,

@@ -431,8 +431,11 @@ def stretch_band_v2_joint(x, fs, target_frames, lo_hz, hi_hz,
 # 复用 V20 管线
 # ---------------------------------------------------------------------------
 @contextmanager
-def _v2_core(profile="standard"):
-    """只在本次调用内把 V19 单带入口换成 V2 并套用 V1 的分档/核心目标表。"""
+def _v2_core(profile="standard", fs=v1.V1_REFERENCE_FS):
+    """只在本次调用内把 V19 单带入口换成 V2 并套用 V1 的分档/核心目标表。
+
+    六档目标采样率随实际输入 fs 联动（v1.core_rates_for_fs）。
+    """
     v1._profile_settings(profile)  # 校验 profile
     orig_joint = v19.stretch_band_v19_joint
     orig_std = v20.V20_CORE_BAND_TARGET_FS
@@ -440,9 +443,14 @@ def _v2_core(profile="standard"):
     orig_ratio = v1.V1_CORE_ADMISSION_RATIO
     orig_dither_mode = v1.V1_DITHER_MODE
     orig_dither_amplitude = v1.V1_DITHER_AMPLITUDE
+    std_targets = v1.make_core_target_fs(
+        v20.V20_BAND_EDGES, admission_ratio=v1.V1_CORE_ADMISSION_RATIO, fs=fs)
+    fast_targets = v1.make_core_target_fs(
+        v20.V20_FAST_BAND_EDGES,
+        admission_ratio=v1.V1_FAST_CORE_ADMISSION_RATIO, fs=fs)
     v19.stretch_band_v19_joint = stretch_band_v2_joint
-    v20.V20_CORE_BAND_TARGET_FS = v1.V1_STD_TARGET_FS
-    v20.V20_FAST_BAND_TARGET_FS = v1.V1_FAST_TARGET_FS
+    v20.V20_CORE_BAND_TARGET_FS = std_targets
+    v20.V20_FAST_BAND_TARGET_FS = fast_targets
     if profile == "fast":
         v1.V1_CORE_ADMISSION_RATIO = v1.V1_FAST_CORE_ADMISSION_RATIO
         v1.V1_DITHER_MODE = v1.V1_FAST_DITHER_MODE
@@ -470,7 +478,7 @@ def stretch_signal_v2_components(data, fs, target_frames, verbose=False,
         workers = v1.V1_WORKERS
     v1._profile_settings(profile)  # 校验 profile
     with _collect_stats():
-        with _v2_core(profile):
+        with _v2_core(profile, fs=fs):
             hi, lo = v20.stretch_signal_v20_components(
                 data, fs, target_frames, verbose=verbose,
                 workers=int(workers), profile=profile, shared_zone_acc=True)
@@ -483,8 +491,9 @@ def process_wav(input_path, output_path, ratio=1.2, pitch_semitones=0.0,
                 verbose=True, output_format="flac", profile="standard"):
     """整文件入口：仅把每带事件核心换成 V2，V20 外层/保存/低通支路不变。"""
     effective = v1._profile_settings(profile)
+    fs = v1._input_working_fs(input_path, pitch_semitones)
     with _collect_stats():
-        with _v2_core(profile):
+        with _v2_core(profile, fs=fs):
             info = v20.process_wav(
                 input_path, output_path, ratio=ratio,
                 pitch_semitones=pitch_semitones, verbose=verbose,

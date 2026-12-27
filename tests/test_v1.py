@@ -146,9 +146,24 @@ class V1Test(unittest.TestCase):
         orig = v19.stretch_band_v19_joint
         orig_std_targets = v20.V20_CORE_BAND_TARGET_FS
         orig_fast_targets = v20.V20_FAST_BAND_TARGET_FS
-        self.assertAlmostEqual(v1.V1_CORE_ADMISSION_RATIO, 0.11)
-        # 第55带（3419.8–3623.1Hz）由24k逐出，升到44.1k原生档。
-        self.assertEqual(int(v1.V1_STD_TARGET_FS[54]), 48000)
+        self.assertAlmostEqual(v1.V1_CORE_ADMISSION_RATIO, 0.16)
+        # 48k参考表、0.16准入：第55带（3419.8–3623.1Hz）仍准入24k档。
+        self.assertEqual(int(v1.V1_STD_TARGET_FS[54]), 24000)
+        # 目标率与输入采样率联动（48k 六档比例）：44.1k 和 96k 都按比例缩放。
+        self.assertEqual(v1.core_rates_for_fs(44100),
+                         (7350, 8820, 11025, 14700, 22050, 44100))
+        self.assertEqual(v1.core_rates_for_fs(96000),
+                         (16000, 19200, 24000, 32000, 48000, 96000))
+        tfs44 = v1.make_core_target_fs(v20.V20_BAND_EDGES, fs=44100)
+        self.assertEqual(sorted(set(tfs44.tolist())),
+                         [7350, 8820, 11025, 14700, 22050, 44100])
+        self.assertEqual(int(tfs44[-1]), 44100)
+        tfs96 = v1.make_core_target_fs(v20.V20_BAND_EDGES, fs=96000)
+        self.assertEqual(sorted(set(tfs96.tolist())),
+                         [16000, 19200, 24000, 32000, 48000, 96000])
+        with v1._v1_core("standard", fs=44100):
+            self.assertTrue(np.array_equal(v20.V20_CORE_BAND_TARGET_FS, tfs44))
+        self.assertIs(v20.V20_CORE_BAND_TARGET_FS, orig_std_targets)
         hi, lo = v1.stretch_signal_v1_components(
             x, fs, T, verbose=False, workers=2, profile="fast")
         self.assertEqual(hi.shape, (T, 2))
@@ -188,7 +203,7 @@ class V1Test(unittest.TestCase):
             self.assertEqual(info.get("dither_amplitude_frames"), 0.0)
             self.assertIsNone(info.get("dither_per_channel_seed"))
             # 调用结束后，standard 默认和环境可调常量必须原样恢复。
-            self.assertEqual(v1.V1_CORE_ADMISSION_RATIO, 0.11)
+            self.assertEqual(v1.V1_CORE_ADMISSION_RATIO, 0.16)
             self.assertEqual(v1.V1_DITHER_MODE, "uniform")
             self.assertEqual(v1.V1_DITHER_AMPLITUDE, 0.1)
 
@@ -198,9 +213,9 @@ class V1Test(unittest.TestCase):
         t = np.arange(n) / fs
         x = 0.2 * np.sin(2 * np.pi * 440.0 * t + 0.1) + 0.01 * np.sin(2 * np.pi * 1234 * t)
         T = int(round(1.2 * n))
-        # standard 默认值锁定：准入0.11、±0.1抖动、全部过零候选。
+        # standard 默认值锁定：准入0.16、±0.1抖动、全部过零候选。
         self.assertEqual(v1._profile_settings("standard"),
-                         {"profile": "standard", "core_admission_ratio": 0.11,
+                         {"profile": "standard", "core_admission_ratio": 0.16,
                           "dither_mode": "uniform",
                           "dither_amplitude_frames": 0.1})
         self.assertEqual(v1._profile_settings("fast"),
@@ -210,10 +225,7 @@ class V1Test(unittest.TestCase):
         expected_fast_fs = v1.make_core_target_fs(v20.V20_FAST_BAND_EDGES,
                                                    admission_ratio=0.16)
         self.assertTrue(np.array_equal(v1.V1_FAST_TARGET_FS, expected_fast_fs))
-        self.assertFalse(np.array_equal(
-            v1.V1_FAST_TARGET_FS,
-            v1.make_core_target_fs(v20.V20_FAST_BAND_EDGES, admission_ratio=0.11)))
-        self.assertEqual(int(v1.V1_STD_TARGET_FS[54]), 48000)
+        self.assertEqual(int(v1.V1_STD_TARGET_FS[54]), 24000)
         # 同一个信号：fast 不生成抖动，且事件确实按无抖动的原始误差计划。
         p_std = v1.plan_events_v1(x, T, profile="standard")
         p_fast = v1.plan_events_v1(x, T, profile="fast")
@@ -233,7 +245,7 @@ class V1Test(unittest.TestCase):
                                            v1.V1_STD_TARGET_FS))
             self.assertTrue(np.array_equal(v1.v20.V20_FAST_BAND_TARGET_FS,
                                            v1.V1_FAST_TARGET_FS))
-        self.assertEqual(v1.V1_CORE_ADMISSION_RATIO, 0.11)
+        self.assertEqual(v1.V1_CORE_ADMISSION_RATIO, 0.16)
         self.assertEqual(v1.V1_DITHER_MODE, "uniform")
         self.assertEqual(v1.V1_DITHER_AMPLITUDE, 0.1)
 

@@ -71,7 +71,13 @@ class V2FracSmokeTest(unittest.TestCase):
         self.assertAlmostEqual(float(plan["inserted"]),
                                float(np.sum(plan["counts"] * plan["periods"])),
                                places=6)
-        # 周期本身是浮点（不是取整后的 13/14）；插入总时长可能因正负小数抵消而碰巧接近整数。
+        # 周期 p 用 4 位小数采样点：n + k/16（不是取整后的 13/14）。
+        self.assertTrue(np.allclose(plan["periods"] * 16.0,
+                                    np.round(plan["periods"] * 16.0),
+                                    atol=1e-9))
+        self.assertTrue(np.allclose(plan["anchors"] * 16.0,
+                                    np.round(plan["anchors"] * 16.0),
+                                    atol=1e-9))
         self.assertTrue(np.any(np.abs(plan["periods"]
                                       - np.round(plan["periods"])) > 0.05))
 
@@ -241,6 +247,13 @@ class V2FracSmokeTest(unittest.TestCase):
             self.assertIs(v19.stretch_band_v19_joint, orig_joint)
             self.assertIs(v20.V20_CORE_BAND_TARGET_FS, orig_std)
             self.assertIs(v20.V20_FAST_BAND_TARGET_FS, orig_fast)
+
+        # 六档目标率随输入 fs 联动；v2-frac 的上下文也要套用同一张联动表。
+        tfs44 = v1.make_core_target_fs(v20.V20_BAND_EDGES, fs=44100)
+        with vf._frac_core("standard", fs=44100):
+            self.assertTrue(np.array_equal(v20.V20_CORE_BAND_TARGET_FS, tfs44))
+            self.assertEqual(int(v20.V20_CORE_BAND_TARGET_FS[-1]), 44100)
+        self.assertIs(v20.V20_CORE_BAND_TARGET_FS, orig_std)
 
 
 if __name__ == "__main__":
