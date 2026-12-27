@@ -1,10 +1,11 @@
-"""FP16 试听版烟测（perf/fp16-standard）。
+"""FP16 hybrid 烟测（perf/fp16-hybrid）。
 
-证明 dtype 到达范围：
-- 音频存储层 float16：v18 解码后、v19 的 bands/low_out/输出 high、v2_frac 的 x/xpad/out/q 仍是 f32、相位表 f16；
-- 计算层因 NumPy/SciPy 能力：FFT/complex64（rfft(f16)->complex64, irfft->f32）、
-  resample_poly->f32、cleanup/后EQ 在 f32 计算后回 f16；v19 大区累加 acc f32；
-- 事件计划/零交叉/周期仍是 float64（分析标量）。
+精度边界按用户安排：
+- 输入、FFT/分频掩膜、低频支路为 float32（FFT 是 complex64）；
+- irfft 出来的每个活动频带立即转 float16；之后的大区降采样、
+  V2-frac 事件/分数延迟插值、cleanup 都以 float16 存储/返回；
+- 频带累加器 acc 和最终 high/postEQ/文件写出回到 float32；
+- 相位表 float16，q 源坐标 float32，事件计划/零交叉/周期 float64。
 """
 from __future__ import annotations
 
@@ -107,16 +108,16 @@ class FP16SmokeTest(unittest.TestCase):
         finally:
             for (obj, name), orig in origs.items():
                 setattr(obj, name, orig)
-        self.assertEqual(hi.dtype, np.float16)
-        self.assertEqual(lo.dtype, np.float16)
+        self.assertEqual(hi.dtype, np.float32)
+        self.assertEqual(lo.dtype, np.float32)
         self.assertEqual(hi.shape, (T, 2))
         self.assertTrue(np.isfinite(hi).all() and np.isfinite(lo).all())
         self.assertGreater(st["bands_frac_insert"], 0)
         # 音频存储/读写环节：f16。
         self.assertEqual(seen["joint_in"], {"float16"})
         self.assertEqual(seen["joint_out"], {"float16"})
-        self.assertEqual(seen["linear_in"], {"float16"})
-        self.assertEqual(seen["linear_out"], {"float16"})
+        self.assertEqual(seen["linear_in"], {"float32"})
+        self.assertEqual(seen["linear_out"], {"float32"})
         self.assertEqual(seen["cleanup_in"], {"float16"})
         self.assertEqual(seen["cleanup_out"], {"float16"})
         # resample：f16 频带下采样时 f16→f16；大区 f32 累加器升采样时 f32→f32。
@@ -161,10 +162,11 @@ class FP16SmokeTest(unittest.TestCase):
                 y, sr = sf.read(out, dtype="float64", always_2d=True)
         finally:
             v20.stretch_signal_v20_components = orig
-        self.assertEqual(seen, {"in": "float16", "hi": "float16",
-                                "lo": "float16"})
-        self.assertEqual(info["audio_dtype"], "float16")
-        self.assertIn("float16", info["dtype_scope"])
+        self.assertEqual(seen, {"in": "float32", "hi": "float32",
+                                "lo": "float32"})
+        self.assertEqual(info["audio_dtype"],
+                         "hybrid_f32_fft_f16_band_f32_accum")
+        self.assertIn("band_after_irfft_to_f16", info["dtype_scope"])
         self.assertEqual(info["frames"], T)
         self.assertEqual(y.shape, (T, 2))
         self.assertTrue(np.isfinite(y).all())

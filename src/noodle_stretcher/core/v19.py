@@ -255,7 +255,9 @@ def stretch_signal_v19_components(data, fs, target_frames, verbose=False, edges=
                                     downsample_core=False,
                                     shared_zone_acc=False):
     """双声道联合的 H46 分带→V19→cleanup/逐带能量→整声道 EQ。"""
-    data = np.ascontiguousarray(data, dtype=np.float16)
+    # Hybrid: input and FFT stay float32; each split band is stored in
+    # float16 below before entering its downsampled / event / cleanup path.
+    data = np.ascontiguousarray(data, dtype=np.float32)
     if data.ndim != 2:
         raise ValueError("data must be 2-D")
     N, nc = data.shape
@@ -281,7 +283,7 @@ def stretch_signal_v19_components(data, fs, target_frames, verbose=False, edges=
     nyq = float(fs) / 2.0
     Xs = []
     zprevs = []
-    low_out = np.empty((T, nc), dtype=np.float16)
+    low_out = np.empty((T, nc), dtype=np.float32)
     for ch in range(nc):
         xch = data[:, ch]
         X = _sfft.rfft(xch, n=nfft)
@@ -289,7 +291,7 @@ def stretch_signal_v19_components(data, fs, target_frames, verbose=False, edges=
         zp = _sfft.irfft(X * h, n=nfft)[:N]
         Xs.append(X)
         zprevs.append(zp)
-        low = (xch - zp).astype(np.float16)
+        low = xch - zp
         low_out[:, ch] = v17._resample_linear(low, T)
         del h, low
     acc = np.zeros((T, nc), dtype=np.float32)
@@ -333,7 +335,7 @@ def stretch_signal_v19_components(data, fs, target_frames, verbose=False, edges=
             print("[v19] band %d/%d done %.1fs"
                   % (k, last - 1, time.perf_counter() - t0),
                   file=sys.stderr, flush=True)
-    high = np.empty((T, nc), dtype=np.float16)
+    high = np.empty((T, nc), dtype=np.float32)
     for ch in range(nc):
         rms_in = _rms_f32(data[:, ch])
         rms_raw = _rms_f32(acc[:, ch])
@@ -361,7 +363,9 @@ def _stretch_signal_v19_components_parallel(data, fs, target_frames, verbose,
     每个频带独立做 irfft(X*(H_k-H_{k+1}))（实数FFT线性性），省掉全局z链。
     相比顺序telescoping仍是一次irfft/带/声道；scipy.fft比np.fft快数倍。
     """
-    data = np.ascontiguousarray(data, dtype=np.float16)
+    # Hybrid: input and FFT stay float32; each split band is stored in
+    # float16 below before entering its downsampled / event / cleanup path.
+    data = np.ascontiguousarray(data, dtype=np.float32)
     N, nc = data.shape
     T = int(target_frames)
     last = len(edges) - 1
@@ -373,14 +377,14 @@ def _stretch_signal_v19_components_parallel(data, fs, target_frames, verbose,
     nyq = float(fs) / 2.0
     t0 = time.perf_counter()
     Xs = []
-    low_out = np.empty((T, nc), dtype=np.float16)
+    low_out = np.empty((T, nc), dtype=np.float32)
     for ch in range(nc):
         xch = data[:, ch]
         X = _sfft.rfft(xch, n=nfft)
         h = v17._highpass_mask(freqs, edges[1], df, nyq, widths[1])
         zp = _sfft.irfft(X * h, n=nfft)[:N]
         Xs.append(X)
-        low = (xch - zp).astype(np.float16)
+        low = xch - zp
         low_out[:, ch] = v17._resample_linear(low, T)
         del h, low
     del zp
@@ -548,7 +552,7 @@ def _stretch_signal_v19_components_parallel(data, fs, target_frames, verbose,
     if verbose:
         print("[v19] parallel bands done workers=%d elapsed=%.1fs"
               % (workers, time.perf_counter() - t0), file=sys.stderr, flush=True)
-    high = np.empty((T, nc), dtype=np.float16)
+    high = np.empty((T, nc), dtype=np.float32)
     for ch in range(nc):
         rms_in = _rms_f32(data[:, ch])
         rms_raw = _rms_f32(acc[:, ch])

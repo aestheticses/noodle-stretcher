@@ -1552,7 +1552,7 @@ def _render_full_array(data, fs_int, ratio, pitch_semitones, verbose=False):
         g = np.divide(rms_in, rms_out, out=np.ones(nc, dtype=np.float32),
                       where=rms_out > 0)
         high_out = high_out * g
-        y_out = (high_out + low_out).astype(np.float16)
+        y_out = high_out + low_out
         del high_out, low_out
     else:
         if plan.needs_core:
@@ -1562,7 +1562,7 @@ def _render_full_array(data, fs_int, ratio, pitch_semitones, verbose=False):
             y_out = data.copy()
     if y_out.shape[0] != plan.frames_out:
         raise RuntimeError("output frames mismatch")
-    return y_out.astype(np.float16, copy=False), plan
+    return y_out.astype(np.float32, copy=False), plan
 
 
 def _process_wav_chunked(data, fs_int, input_fs, n_input, up,
@@ -1843,9 +1843,9 @@ def process_wav(input_path, output_path, ratio=1.2, pitch_semitones=0.0,
     if output_format not in ("flac", "opus", "aac"):
         raise ValueError("output_format must be flac/opus/aac")
     probe = sf.info(str(input_path))
-    # FP16 试听实验：soundfile 不支持 float16，解码为 float32 后立即转 float16 存储。
+    # Hybrid FP16: soundfile has no float16, so input is decoded/stays float32
+    # for the FFT stage; v19 casts each split band to float16 afterwards.
     input_data, fs_read = sf.read(str(input_path), always_2d=True, dtype="float32")
-    input_data = input_data.astype(np.float16)
     n_input, nch = input_data.shape
     if n_input < 1:
         raise ValueError("输入音频为空")
@@ -1893,7 +1893,7 @@ def process_wav(input_path, output_path, ratio=1.2, pitch_semitones=0.0,
         g = np.divide(rms_in, rms_out, out=np.ones(nch, dtype=np.float32),
                       where=rms_out > 0)
         high_out = high_out * g
-        y_out = (high_out + low_out).astype(np.float16)
+        y_out = high_out + low_out
         del high_out, low_out
     else:
         if plan.needs_core:
@@ -1930,7 +1930,7 @@ def process_wav(input_path, output_path, ratio=1.2, pitch_semitones=0.0,
             "pre_normalize_peak": pre, "peak": post,
             "normalized_to_0dbfs": bool(pre > 1.0), "normalize_gain": norm_gain,
             "path": str(output_path), "output_format": output_format,
-            "audio_dtype": "float16"}
+            "audio_dtype": "hybrid_f32_fft_f16_band_f32_accum"}
     if verbose:
         print("[v18] written %s frames=%d fs=%d peak=%.9f"
               % (output_path, plan.frames_out, fs_int, post), file=sys.stderr, flush=True)

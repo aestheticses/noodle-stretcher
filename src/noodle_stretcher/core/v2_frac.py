@@ -808,7 +808,7 @@ def stretch_signal_v2_frac_components(data, fs, target_frames, verbose=False,
     if workers is None:
         workers = v1.V1_WORKERS
     v1._profile_settings(profile)
-    data = np.ascontiguousarray(data, dtype=np.float16)
+    data = np.ascontiguousarray(data, dtype=np.float32)
     with _collect_stats():
         with _frac_core(profile, fs=fs):
             hi, lo = v20.stretch_signal_v20_components(
@@ -860,8 +860,10 @@ def process_wav(input_path, output_path, ratio=1.2, pitch_semitones=0.0,
     info["seam_closure_check"] = "not_implemented"
     info["delete_frac_supported"] = True
     info["fractional_scope"] = "float_insert_and_delete"
-    info["audio_dtype"] = "float16"
-    info["dtype_scope"] = ("audio_storage_float16; fft_compute_complex64_f32; "
-                           "interp_accum_f32; q_f32; period_plan_float64")
+    info["audio_dtype"] = "hybrid_f32_fft_f16_band_f32_accum"
+    info["dtype_scope"] = ("input_fft_f32; band_after_irfft_to_f16; "
+                           "downsample_band_interp_cleanup_f16; "
+                           "accum_f32; low_branch_f32; q_f32; "
+                           "period_plan_float64")
     info["v2_frac_stats"] = dict(stats)
     return info
