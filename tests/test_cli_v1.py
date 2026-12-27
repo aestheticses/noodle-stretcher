@@ -18,6 +18,7 @@ class V1CliTest(unittest.TestCase):
         m.assert_called_once_with(["in.wav", "out.flac", "--profile", "fast"])
 
     def test_help_and_version(self):
+        self.assertEqual(__version__, "1.5.0")
         out = io.StringIO()
         with redirect_stdout(out), self.assertRaises(SystemExit) as cm:
             v1.main(["--help"])

@@ -167,7 +167,8 @@ class UiV1IntegrationTest(unittest.TestCase):
                 self.assertNotIn(bad, all_text)
             self.assertEqual(
                 sum(1 for l in w.findChildren(QLabel) if "本地处理" in l.text()), 1)
-            self.assertIn("v1.0.0", w.windowTitle())
+            self.assertEqual(studio.APP_VERSION, "v1.5.0")
+            self.assertIn("v1.5.0", w.windowTitle())
             self.assertEqual(w._run_engine, "v1")
         finally:
             self._close(w)

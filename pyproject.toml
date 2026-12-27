@@ -8,7 +8,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "noodle-stretcher"
-version = "1.0.0"
+version = "1.5.0"
 description = "音乐拉面师傅 V1 — 左右独立、正反自然周期零缩放时间伸缩与桌面界面"
 readme = "README.md"
 requires-python = ">=3.10"

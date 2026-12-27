@@ -1,10 +1,48 @@
 # Changelog
 
-## 未发布 — 2026-12-28
+## 1.5.0 — 2026-12-28
 
-### 档位改名与新增 ultrafast
-- 默认质量档 `standard` 更名为 **`veryslow`**（与 x264/ffmpeg 慢档同名，质量优先、最慢；其间曾短暂试用 `meticulous`）。参数与输出不变（87 带 / 0.16 准入 / 32-tap / 16 相位 / always fade）；CLI 与 Python API 继续接受旧名 `standard` 及短暂用过的 `meticulous` 并归一为 `veryslow`；桌面界面不改（仍显示“标准 / 快速”，并传旧别名 `standard`，由 CLI 归一为 `veryslow`）。
-- 新增 `--profile ultrafast`（仅 `v2frac`）：32 条活动带（U32 表）、准入 0.24、七区（新增 2/3×fs 大区）、输入解码即转 FP16 且后续音频缓冲保持 FP16；cleanup 保持 4 阶，其余继承 fast。veryslow/fast 不变。
+### 立体声相位（本次更新重点）
+- **解决双声道相位漂移，声像结像准确**：默认 V2-frac 线路在每个频带先由左声道浮点过零点
+  生成时间映射，**右声道共享同一份时间映射**
+  （输出元数据 `stereo_mode="per_band_left_fractional_plan_shared_by_right"`）；左右声道不再
+  各自选择周期而在输出中相对漂移，立体声声像定位与结像随之稳定。默认 `--stereo-mode v2frac`；
+  旧 `v1` 兼容路径仍为左右独立事件，保留作对照。
+
+### 算法线路与档位
+- V2-frac 成为默认标准线路（CLI/UI 通过 `v1.main` 分派）：左声道浮点零交叉/周期
+  （1/16 采样点网格），共享浮点源时间映射 + 32-tap Kaiser-windowed-sinc 分数延迟；
+  T>N 插入与 T<N 删除走同一套浮点算法；默认关闭时间误差抖动。
+- 默认质量档 `standard` 更名为 **`veryslow`**（质量优先、最慢；其间曾短暂试用 `meticulous`）。
+  参数与输出不变（87 带 / 0.16 准入 / 1/16 样本网格 / 32-tap / 16 相位 / always fade）；CLI 与
+  Python API 继续接受旧名 `standard` 及 `meticulous` 并归一为 `veryslow`。
+- V2-frac `fast` 升级：44 条活动带、准入 0.20、周期 1/4 样本网格（2 位小数、4 相位）、
+  q4 整数坐标（`q4>>2` / `q4&3`）、16-tap Kaiser（β=5.50）、关闭接缝 fade，insert 映射向量化；
+  保留双向过零锚点与 `T<N` 浮点 delete。同机 40 s 标准测例（44.1 kHz、双声道、ratio 1.2）：
+  旧 fast 31.21 s / 1.265 GB → 新 fast **13.11 s / 1.242 GB**（wall −58.0%），RMS 差 <0.00001 dB。
+  旧 V1/V2/V3 的 fast 档仍是 0.16，不受此改动影响。
+- 新增 `--profile ultrafast`（仅 `v2frac`）：32 条活动带（U32 表）、准入 0.24、七区（新增
+  2/3×fs 大区）、输入解码即转 FP16 且后续分带/插值/cleanup/累加/后 EQ 音频缓冲保持 FP16
+  （FFT 与乘加内部用 f32/complex64，结果回 f16；仅最终写文件转 f32）；cleanup 保持 4 阶，
+  其余继承 fast。同机 ratio 1.2、pitch 0、FLAC PCM24 单次实测：`test.wav`（26.39 s）
+  **6.63 s / 0.869 GB**（fast 9.56 s、veryslow 37.69 s）；第三民族交响乐 40 s
+  **9.69 s / 1.199 GB**（fast 13.11 s、veryslow 52.98 s）；幽兰操 20–30 s 切片
+  **2.20 s / 0.392 GB**（fast 3.18 s、veryslow 13.23 s）。`ultrafast` 未做主观听感验收；
+  `test.wav` 上 RMS 比 fast 低约 1.13 dB（另两例 RMS 差 <0.001 dB）。
+- 长文件外层分段改为标称 40 s、在 ±5 s 内按 10 ms hop 搜索 0.2 s 最低 RMS 细窗剪口、
+  重叠 0.2 s；搜索仍受 `V18_CHUNK_WORK_FRAMES` 工作帧预算约束。
+
+### 桌面界面与版本
+- 双语界面简化为**单语界面**：窗口右下角新增两个小方块 **“□ 中文　□ ENGLISH”**，
+  点击即时切换全部界面文本（标题、标签、按钮、下拉、占位与提示、状态栏、队列计数与
+  文件元信息、文件对话框）；默认中文，`NOODLE_STRETCHER_LANG=en` 可指定启动语言。
+  质量下拉仍为“标准 / 快速”（英文为“Standard / Fast”），不新增 ultrafast 选项；
+  既有布局、果冻动效与默认输出行为不变。界面“标准”底层仍传 `standard`，由 CLI 归一为 `veryslow`。
+- 版本号统一 **1.5.0**：`noodle_stretcher.__version__`、`pyproject.toml`、GUI 标题
+  （`v1.5.0`）与 CLI `--version`（`NOODLE STRETCHER CLI 1.5.0`）。
+- 新增 `tests/test_ui_i18n.py`（3 项）：单语切换与英文界面中文残留扫描、英文初始构建与
+  状态、状态双语对随语言重渲染。README、`docs/CLI.md` 与
+  `RELEASE_NOTES_v1.5.0.md` 更新为 V1.5.0。
 
 ## 1.0.0 — 2026-12-27
 

@@ -2,6 +2,8 @@
 
 > 注（2026-12-28）：默认质量档 `standard` 已更名 `veryslow`（旧名 `standard` / `meticulous` 仍兼容）；本文是 v1.0.0 打包时的记录，下文保留当时的原名。
 
+> 注（2026-12-28）：v1.5.0 目前仅发布源码，**未重新打包 exe**；下面的构建记录、文件名与哈希均属于 v1.0.0。
+
 本目录只有一个 PyInstaller onedir 模板 `noodle_stretcher_cpu.spec`，入口
 `src/noodle_stretcher/cli.py`，产物为 `dist\音乐拉面师傅_CPU\音乐拉面师傅_CPU.exe`。
 

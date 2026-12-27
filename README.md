@@ -4,14 +4,15 @@
 
 这是一个**算法优先**的音频时间尺度工作台。核心是 **SLCI-TSM（Subband Local-Cycle Interpolation Time-Scale Modification，子带局部周期插值时间尺度修正）**。**当前标准线路是 V2-frac**（浮点自然周期 n+k/16 + 分数延迟，CLI/UI 默认）；旧 V1 保留为 `--stereo-mode v1` 的兼容路径。下文不少参数和公式仍以 V1 旧基线为记录；标准线路的要点见下方更新说明。
 
-当前版本：**v1.0.0** · 项目源码许可证：**MPL-2.0** · [下载预编译包](https://github.com/aestheticses/noodle-stretcher/releases)
+当前版本：**v1.5.0**（源码） · 项目源码许可证：**MPL-2.0** · [发布页](https://github.com/aestheticses/noodle-stretcher/releases)（预编译包仍为 v1.0.0）
 
-> **2026-12-28 更新说明**
-> - **档位改名**：默认质量档 `standard` 更名为 **`veryslow`**（与 x264/ffmpeg 的慢档同名，质量优先、最慢）。`veryslow` 仍是原来的 87 带 / 0.16 准入 / 32-tap / 16 相位 / always fade，算法与输出不变；旧名 `standard`（以及短暂用过的 `meticulous`）仍作为兼容别名（CLI 与 Python API）接受，输出元数据统一写 `profile="veryslow"`；桌面界面不改（仍显示“标准 / 快速”，底层继续传旧别名 `standard`，由 CLI 归一为 `veryslow`）。
-> - **V2-frac `fast` 档升级**：`--profile fast` 沿用 44 条活动带，准入提高到 **0.20**；周期改为 **1/4 样本网格（2 位小数、4 相位）**，fast 路径用整数 **q4** 坐标（`q4>>2` / `q4&3`），不再做浮点 floor/相位乘法；插值改为 **16-tap Kaiser（β=5.50）**；关闭接缝 fade；fast 的 insert 映射向量化；保留双向过零锚点与 `T<N` 浮点 delete。`veryslow` 档的 0.16 / 1/16 网格 / 32 tap / 16 相位 / always fade 全部不变。
-> - 同机 40 s 标准测例（44.1 kHz、双声道、ratio 1.2）：旧 fast 31.21 s / 1.265 GB，新 fast **13.11 s / 1.242 GB**（wall −58.0%）；RMS 差 <0.00001 dB。旧 V1/V2/V3 的 fast 档仍是 0.16，不受此改动影响。
-> - **新增 `--profile ultrafast`（仅 V2-frac）**：U32 表 32 条活动带；准入 **0.24**，七区采样率增加 **2/3×fs**（48k 参考 32000 Hz）；输入解码后立即转 **FP16**，之后分带/插值/cleanup/累加/后 EQ 音频存储全程保持 FP16（FFT 与乘加内部用 f32/complex64 计算，结果回 f16；仅最终写文件转 f32）。cleanup 仍为 4 阶。test.wav（48 kHz、26.39 s、ratio 1.2）实测 **6.63 s / 0.869 GB**（fast 9.56 s、veryslow 37.69 s）；40 s 标准测例 9.79 s（fast 13.11 s、veryslow 52.97 s）；12 s 测例 2.83 s。
-> - 长文件外层分段改为 **标称 40 s、在 ±5 s 内按 10 ms hop 搜索 0.2 s 最低 RMS 细窗剪口、重叠 0.2 s**；搜索仍受 `V18_CHUNK_WORK_FRAMES` 工作帧预算约束。
+> **V1.5.0（2026-12-28）更新说明**
+> - **本次更新的重点：解决双声道相位漂移，声像结像准确。** 默认 V2-frac 线路每个频带先由左声道浮点过零点生成时间映射，**右声道共享同一份时间映射**（输出元数据 `stereo_mode="per_band_left_fractional_plan_shared_by_right"`），不再左右各自选择周期而在输出中相对漂移；立体声声像定位与结像随之稳定。旧 `--stereo-mode v1` 兼容线路仍为左右独立事件，保留作对照。
+> - **质量档**：默认质量档更名为 **`veryslow`**（旧名 `standard`、短暂用过的 `meticulous` 仍为兼容别名，统一归一为 `veryslow`；87 带 / 0.16 准入 / 1/16 样本网格 / 32-tap / 16 相位 / always fade 的算法与输出不变）；`fast` 升级为 44 带 / 0.20 准入 / 1/4 样本网格 q4 整数坐标 / 16-tap Kaiser（β=5.50）/ 关闭 fade；新增 **`ultrafast`**（仅 v2frac）——32 带 U32 表、准入 0.24、七区增加 2/3×fs 大区、输入解码后立即转 FP16 且后续音频缓冲保持 FP16、cleanup 保持 4 阶。旧 V1/V2/V3 的 fast 参数不变。
+> - **桌面界面**：双语界面简化为**单语界面**；窗口右下角新增两个小方块 **“□ 中文　□ ENGLISH”**，点击即时切换整套界面语言（默认中文；`NOODLE_STRETCHER_LANG=en` 可指定启动语言）。质量下拉仍只有两项（中文“标准 / 快速”，英文“Standard / Fast”），既有布局与功能不变；界面“标准”底层仍传旧名 `standard`，由 CLI 归一为默认档 `veryslow`。
+> - **版本号**：GUI 与 CLI 统一 **v1.5.0**（`python -m noodle_stretcher --version` 输出 `NOODLE STRETCHER CLI 1.5.0`）。
+> - **实测（同机、ratio 1.2、pitch 0、FLAC PCM24，单次 wall）**：`test.wav`（48 kHz、26.39 s）`ultrafast` **6.63 s / 0.869 GB**（fast 9.56 s、veryslow 37.69 s）；第三民族交响乐前 40 s（44.1 kHz）**9.69 s / 1.199 GB**（fast 13.11 s、veryslow 52.98 s）；幽兰操 20–30 s 切片 **2.20 s / 0.392 GB**（fast 3.18 s、veryslow 13.23 s）。`ultrafast` 未做主观听感验收；`test.wav` 上 RMS 比 fast 低约 1.13 dB、比 veryslow 低约 1.68 dB（另两例 RMS 差 <0.001 dB），详见 [CHANGELOG.md](CHANGELOG.md) 与 [RELEASE_NOTES_v1.5.0.md](RELEASE_NOTES_v1.5.0.md)。
+> - **长文件分块**：外层分段改为**标称 40 s、在 ±5 s 内按 10 ms hop 搜索 0.2 s 最低 RMS 细窗剪口、重叠 0.2 s**；搜索仍受 `V18_CHUNK_WORK_FRAMES` 工作帧预算约束。
 > - fast 的可调实验环境变量：`V2_FRAC_FAST_TAPS`、`V2_FRAC_FAST_BETA`、`V2_FRAC_FAST_FADE`、`V2_FRAC_FAST_FADE_DIVISOR`、`V2_FRAC_FAST_CLEANUP_ORDER`、`V20_FAST_WORKERS`；默认值即产品定义。
 
 > **2026-12-27 更新说明**
@@ -286,12 +287,15 @@ V1 的入口在 [`src/noodle_stretcher/core/v1.py`](src/noodle_stretcher/core/v1
 - **输出**：FLAC PCM24（默认/无损）；Opus 220kbps VBR（libopus c9，48kHz，仅输入fs<88.2kHz可选）；AAC纯质量VBR q3（FFmpeg原生，实际码率随内容变化）。
 - **本地离线**：音频不上传；默认输出到原始音频所在文件夹，源目录不可写时自动回退到可写目录并显示实际路径。开始前有真实可写探针和磁盘空间预估。
 - **进度与中断**：真实阶段进度、完成/失败恢复界面；长文件状态栏显示“第 i/n 块处理中”（每块约 35–38 秒，长曲不会秒出）。
-- **质量档**：界面下拉只显示“标准 / 快速”；界面不展示活动带、准入系数、抖动等内部参数。
+- **界面语言**：界面只显示当前语言的一套文案；窗口右下角两个小方块“□ 中文 □ ENGLISH”即时切换中文/英文（默认中文，`NOODLE_STRETCHER_LANG=en` 可指定启动语言）。
+- **质量档**：界面下拉只显示“标准 / 快速”（英文界面为“Standard / Fast”，内部对应旧别名 `standard` 与 `fast`；`standard` 经 CLI 归一为默认档 `veryslow`）。CLI 还提供 `ultrafast`（仅 default v2frac）；界面不展示活动带、准入系数、抖动等内部参数。
 - **果冻动效**：保留原界面的果冻动效；`NOODLE_STRETCHER_JELLY=0` 可关闭。
 
 ### 下载预编译包（Windows x64，免安装）
 
 前往 [GitHub Releases](https://github.com/aestheticses/noodle-stretcher/releases) 下载 **CPU-only 预编译包**。
+
+> 说明：截至 2026-12-28，发布页中的预编译包仍是 **v1.0.0**；本仓库 **v1.5.0** 目前以源码形式发布（本次未重新打包 exe）。
 
 `音乐拉面师傅_CPU\音乐拉面师傅_CPU.exe`
 
@@ -333,7 +337,7 @@ V1 仅使用 CPU；无需安装 torch/CUDA。测试环境为 Windows 10 x64、Py
   --ratio 1.2 --pitch 0 --profile veryslow --output-format flac
 
 # 选项：--profile veryslow|fast|ultrafast（旧名 standard / meticulous 仍兼容）；--output-format flac|opus|aac；--pitch 半音；--ratio 输出/输入时长
-# --version 显示版本；旧 --backend-v1 兼容入口仍保留
+# --version 显示版本（1.5.0）；旧 --backend-v1 兼容入口仍保留
 ```
 
 ### 环境变量（V1专用）
@@ -342,7 +346,7 @@ V1 仅使用 CPU；无需安装 torch/CUDA。测试环境为 Windows 10 x64、Py
 |---|---|---|
 | `V1_WORKERS` | `8` | 并行 worker 数（两档共用） |
 | `V1_TRIGGER_RULE` | `half_period` | 可设 `zero_sign` 用旧零阈值规则；默认半周期阈值 |
-| `V1_CORE_ADMISSION_RATIO` | `0.16` | **veryslow** 的六区核心准入系数（fast 固定0.16） |
+| `V1_CORE_ADMISSION_RATIO` | `0.16` | **veryslow** 的六区核心准入系数（V1/V2/V3 旧线路 fast 固定 0.16；V2-frac fast 固定 0.20） |
 | `V1_DITHER_MODE` | `off` | **veryslow**：默认无抖动；设 `uniform` 可显式启用旧实验路径 |
 | `V1_DITHER_AMPLITUDE` | `0.0` | **veryslow** 的帧误差抖动幅度（默认0；旧实验设 `0.1`） |
 | `V1_DITHER_SEED` | `20261227` | 抖动启用时的基准随机种子（每声道=base+ch） |
@@ -377,14 +381,14 @@ licenses/                 第三方许可全文/SBOM
 
 ## 已知限制
 
-- **立体声相位/声像**：左右声道分别独立选择周期事件，输出后左右声道相位不同步，立体声声像会明显散开，甚至几乎完全打散。
+- **立体声相位/声像**：默认 V2-frac 线路每个频带左右共享同一份时间映射，已解决双声道相位漂移，声像结像准确；仅旧 `--stereo-mode v1` 兼容路径仍左右独立选择周期，输出声像可能散开，保留作对照。
 - **仅 CPU**：V1 不提供 GPU 路径；`gpu2pipe` 只是复用的纯 CPU 数值函数。旧 GPU 特性和 PyTorch/CUDA 不在本版范围内。
 - 性能数字来自本机单次合成 8 s 样本的 5 次中位；其他机器、音频和参数需自行实测。长文件按块处理且可能耗很久，请保留原始文件。
 - `veryslow`（旧名 `standard` / `meticulous`）允许通过 `V1_*` 环境变量做对照实验；日常使用保持默认，环境覆盖后的输出不属于 veryslow 档默认结果。
 - `R=1.2、pitch=0` 是测试/试听较充分的路径；通用倍率/变调经数值与流程验证，但不对所有素材/参数承诺同等听感优势。
 - Opus 只允许输入采样率<88.2kHz；AAC 纯质量 VBR q3 为 FFmpeg 实验性模式，实际码率不固定，请试听验收。试听里的 MP3/MP4 是有损预览，不能当作无损母版或客观音质评分。
 - 试听里的原声与拉伸版本时长不同（原声是输入，拉伸版到同目标帧数）；四版已按共同 RMS 对齐，但原声未拉伸。
-- 这是 v1.0.0 正式版；原始素材请自行备份。**试听反馈请注明素材、算法对比版和具体时间点。**
+- 这是 v1.5.0 源码版；原始素材请自行备份。**试听反馈请注明素材、算法对比版和具体时间点。**
 
 ## 许可与第三方
 
@@ -404,4 +408,4 @@ licenses/                 第三方许可全文/SBOM
 
 ---
 
-**音乐拉面师傅 / NOODLE STRETCHER v1.0.0** · SLCI-TSM V1 · 本地处理，不上传音频 · 项目源码许可证 MPL-2.0
+**音乐拉面师傅 / NOODLE STRETCHER v1.5.0** · SLCI-TSM V1/V2-frac · 本地处理，不上传音频 · 项目源码许可证 MPL-2.0

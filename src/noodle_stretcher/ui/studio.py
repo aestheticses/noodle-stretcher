@@ -86,6 +86,7 @@ from PySide6.QtWidgets import (
     QAbstractItemView,
     QAbstractSpinBox,
     QApplication,
+    QCheckBox,
     QComboBox,
     QDoubleSpinBox,
     QFileDialog,
@@ -109,8 +110,31 @@ from ..export.audio import OUTPUT_FORMAT_SPECS, opus_input_rate_allowed
 
 APP_NAME_CN = "音乐拉面师傅"
 APP_NAME_EN = "NOODLE STRETCHER"
-APP_VERSION = "v1.0.0"
+APP_VERSION = "v1.5.0"
 SUPPORTED_EXT = {".wav", ".mp3", ".ogg", ".opus", ".flac", ".m4a"}
+
+# ---------------------------------------------------------------------------
+# 界面语言：zh / en；界面只显示当前语言的一套文案。
+# 默认中文；可用环境变量 NOODLE_STRETCHER_LANG=en 指定启动语言。
+# ---------------------------------------------------------------------------
+_INITIAL_LANG = os.environ.get("NOODLE_STRETCHER_LANG", "zh").strip().lower()
+_UI_LANGUAGE = _INITIAL_LANG if _INITIAL_LANG in ("zh", "en") else "zh"
+
+
+def ui_language() -> str:
+    return _UI_LANGUAGE
+
+
+def set_ui_language(lang: str) -> None:
+    global _UI_LANGUAGE
+    if lang not in ("zh", "en"):
+        raise ValueError("language must be 'zh' or 'en'")
+    _UI_LANGUAGE = lang
+
+
+def tr(zh: str, en: str) -> str:
+    """按当前界面语言返回单语文案。"""
+    return zh if _UI_LANGUAGE == "zh" else en
 # 启动后的果冻晃动：截图整窗，顶边宽度在 0.74x~1.26x 之间往复，底边固定。
 # 关闭方式：NOODLE_STRETCHER_JELLY=0（自动化/诊断时可临时禁用）。
 JELLY_ANIMATION_ENABLED = os.environ.get("NOODLE_STRETCHER_JELLY", "1").strip() != "0"
@@ -409,7 +433,12 @@ def meta_line(meta: AudioMeta, tag: str) -> str:
     if meta.sample_rate:
         bits.append(f"{meta.sample_rate / 1000:.1f} kHz")
     if meta.channels:
-        bits.append("双声道" if meta.channels == 2 else ("单声道" if meta.channels == 1 else f"{meta.channels} 声道"))
+        if meta.channels == 2:
+            bits.append(tr("双声道", "Stereo"))
+        elif meta.channels == 1:
+            bits.append(tr("单声道", "Mono"))
+        else:
+            bits.append(tr(f"{meta.channels} 声道", f"{meta.channels} channels"))
     bits.append(human_size(meta.size_bytes))
     return "  ·  ".join(bits)
 
@@ -552,7 +581,7 @@ class WindowButton(QPushButton):
 
 
 class BiLabel(QWidget):
-    """中文主标签 + 下方半字号英文小字。"""
+    """单语标签：内部保留中文/英文两版文案，按当前界面语言只显示一种。"""
 
     def __init__(self, zh: str, en: str, zh_size: float = 12.0, en_size: float = 6.0,
                  color_zh: str = C_TEXT_SOFT, color_en: str = C_DIM,
@@ -561,71 +590,111 @@ class BiLabel(QWidget):
         self._zh = zh
         self._en = en
         self._fzh = font("Microsoft YaHei UI", zh_size, weight)
-        self._fen = mono_font(en_size, QFont.Weight.Medium)
+        self._fen = mono_font(max(zh_size * 0.86, 7.0), weight)
         self._cz = QColor(color_zh)
         self._ce = QColor(color_en)
+        self._fixed_width = False
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
-        self._sync_size()
+        self.refresh_language()
 
-    def _sync_size(self):
-        w = max(QFontMetrics(self._fzh).horizontalAdvance(self._zh),
-                QFontMetrics(self._fen).horizontalAdvance(self._en)) + 2
-        h = QFontMetrics(self._fzh).height() + QFontMetrics(self._fen).height() + 1
-        self.setMinimumSize(w, h)
+    def setFixedWidth(self, w):
+        self._fixed_width = True
+        super().setFixedWidth(w)
+
+    def _current(self):
+        if _UI_LANGUAGE == "zh":
+            return self._zh, self._fzh, self._cz
+        return self._en, self._fen, self._cz
+
+    def current_text(self) -> str:
+        return self._zh if _UI_LANGUAGE == "zh" else self._en
+
+    def refresh_language(self):
+        text, f, _ = self._current()
+        fm = QFontMetrics(f)
+        w = fm.horizontalAdvance(text) + 2
+        h = fm.height() + 1
+        if not self._fixed_width:
+            self.setMinimumWidth(w)
+            self.setMaximumWidth(16777215)
+        self.setMinimumHeight(h)
         self.setMaximumHeight(h)
         self.updateGeometry()
+        self.update()
 
     def sizeHint(self) -> QSize:
-        fm1 = QFontMetrics(self._fzh)
-        fm2 = QFontMetrics(self._fen)
-        return QSize(max(fm1.horizontalAdvance(self._zh), fm2.horizontalAdvance(self._en)) + 2,
-                     fm1.height() + fm2.height() + 1)
+        text, f, _ = self._current()
+        fm = QFontMetrics(f)
+        return QSize(fm.horizontalAdvance(text) + 2, fm.height() + 1)
 
     def paintEvent(self, event):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
-        fm1 = QFontMetrics(self._fzh)
-        fm2 = QFontMetrics(self._fen)
-        y = max(0.0, (self.height() - (fm1.height() + fm2.height() + 1)) / 2.0)
-        # 英文相对中文再下移 3px，并让两行共用同一条纵向中线。
+        text, f, color = self._current()
+        fm = QFontMetrics(f)
+        y = max(0.0, (self.height() - fm.height()) / 2.0)
         flags = int(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter)
-        p.setFont(self._fzh); p.setPen(self._cz)
-        p.drawText(QRectF(0, y - 1, self.width(), fm1.height()), flags, self._zh)
-        p.setFont(self._fen); p.setPen(self._ce)
-        p.drawText(QRectF(0, y + fm1.height(), self.width(), fm2.height()), flags, self._en)
+        p.setFont(f)
+        p.setPen(color)
+        p.drawText(QRectF(0, y, self.width(), fm.height()), flags, text)
         p.end()
 
 
 class BiButton(QPushButton):
-    """双语按钮：中文主字 + 下方半字号英文；背景/圆角仍由 QSS 控制。"""
+    """单语按钮：内部保留中文/英文两版文案，按当前界面语言只显示一行。"""
 
     def __init__(self, zh: str, en: str, variant: str = "secondary", parent=None):
         super().__init__("", parent)
         self._zh = zh
         self._en = en
         self._variant = variant
+        self._fixed_width = False
         if variant == "start":
             self.setObjectName("startButton")
             self._fzh = font("Microsoft YaHei UI", 13.8, QFont.Weight.Bold)
-            self._fen = mono_font(6.8, QFont.Weight.DemiBold)
+            self._fen = mono_font(11.6, QFont.Weight.Bold)
             h, pad = 46, 42
         elif variant == "stop":
             self.setObjectName("stopButton")
             self._fzh = font("Microsoft YaHei UI", 12.8, QFont.Weight.DemiBold)
-            self._fen = mono_font(6.4, QFont.Weight.Medium)
+            self._fen = mono_font(10.6, QFont.Weight.DemiBold)
             h, pad = 46, 36
         else:
             self.setObjectName("secondaryButton")
             self._fzh = font("Microsoft YaHei UI", 10.2, QFont.Weight.Medium)
-            self._fen = mono_font(5.8, QFont.Weight.Medium)
+            self._fen = mono_font(8.8, QFont.Weight.Medium)
             h, pad = 32, 26
+        self._pad = pad
         self.setFixedHeight(h)
-        w = max(QFontMetrics(self._fzh).horizontalAdvance(zh),
-                QFontMetrics(self._fen).horizontalAdvance(en)) + pad
-        self.setMinimumWidth(int(w) if variant == "secondary" else max(int(w), 116))
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.refresh_language()
+
+    def setFixedWidth(self, w):
+        self._fixed_width = True
+        super().setFixedWidth(w)
+
+    def setFixedSize(self, *args):
+        self._fixed_width = True
+        super().setFixedSize(*args)
+
+    def _current(self):
+        if _UI_LANGUAGE == "zh":
+            return self._zh, self._fzh
+        return self._en, self._fen
+
+    def current_text(self) -> str:
+        return self._zh if _UI_LANGUAGE == "zh" else self._en
+
+    def refresh_language(self):
+        text, f = self._current()
+        if not self._fixed_width:
+            w = QFontMetrics(f).horizontalAdvance(text) + self._pad
+            self.setMinimumWidth(int(w) if self._variant == "secondary" else max(int(w), 116))
+            self.setMaximumWidth(16777215)
+            self.updateGeometry()
+        self.update()
 
     def paintEvent(self, event):
         super().paintEvent(event)
@@ -641,16 +710,11 @@ class BiButton(QPushButton):
         else:
             c1 = QColor("#f5efe8" if (enabled and self.underMouse()) else "#d6cbbf") if enabled else QColor("#786b5f")
             c2 = QColor("#c1b3a3") if enabled else QColor("#6b6056")
-        fm1 = QFontMetrics(self._fzh)
-        fm2 = QFontMetrics(self._fen)
-        total_h = fm1.height() + fm2.height() - 2
-        y = (self.height() - total_h) / 2.0
-        p.setFont(self._fzh); p.setPen(c1)
-        p.drawText(QRectF(0, y - 1, self.width(), fm1.height()),
-                   int(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter), self._zh)
-        p.setFont(self._fen); p.setPen(c2)
-        p.drawText(QRectF(0, y + fm1.height(), self.width(), fm2.height()),
-                   int(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter), self._en)
+        text, f = self._current()
+        p.setFont(f)
+        p.setPen(c1)
+        p.drawText(QRectF(0, 0, self.width(), self.height()),
+                   int(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter), text)
         p.end()
 
 
@@ -748,7 +812,8 @@ class DropZone(QWidget):
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self._drag = False
         self._hover = False
-        self.setToolTip("拖入多个音频文件，或点击这里选择文件")
+        self.setToolTip(tr("拖入多个音频文件，或点击这里选择文件",
+                           "Drop multiple audio files here, or click to choose files"))
 
     # ---- drag/drop --------------------------------------------------------
     @staticmethod
@@ -850,11 +915,12 @@ class DropZone(QWidget):
         p.setPen(QColor(C_TEXT if enabled else C_MUTED))
         p.setFont(font("Microsoft YaHei UI", 15.0, QFont.Weight.DemiBold))
         p.drawText(QRectF(0, 68, w, 24), int(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter),
-                   "把音频拖到这里")
+                   tr("把音频拖到这里", "Drop audio here"))
         p.setPen(QColor(C_TEXT_SOFT if enabled else C_DIM))
         p.setFont(font("Microsoft YaHei UI", 10.5))
         p.drawText(QRectF(0, 92, w, 20), int(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter),
-                   "或点击选择文件   ·   支持 WAV / MP3 / OGG / OPUS / FLAC / M4A   ·   可一次拖入多个")
+                   tr("或点击选择文件   ·   支持 WAV / MP3 / OGG / OPUS / FLAC / M4A   ·   可一次拖入多个",
+                      "or click to choose files   ·   Supports WAV / MP3 / OGG / OPUS / FLAC / M4A   ·   drop multiple at once"))
         p.end()
 
 
@@ -955,12 +1021,13 @@ class QueueHint(QWidget):
         p.setFont(font("Microsoft YaHei UI", 14.0, QFont.Weight.DemiBold))
         p.drawText(QRectF(0, top + 62, w, 24),
                    int(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter),
-                   "拖入音频，或点击选择文件")
+                   tr("拖入音频，或点击选择文件", "Drop audio here, or click to choose files"))
         p.setPen(QColor(C_MUTED if self._hover else C_DIM))
         p.setFont(font("Microsoft YaHei UI", 9.8))
         p.drawText(QRectF(0, top + 88, w, 20),
                    int(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter),
-                   "支持 WAV / MP3 / OGG / OPUS / FLAC / M4A")
+                   tr("支持 WAV / MP3 / OGG / OPUS / FLAC / M4A",
+                      "Supports WAV / MP3 / OGG / OPUS / FLAC / M4A"))
         p.end()
 
 
@@ -996,6 +1063,7 @@ class QueuePanel(QFrame):
         self.setFixedHeight(292)
         self._drag = False
         self._has_files = False
+        self._count = 0
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(18, 12, 14, 12)
@@ -1007,7 +1075,7 @@ class QueuePanel(QFrame):
         title = BiLabel("音频队列", "AUDIO QUEUE", 12.5, 6.2,
                         C_TEXT_SOFT, C_DIM, QFont.Weight.DemiBold)
         head.addWidget(title)
-        self.count_pill = QLabel("0 个文件")
+        self.count_pill = QLabel(tr("0 个文件", "0 files"))
         self.count_pill.setFont(font("Microsoft YaHei UI", 9.0))
         self.count_pill.setStyleSheet(
             "color:#8fddca; background:rgba(123,232,198,18); border-radius:9px; padding:2px 9px;"
@@ -1016,7 +1084,7 @@ class QueuePanel(QFrame):
         head.addStretch(1)
 
         self.add_btn = BiButton("＋  添加文件", "ADD FILES")
-        self.del_btn = BiButton("－  删除所选", "REMOVE")
+        self.del_btn = BiButton("－  删除所选", "REMOVE SELECTED")
         self.clear_btn = BiButton("清空", "CLEAR")
         for b in (self.add_btn, self.del_btn, self.clear_btn):
             head.addWidget(b)
@@ -1057,9 +1125,20 @@ class QueuePanel(QFrame):
             target.installEventFilter(self)
 
     def set_count(self, n: int):
-        self.count_pill.setText(f"{n} 个文件")
+        self._count = int(n)
+        self._update_count_text()
         self._has_files = n > 0
         self.stack.setCurrentIndex(1 if self._has_files else 0)
+        self.update()
+
+    def _update_count_text(self):
+        n = int(getattr(self, "_count", 0))
+        self.count_pill.setText(tr(f"{n} 个文件", f"{n} file" if n == 1 else f"{n} files"))
+
+    def retranslate(self):
+        """语言切换时刷新自绘文本与计数（BiLabel/BiButton 由窗口统一刷新）。"""
+        self._update_count_text()
+        self.hint.update()
         self.update()
 
     @staticmethod
@@ -1209,6 +1288,9 @@ class AudioRow(QWidget):
         lay.addLayout(col, 1)
         lay.addWidget(self.duration_label)
 
+    def retranslate(self):
+        self.meta_label.setText(meta_line(self.meta, self.tag))
+
     def sizeHint(self):
         # 不把长文件名的文字宽度作为行宽提示；宽度由QueueFileList按viewport分配。
         return QSize(0, 58)
@@ -1280,7 +1362,7 @@ class CleanDoubleSpinBox(QDoubleSpinBox):
 class StretchStudioWindow(QWidget):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle(f"{APP_NAME_CN} · {APP_NAME_EN}  {APP_VERSION}")
+        self.setWindowTitle(self._window_title())
         self.setWindowIcon(make_app_icon())
         self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.Window)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
@@ -1301,6 +1383,8 @@ class StretchStudioWindow(QWidget):
         self._log_tail = ""
         self._log_buf = ""
         self._progress_fraction = 0.0
+        self._status_pair = ("", "")
+        self._status_tone = "muted"
         self._run_ratio = 1.2
         self._run_pitch = 0.0
         self._run_format = "flac"
@@ -1308,6 +1392,7 @@ class StretchStudioWindow(QWidget):
         self._run_profile = "standard"
         self._disk_guard_ok = True
         self._disk_guard_message = ""
+        self._disk_guard_message_en = ""
         self._disk_info = None
         self._opus_available = True
         self._run_tmp_before = set()
@@ -1335,11 +1420,15 @@ class StretchStudioWindow(QWidget):
         self._apply_qss()
         self._center_on_screen()
         self._refresh_target_text()
-        self._set_status("就绪  ·  添加音频后开始", "muted")
+        self._set_status("就绪  ·  添加音频后开始", "muted",
+                         en="Ready  ·  Add audio to begin")
         self._ensure_output_dir(announce=False)
         self._refresh_disk_estimate()
 
     # ------------------------------------------------------------------ UI
+    def _window_title(self) -> str:
+        return f"{tr(APP_NAME_CN, APP_NAME_EN)}  {APP_VERSION}"
+
     def _build_ui(self):
         outer = QVBoxLayout(self)
         outer.setContentsMargins(20, 20, 20, 20)
@@ -1390,8 +1479,42 @@ class StretchStudioWindow(QWidget):
         self.disk_label.setFont(font("Microsoft YaHei UI", 9.4))
         self.disk_label.setStyleSheet(f"color:{C_MUTED}; padding-left:22px;")
         self.disk_label.setFixedHeight(18)
-        root.addWidget(self.disk_label)
+        bottom = QHBoxLayout()
+        bottom.setContentsMargins(0, 0, 0, 0)
+        bottom.setSpacing(9)
+        bottom.addWidget(self.disk_label, 1)
+        self.lang_zh = self._make_lang_checkbox("中文", "zh")
+        self.lang_en = self._make_lang_checkbox("ENGLISH", "en")
+        bottom.addWidget(self.lang_zh, 0, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        bottom.addWidget(self.lang_en, 0, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        root.addLayout(bottom)
         root.addStretch(1)
+        self._sync_language_switches()
+
+    def _make_lang_checkbox(self, text: str, lang: str) -> QCheckBox:
+        cb = QCheckBox(text)
+        cb.setObjectName("langToggle")
+        cb.setFont(font("Microsoft YaHei UI", 8.0))
+        cb.setCursor(Qt.CursorShape.PointingHandCursor)
+        cb.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        cb.setFixedHeight(18)
+        cb.clicked.connect(lambda checked=False, lang=lang: self._on_language_clicked(lang))
+        return cb
+
+    def _sync_language_switches(self):
+        for cb, lang in ((getattr(self, "lang_zh", None), "zh"),
+                         (getattr(self, "lang_en", None), "en")):
+            if cb is not None:
+                cb.blockSignals(True)
+                cb.setChecked(ui_language() == lang)
+                cb.blockSignals(False)
+
+    def _on_language_clicked(self, lang: str):
+        if lang == ui_language():
+            self._sync_language_switches()
+            return
+        set_ui_language(lang)
+        self._apply_language()
 
     def _build_titlebar(self) -> QWidget:
         bar = QWidget()
@@ -1410,9 +1533,10 @@ class StretchStudioWindow(QWidget):
         )
         lay.addWidget(ver)
         lay.addStretch(1)
-        local = QLabel("●  本地处理")
+        local = QLabel(tr("●  本地处理", "●  Local processing"))
         local.setFont(font("Microsoft YaHei UI", 9.0))
         local.setStyleSheet("color:#a49586;")
+        self.local_label = local
         lay.addWidget(local)
         lay.addSpacing(8)
         self.min_btn = WindowButton("—")
@@ -1436,20 +1560,20 @@ class StretchStudioWindow(QWidget):
         lay = QHBoxLayout()
         lay.setContentsMargins(2, 0, 2, 0)
         lay.setSpacing(8)
-        title = QLabel("文件队列")
+        title = QLabel(tr("文件队列", "FILE QUEUE"))
         title.setFont(font("Microsoft YaHei UI", 12.5, QFont.Weight.DemiBold))
         title.setStyleSheet(f"color:{C_TEXT_SOFT};")
         lay.addWidget(title)
-        self.count_pill = QLabel("0 个文件")
+        self.count_pill = QLabel(tr("0 个文件", "0 files"))
         self.count_pill.setFont(font("Microsoft YaHei UI", 9.0))
         self.count_pill.setStyleSheet(
             "color:#8fddca; background:rgba(123,232,198,18); border-radius:9px; padding:2px 9px;"
         )
         lay.addWidget(self.count_pill)
         lay.addStretch(1)
-        self.add_btn = self._make_secondary_button("＋  添加文件")
-        self.del_btn = self._make_secondary_button("－  删除所选")
-        self.clear_btn = self._make_secondary_button("清空")
+        self.add_btn = self._make_secondary_button(tr("＋  添加文件", "+  ADD FILES"))
+        self.del_btn = self._make_secondary_button(tr("－  删除所选", "−  REMOVE SELECTED"))
+        self.clear_btn = self._make_secondary_button(tr("清空", "CLEAR"))
         self.clear_btn.setProperty("role", "danger")
         self.add_btn.clicked.connect(self.pick_files)
         self.del_btn.clicked.connect(self.remove_selected)
@@ -1522,12 +1646,13 @@ class StretchStudioWindow(QWidget):
         self.quality_combo = QComboBox()
         self.quality_combo.setObjectName("formatCombo")
         self.quality_combo.setFont(font("Microsoft YaHei UI", 9.8))
-        self.quality_combo.setFixedWidth(120)
+        self.quality_combo.setFixedWidth(140 if _UI_LANGUAGE == "en" else 120)
         self.quality_combo.setFixedHeight(34)
         self.quality_combo.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.quality_combo.addItem("标准", "standard")
-        self.quality_combo.addItem("快速", "fast")
-        self.quality_combo.setToolTip("标准：质量优先。快速：速度优先。")
+        self.quality_combo.addItem(tr("标准", "Standard"), "standard")
+        self.quality_combo.addItem(tr("快速", "Fast"), "fast")
+        self.quality_combo.setToolTip(tr("标准：质量优先。快速：速度优先。",
+                                         "Standard: quality first. Fast: speed priority."))
         self.quality_combo.currentIndexChanged.connect(self._on_quality_changed)
         head.addWidget(self.quality_combo)
         head.addSpacing(6)
@@ -1542,10 +1667,12 @@ class StretchStudioWindow(QWidget):
         for fmt_id in ("flac", "opus", "aac"):
             spec = OUTPUT_FORMAT_SPECS[fmt_id]
             # 下拉框内用短标题，完整规格保留在提示和运行状态/导出信息里。
-            short_label = {"flac": "FLAC 无损", "opus": "Opus 220k",
+            short_label = {"flac": (tr("FLAC 无损", "FLAC lossless")),
+                           "opus": "Opus 220k",
                            "aac": "AAC VBR"}.get(fmt_id, spec["label"])
             self.format_combo.addItem(short_label, fmt_id)
-        self.format_combo.setToolTip("FLAC 无损；Opus、AAC 有损。")
+        self.format_combo.setToolTip(tr("FLAC 无损；Opus、AAC 有损。",
+                                        "FLAC is lossless; Opus and AAC are lossy."))
         self.format_combo.currentIndexChanged.connect(self._on_format_changed)
         head.addWidget(self.format_combo)
         lay.addLayout(head)
@@ -1574,7 +1701,8 @@ class StretchStudioWindow(QWidget):
         self.pitch_spin.setSingleStep(0.1)
         self.pitch_spin.setValue(0.0)
         self.pitch_spin.setFixedWidth(94)
-        self.pitch_spin.setToolTip("单位：半音。正数升调，负数降调。")
+        self.pitch_spin.setToolTip(tr("单位：半音。正数升调，负数降调。",
+                                      "Semitones. Positive raises pitch; negative lowers it."))
         self.pitch_slider.valueChanged.connect(self._on_pitch_slider)
         self.pitch_spin.valueChanged.connect(self._on_pitch_spin)
         row.addWidget(self.pitch_spin)
@@ -1600,7 +1728,8 @@ class StretchStudioWindow(QWidget):
         self.zoom_spin.setSingleStep(0.05)
         self.zoom_spin.setValue(1.2)
         self.zoom_spin.setFixedWidth(94)
-        self.zoom_spin.setToolTip("大于 1 变长，小于 1 变短。")
+        self.zoom_spin.setToolTip(tr("大于 1 变长，小于 1 变短。",
+                                     "Above 1 stretches; below 1 shortens."))
         self.zoom_slider.valueChanged.connect(self._on_zoom_slider)
         self.zoom_spin.valueChanged.connect(self._on_zoom_spin)
         row.addWidget(self.zoom_spin)
@@ -1621,10 +1750,11 @@ class StretchStudioWindow(QWidget):
         self.target_edit.setFixedHeight(36)
         self.target_edit.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         self.target_edit.setPlaceholderText("—")
-        self.target_edit.setToolTip("可输入 mm:ss.mmm 或秒数。")
+        self.target_edit.setToolTip(tr("可输入 mm:ss.mmm 或秒数。",
+                                       "Enter mm:ss.mmm or seconds."))
         self.target_edit.editingFinished.connect(self._on_target_edited)
         row.addWidget(self.target_edit)
-        self.ref_label = ElidedLabel("与时长倍率联动")
+        self.ref_label = ElidedLabel(tr("与时长倍率联动", "Linked to time scale"))
         self.ref_label.setFont(font("Microsoft YaHei UI", 9.3))
         self.ref_label.setStyleSheet(f"color:{C_DIM};")
         row.addWidget(self.ref_label, 1)
@@ -1667,9 +1797,10 @@ class StretchStudioWindow(QWidget):
         self.output_edit.setObjectName("outputEdit")
         self.output_edit.setFont(font("Microsoft YaHei UI", 10.5))
         self.output_edit.setFixedHeight(36)
-        self.output_edit.setPlaceholderText("（默认）原始文件夹")
+        self.output_edit.setPlaceholderText(tr("（默认）原始文件夹", "(default) source folder"))
         self.output_edit.setToolTip(
-            f"默认写入源文件所在目录；源目录不可写时改用 {V1_FALLBACK_OUTPUT_DIR}。")
+            tr(f"默认写入源文件所在目录；源目录不可写时改用 {V1_FALLBACK_OUTPUT_DIR}。",
+               f"Writes next to the source file by default; if the source folder is not writable, uses {V1_FALLBACK_OUTPUT_DIR}."))
         self.output_edit.editingFinished.connect(self._on_output_edited)
         lay.addWidget(self.output_edit, 1)
         self.browse_btn = BiButton("浏览…", "BROWSE")
@@ -1850,7 +1981,79 @@ class StretchStudioWindow(QWidget):
             padding: 4px;
             font-size: 13px;
         }}
+        QCheckBox#langToggle {{
+            color: #7f7165;
+            background: transparent;
+            spacing: 4px;
+            padding: 0px;
+        }}
+        QCheckBox#langToggle:hover {{ color: #c7b8a7; }}
+        QCheckBox#langToggle::indicator {{
+            width: 10px;
+            height: 10px;
+            border: 1px solid #6b5a4c;
+            border-radius: 2px;
+            background: #1d1815;
+        }}
+        QCheckBox#langToggle::indicator:hover {{ border-color: #9d8b79; }}
+        QCheckBox#langToggle::indicator:checked {{
+            background: #7be8c6;
+            border-color: #7be8c6;
+        }}
         """)
+
+    # ------------------------------------------------------------------ language
+    def _apply_language(self):
+        """把整个界面切换到当前语言（zh / en），状态、队列与计数一起刷新。"""
+        self.setWindowTitle(self._window_title())
+        app = QApplication.instance()
+        if app is not None:
+            app.setApplicationName(tr(APP_NAME_CN, APP_NAME_EN))
+            app.setApplicationDisplayName(tr(APP_NAME_CN, APP_NAME_EN))
+        for w in self.findChildren(BiLabel):
+            w.refresh_language()
+        for w in self.findChildren(BiButton):
+            w.refresh_language()
+        self.local_label.setText(tr("●  本地处理", "●  Local processing"))
+        self._apply_combo_language()
+        self._apply_tooltip_language()
+        for row in getattr(self, "_rows", []):
+            row.retranslate()
+        self.queue_panel.retranslate()
+        self._refresh_target_text()
+        self._render_status()
+        self._sync_language_switches()
+        self.update()
+
+    def _apply_combo_language(self):
+        self.quality_combo.setFixedWidth(140 if _UI_LANGUAGE == "en" else 120)
+        quality = (("标准", "Standard"), ("快速", "Fast"))
+        for idx, pair in enumerate(quality):
+            if idx < self.quality_combo.count():
+                self.quality_combo.setItemText(idx, tr(*pair))
+        self.quality_combo.setToolTip(tr("标准：质量优先。快速：速度优先。",
+                                         "Standard: quality first. Fast: speed priority."))
+        fmt_labels = {"flac": ("FLAC 无损", "FLAC lossless"),
+                      "opus": ("Opus 220k", "Opus 220k"),
+                      "aac": ("AAC VBR", "AAC VBR")}
+        for idx in range(self.format_combo.count()):
+            fid = self.format_combo.itemData(idx)
+            if fid in fmt_labels:
+                self.format_combo.setItemText(idx, tr(*fmt_labels[fid]))
+        self.format_combo.setToolTip(tr("FLAC 无损；Opus、AAC 有损。",
+                                        "FLAC is lossless; Opus and AAC are lossy."))
+
+    def _apply_tooltip_language(self):
+        self.pitch_spin.setToolTip(tr("单位：半音。正数升调，负数降调。",
+                                      "Semitones. Positive raises pitch; negative lowers it."))
+        self.zoom_spin.setToolTip(tr("大于 1 变长，小于 1 变短。",
+                                     "Above 1 stretches; below 1 shortens."))
+        self.target_edit.setToolTip(tr("可输入 mm:ss.mmm 或秒数。",
+                                       "Enter mm:ss.mmm or seconds."))
+        self.output_edit.setPlaceholderText(tr("（默认）原始文件夹", "(default) source folder"))
+        self.output_edit.setToolTip(
+            tr(f"默认写入源文件所在目录；源目录不可写时改用 {V1_FALLBACK_OUTPUT_DIR}。",
+               f"Writes next to the source file by default; if the source folder is not writable, uses {V1_FALLBACK_OUTPUT_DIR}."))
 
     # ------------------------------------------------------------------ window
     def _center_on_screen(self):
@@ -2109,13 +2312,24 @@ class StretchStudioWindow(QWidget):
 
     def closeEvent(self, event):
         if self._running:
-            self._set_status("正在处理中  ·  请先点击“中断”再关闭", "warn")
+            self._set_status("正在处理中  ·  请先点击“中断”再关闭", "warn",
+                             en="Processing  ·  click STOP before closing")
             event.ignore()
             return
         event.accept()
 
     # ------------------------------------------------------------------ status
-    def _set_status(self, text: str, tone: str = "muted"):
+    def _set_status(self, text: str, tone: str = "muted", en: Optional[str] = None):
+        self._status_pair = (text, en if en is not None else text)
+        self._status_tone = tone
+        self._render_status()
+
+    def _render_status(self):
+        pair = getattr(self, "_status_pair", None)
+        if not pair:
+            return
+        text = tr(pair[0], pair[1])
+        tone = getattr(self, "_status_tone", "muted")
         colors = {"muted": C_MUTED, "ok": C_ACCENT, "warn": C_WARN,
                   "error": C_ERROR, "running": "#a9ddf7"}
         self.status_label._full = text
@@ -2150,8 +2364,9 @@ class StretchStudioWindow(QWidget):
         if self._running:
             return
         paths, _ = QFileDialog.getOpenFileNames(
-            self, "选择音频文件", str(Path.home()),
-            "音频文件 (*.wav *.mp3 *.ogg *.opus *.flac *.m4a);;所有文件 (*.*)"
+            self, tr("选择音频文件", "Select audio files"), str(Path.home()),
+            tr("音频文件 (*.wav *.mp3 *.ogg *.opus *.flac *.m4a);;所有文件 (*.*)",
+               "Audio files (*.wav *.mp3 *.ogg *.opus *.flac *.m4a);;All files (*.*)")
         )
         if paths:
             self.add_files(paths)
@@ -2206,13 +2421,18 @@ class StretchStudioWindow(QWidget):
             if self._output_auto and self._auto_output_fallback:
                 self._set_status(
                     f"已添加 {added} 个文件  ·  源目录不可写，输出已回退到 "
-                    f"{self.output_edit.text()}", "warn")
+                    f"{self.output_edit.text()}", "warn",
+                    en=f"Added {added} file(s)  ·  source folder not writable; "
+                       f"output folder set to {self.output_edit.text()}")
             else:
-                self._set_status(f"已添加 {added} 个文件  ·  就绪", "muted")
+                self._set_status(f"已添加 {added} 个文件  ·  就绪", "muted",
+                                 en=f"Added {added} file(s)  ·  Ready")
         elif skipped:
-            self._set_status("没有添加新文件（重复或不支持的格式）", "warn")
+            self._set_status("没有添加新文件（重复或不支持的格式）", "warn",
+                             en="No new files added (duplicates or unsupported formats)")
         else:
-            self._set_status("没有可添加的音频文件", "warn")
+            self._set_status("没有可添加的音频文件", "warn",
+                             en="No audio files to add")
 
     def _renumber_rows(self):
         for i, row in enumerate(self._rows, 1):
@@ -2246,7 +2466,8 @@ class StretchStudioWindow(QWidget):
         self._on_selection_changed()
         self._update_buttons()
         self._refresh_target_text()
-        self._set_status(f"已删除 {len(items)} 个文件" if items else "就绪", "muted")
+        self._set_status(f"已删除 {len(items)} 个文件" if items else "就绪", "muted",
+                         en=f"Removed {len(items)} file(s)" if items else "Ready")
 
     def clear_files(self):
         if self._running:
@@ -2262,7 +2483,8 @@ class StretchStudioWindow(QWidget):
         self._on_selection_changed()
         self._update_buttons()
         self._refresh_target_text()
-        self._set_status("已清空文件队列  ·  就绪", "muted")
+        self._set_status("已清空文件队列  ·  就绪", "muted",
+                         en="Queue cleared  ·  Ready")
 
     def _on_selection_changed(self):
         for i in range(self.file_list.count()):
@@ -2301,7 +2523,9 @@ class StretchStudioWindow(QWidget):
             self.clear_btn.setEnabled(n > 0)
             can_start = n > 0 and bool(self._disk_guard_ok)
             self.start_btn.setEnabled(can_start)
-            self.start_btn.setToolTip("" if can_start else self._disk_guard_message)
+            self.start_btn.setToolTip(
+                "" if can_start else tr(self._disk_guard_message,
+                                        getattr(self, "_disk_guard_message_en", "")))
             self.stop_btn.setEnabled(False)
         self.drop.setEnabled(not self._running)
         for w in (self.quality_combo, self.format_combo, self.pitch_slider, self.pitch_spin,
@@ -2365,7 +2589,9 @@ class StretchStudioWindow(QWidget):
             item = self.format_combo.model().item(1)
             if item is not None:
                 item.setEnabled(bool(allow))
-                item.setToolTip("Opus 有损编码。" if allow else "当前输入不支持 Opus。")
+                item.setToolTip(tr("Opus 有损编码。", "Opus is lossy.") if allow
+                                else tr("当前输入不支持 Opus。",
+                                        "Opus is not available for the current input."))
         except Exception:
             pass
         if not allow and (self.format_combo.currentData() == "opus"):
@@ -2376,7 +2602,8 @@ class StretchStudioWindow(QWidget):
             finally:
                 self.format_combo.blockSignals(False)
             if not self._running:
-                self._set_status("当前输入不支持 Opus，已改用 FLAC。", "warn")
+                self._set_status("当前输入不支持 Opus，已改用 FLAC。", "warn",
+                                 en="The current input does not support Opus; switched to FLAC.")
 
     def _refresh_disk_estimate(self):
         """显示预计成品/峰值需求/目标目录可用空间；不足时禁用开始。"""
@@ -2397,7 +2624,8 @@ class StretchStudioWindow(QWidget):
             self._disk_info = None
             self._disk_guard_ok = True
             self._disk_guard_message = ""
-            msg = f"可用空间 {human_size(free)}" if free is not None else ""
+            self._disk_guard_message_en = ""
+            msg = tr(f"可用空间 {human_size(free)}", f"{human_size(free)} free") if free is not None else ""
             self.disk_label.setStyleSheet(f"color:{C_MUTED}; padding-left:22px;")
             self.disk_label.setFullText(msg)
             self._update_buttons()
@@ -2406,8 +2634,10 @@ class StretchStudioWindow(QWidget):
             self._disk_info = None
             self._disk_guard_ok = False
             self._disk_guard_message = "输出目录不可用，已禁止启动。"
+            self._disk_guard_message_en = "Output folder is unavailable; starting is disabled."
             self.disk_label.setStyleSheet(f"color:{C_ERROR}; font-weight:600; padding-left:22px;")
-            self.disk_label.setFullText(self._disk_guard_message)
+            self.disk_label.setFullText(
+                tr(self._disk_guard_message, self._disk_guard_message_en))
             self._update_buttons()
             return
         zoom = float(self.zoom_spin.value())
@@ -2435,8 +2665,10 @@ class StretchStudioWindow(QWidget):
             self._disk_info = None
             self._disk_guard_ok = False
             self._disk_guard_message = "无法读取部分文件时长，已禁止启动。"
+            self._disk_guard_message_en = "Some file durations could not be read; starting is disabled."
             self.disk_label.setStyleSheet(f"color:{C_ERROR}; font-weight:600; padding-left:22px;")
-            self.disk_label.setFullText(self._disk_guard_message)
+            self.disk_label.setFullText(
+                tr(self._disk_guard_message, self._disk_guard_message_en))
             self._update_buttons()
             return
         peak = int(total_final) + int(m4a_temp_total) + int(max_temp)
@@ -2453,13 +2685,20 @@ class StretchStudioWindow(QWidget):
         self._disk_info = detail
         self._disk_guard_ok = bool(ok)
         if ok:
-            msg = (f"预估成品 {human_size(total_final)}  ·  预计占用 {human_size(required)}"
-                   f"  ·  可用 {human_size(free)}")
+            msg = tr(f"预估成品 {human_size(total_final)}  ·  预计占用 {human_size(required)}"
+                     f"  ·  可用 {human_size(free)}",
+                     f"Estimated output {human_size(total_final)}  ·  estimated peak usage {human_size(required)}"
+                     f"  ·  free {human_size(free)}")
             self._disk_guard_message = ""
+            self._disk_guard_message_en = ""
             self.disk_label.setStyleSheet(f"color:{C_MUTED}; padding-left:22px;")
         else:
-            msg = f"磁盘空间不足：需要 {human_size(required)}，可用 {human_size(free)}。"
-            self._disk_guard_message = msg
+            zh_msg = f"磁盘空间不足：需要 {human_size(required)}，可用 {human_size(free)}。"
+            en_msg = (f"Not enough disk space: need {human_size(required)}, "
+                      f"available {human_size(free)}.")
+            msg = tr(zh_msg, en_msg)
+            self._disk_guard_message = zh_msg
+            self._disk_guard_message_en = en_msg
             self.disk_label.setStyleSheet(f"color:{C_ERROR}; font-weight:600; padding-left:22px;")
         self.disk_label.setFullText(msg)
         self._update_buttons()
@@ -2475,13 +2714,18 @@ class StretchStudioWindow(QWidget):
         # 只同步文件名提示；不覆盖正在编辑的文本（editingFinished 之后调用时也一致）。
         if ref is None:
             self.target_edit.setText("")
-            self.ref_label.setFullText("添加文件后，由时长倍率自动计算")
+            self.ref_label.setFullText(tr("添加文件后，由时长倍率自动计算",
+                                          "Add a file; calculated automatically from time scale"))
             return
-        self.ref_label.setFullText(f"参照  {ref.path.name}   ·   目标长度 ↔ 时长倍率")
+        self.ref_label.setFullText(
+            tr(f"参照  {ref.path.name}   ·   目标长度 ↔ 时长倍率",
+               f"Reference  {ref.path.name}   ·   target length ↔ time scale"))
         dur = ref.meta.duration
         if dur is None or dur <= 0:
             self.target_edit.setText("")
-            self.ref_label.setFullText(f"参照  {ref.path.name}   ·   无法读取时长")
+            self.ref_label.setFullText(
+                tr(f"参照  {ref.path.name}   ·   无法读取时长",
+                   f"Reference  {ref.path.name}   ·   duration unreadable"))
             return
         val = self.zoom_spin.value()
         self.target_edit.setText(fmt_duration(dur * val, show_ms=True))
@@ -2498,12 +2742,13 @@ class StretchStudioWindow(QWidget):
             target = parse_duration(text)
         except Exception:
             self._refresh_target_text()
-            self._set_status("目标长度格式：mm:ss.mmm 或秒数，且必须大于 0", "warn")
+            self._set_status("目标长度格式：mm:ss.mmm 或秒数，且必须大于 0", "warn",
+                             en="Target length must be mm:ss.mmm or seconds, and greater than 0")
             return
         zoom = target / ref.meta.duration
         if zoom <= 0 or not math.isfinite(zoom):
             self._refresh_target_text()
-            self._set_status("目标长度无效", "warn")
+            self._set_status("目标长度无效", "warn", en="Invalid target length")
             return
         self._syncing = True
         try:
@@ -2512,7 +2757,8 @@ class StretchStudioWindow(QWidget):
         finally:
             self._syncing = False
         self._refresh_target_text()
-        self._set_status(f"目标长度已更新  ·  时长倍率 {self.zoom_spin.value():g}×", "muted")
+        self._set_status(f"目标长度已更新  ·  时长倍率 {self.zoom_spin.value():g}×", "muted",
+                         en=f"Target length updated  ·  time scale {self.zoom_spin.value():g}×")
 
     # ------------------------------------------------------------------ quality
     def _on_quality_changed(self, index: int = 0):
@@ -2530,7 +2776,8 @@ class StretchStudioWindow(QWidget):
         text = self.output_edit.text().strip()
         if not text:
             if announce:
-                self._set_status("请先指定输出目录", "warn")
+                self._set_status("请先指定输出目录", "warn",
+                                 en="Please specify an output folder")
             return None
         out = Path(text)
         try:
@@ -2543,20 +2790,24 @@ class StretchStudioWindow(QWidget):
             if not _directory_is_writable(out):
                 if announce:
                     self._set_status(
-                        f"输出目录不可写：{out}。请点“浏览…”换一个可写目录。", "error")
+                        f"输出目录不可写：{out}。请点“浏览…”换一个可写目录。", "error",
+                        en=f"Output folder is not writable: {out}. Click BROWSE to choose a writable folder.")
                 return None
             self.output_edit.setText(str(out))
             if announce and not existed:
-                self._set_status(f"已创建输出目录  ·  {out}", "ok")
+                self._set_status(f"已创建输出目录  ·  {out}", "ok",
+                                 en=f"Output folder created  ·  {out}")
             return out
         except PermissionError:
             if announce:
                 self._set_status(
-                    f"输出目录不可写：{out}。请点“浏览…”换一个可写目录。", "error")
+                    f"输出目录不可写：{out}。请点“浏览…”换一个可写目录。", "error",
+                    en=f"Output folder is not writable: {out}. Click BROWSE to choose a writable folder.")
             return None
         except Exception:
             if announce:
-                self._set_status("输出目录无法创建或不是目录", "error")
+                self._set_status("输出目录无法创建或不是目录", "error",
+                                 en="Output folder could not be created or is not a directory")
             return None
 
     def _on_output_edited(self):
@@ -2574,26 +2825,30 @@ class StretchStudioWindow(QWidget):
         if self._running:
             return
         start = self.output_edit.text().strip() or str(Path.home())
-        d = QFileDialog.getExistingDirectory(self, "选择输出目录", start)
+        d = QFileDialog.getExistingDirectory(
+            self, tr("选择输出目录", "Select output folder"), start)
         if d:
             self.output_edit.setText(str(Path(d)))
             self._output_auto = False
             if self._ensure_output_dir(announce=False) is not None:
-                self._set_status(f"输出目录已就绪  ·  {self.output_edit.text()}", "muted")
+                self._set_status(f"输出目录已就绪  ·  {self.output_edit.text()}", "muted",
+                                 en=f"Output folder ready  ·  {self.output_edit.text()}")
                 self._refresh_disk_estimate()
 
     # ------------------------------------------------------------------ process
-    def _unsupported_reason(self) -> Optional[str]:
+    def _unsupported_reason(self) -> Optional[tuple[str, str]]:
         pitch = self.pitch_spin.value()
         zoom = self.zoom_spin.value()
         if not math.isfinite(pitch) or not math.isfinite(zoom) or zoom <= 0:
-            return "音高须有限，时长倍率须为大于 0 的有限数"
+            return ("音高须有限，时长倍率须为大于 0 的有限数",
+                    "Pitch must be finite, and time scale must be finite and greater than 0")
         try:
             semis = 2.0 ** (pitch / 12.0)
         except OverflowError:
             semis = math.inf
         if not math.isfinite(semis) or semis <= 0:
-            return "音高偏移过大，超出可处理范围"
+            return ("音高偏移过大，超出可处理范围",
+                    "Pitch shift is too large to process")
         ref = self._ref_row()
         if ref is not None and ref.meta.sample_rate and ref.meta.duration:
             # 仅作运行前的量级保护；真正取整与校验由后端子进程按解码帧数执行。
@@ -2604,27 +2859,34 @@ class StretchStudioWindow(QWidget):
             m_est = int(round(zoom * n_est))
             l_est = m_est * semis
             if m_est < 1 or l_est < 1:
-                return "当前时长倍率/音高组合过小，处理结果不足 1 帧；请增大倍率或提高音高"
+                return ("当前时长倍率/音高组合过小，处理结果不足 1 帧；请增大倍率或提高音高",
+                        "Time-scale/pitch combination is too small (result under 1 frame); "
+                        "increase the time scale or pitch")
             if not math.isfinite(l_est) or max(m_est, l_est) > 2_000_000_000:
-                return "当前音高×时长组合需要超过 20 亿帧，超出单次处理上限；请减小倍率或音高"
+                return ("当前音高×时长组合需要超过 20 亿帧，超出单次处理上限；请减小倍率或音高",
+                        "Pitch × time-scale combination exceeds 2 billion frames, "
+                        "the per-run limit; reduce time scale or pitch")
         return None
 
     def start_processing(self):
         if self._running:
             return
         if not self._rows:
-            self._set_status("请先添加音频文件", "warn")
+            self._set_status("请先添加音频文件", "warn",
+                             en="Please add audio files first")
             return
         reason = self._unsupported_reason()
         if reason:
-            self._set_status(reason, "warn")
+            self._set_status(reason[0], "warn", en=reason[1])
             return
         out_dir = self._ensure_output_dir(announce=True)
         if out_dir is None:
             return
         self._refresh_disk_estimate()
         if not self._disk_guard_ok:
-            self._set_status(self._disk_guard_message or "磁盘空间不足，已禁止启动", "error")
+            self._set_status(
+                self._disk_guard_message or "磁盘空间不足，已禁止启动", "error",
+                en=self._disk_guard_message_en or "Not enough disk space; starting is disabled")
             return
 
         # 固定开始时的队列快照，运行中不允许改列表。
@@ -2651,7 +2913,9 @@ class StretchStudioWindow(QWidget):
         except OSError as exc:
             self._tempdir = None
             self._set_status(
-                f"无法在输出目录创建临时目录：{exc}。请点“浏览…”换一个可写目录。", "error")
+                f"无法在输出目录创建临时目录：{exc}。请点“浏览…”换一个可写目录。", "error",
+                en=f"Could not create a temporary folder in the output folder: {exc}. "
+                   f"Click BROWSE to choose a writable folder.")
             return
         self._progress_fraction = 0.0
         self._log_buf = ""
@@ -2681,7 +2945,8 @@ class StretchStudioWindow(QWidget):
             self._finish_run(False)
             return
         row = self._queue[self._queue_index]
-        self._set_status(f"正在处理 {self._queue_index + 1} / {total}  ·  {row.path.name}", "running")
+        self._set_status(f"正在处理 {self._queue_index + 1} / {total}  ·  {row.path.name}", "running",
+                         en=f"Processing {self._queue_index + 1} / {total}  ·  {row.path.name}")
         self._log_tail = ""
         self._log_buf = ""
         self._run_chunk_total = 0
@@ -2693,7 +2958,8 @@ class StretchStudioWindow(QWidget):
             try:
                 decode_to_wav(src, tmp_in)
             except Exception as e:
-                self._failed.append(f"{src.name}（M4A 解码失败）")
+                self._failed.append(tr(f"{src.name}（M4A 解码失败）",
+                                       f"{src.name} (M4A decode failed)"))
                 self._set_file_progress(1.0)
                 self._queue_index += 1
                 QTimer.singleShot(0, self._start_next_file)
@@ -2802,11 +3068,15 @@ class StretchStudioWindow(QWidget):
         if done >= total:
             self._set_status(
                 f"正在处理 {idx + 1} / {len(self._queue)}  ·  {name}  ·  分块 {total}/{total} 完成，收尾",
-                "running")
+                "running",
+                en=f"Processing {idx + 1} / {len(self._queue)}  ·  {name}  ·  "
+                   f"chunk {total}/{total} done, finishing")
         else:
             self._set_status(
                 f"正在处理 {idx + 1} / {len(self._queue)}  ·  {name}  ·  第 {done + 1}/{total} 块处理中",
-                "running")
+                "running",
+                en=f"Processing {idx + 1} / {len(self._queue)}  ·  {name}  ·  "
+                   f"chunk {done + 1}/{total} in progress")
 
     def _set_file_progress(self, stage_fraction: float):
         total = len(self._queue)
@@ -2894,12 +3164,15 @@ class StretchStudioWindow(QWidget):
             self._progress_fraction = 1.0
         self.progress_bar.set_progress(self._progress_fraction)
         if interrupted:
-            self._set_status(f"已中断  ·  已完成 {self._done} / {total} 个文件", "warn")
+            self._set_status(f"已中断  ·  已完成 {self._done} / {total} 个文件", "warn",
+                             en=f"Stopped  ·  {self._done} / {total} files completed")
         elif self._failed:
-            self._set_status(f"处理结束  ·  成功 {self._done}，失败 {len(self._failed)} 个文件", "error")
+            self._set_status(f"处理结束  ·  成功 {self._done}，失败 {len(self._failed)} 个文件", "error",
+                             en=f"Finished  ·  {self._done} succeeded, {len(self._failed)} failed")
         else:
             spec = OUTPUT_FORMAT_SPECS.get(self._run_format, OUTPUT_FORMAT_SPECS["flac"])
-            self._set_status(f"全部完成  ·  {self._done} 个 {spec['label']} 已写入输出目录", "ok")
+            self._set_status(f"全部完成  ·  {self._done} 个 {spec['label']} 已写入输出目录", "ok",
+                             en=f"All done  ·  {self._done} {spec['label']} file(s) written to the output folder")
         # 清理临时目录
         if self._tempdir is not None:
             try:
@@ -2915,7 +3188,7 @@ class StretchStudioWindow(QWidget):
         if not self._running:
             return
         self._stopping = True
-        self._set_status("正在中断…", "warn")
+        self._set_status("正在中断…", "warn", en="Stopping…")
         proc = self._process
         if proc is not None:
             if os.name == "nt":
@@ -2987,8 +3260,8 @@ APP_DIR = Path(__file__).resolve().parents[2]
 def main(argv=None):
     argv = list(sys.argv if argv is None else argv)
     app = QApplication(argv)
-    app.setApplicationName(f"{APP_NAME_CN} {APP_NAME_EN}")
-    app.setApplicationDisplayName(f"{APP_NAME_CN} · {APP_NAME_EN}")
+    app.setApplicationName(tr(APP_NAME_CN, APP_NAME_EN))
+    app.setApplicationDisplayName(tr(APP_NAME_CN, APP_NAME_EN))
     app.setWindowIcon(make_app_icon())
     app.setStyle("Fusion")
     # 固定用一套与深色界面一致的调色板，避免系统主题把原生控件变亮。
