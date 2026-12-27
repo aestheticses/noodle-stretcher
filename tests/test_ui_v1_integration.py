@@ -1,7 +1,7 @@
-"""V1 桌面界面真实端到端（offscreen，不 mock 后端）。
+"""桌面界面真实端到端（offscreen，不 mock 后端）。
 
-用真实 QProcess 调 ``-m noodle_stretcher.core.v1``，短样本与直接
-``v1.process_wav`` 的 PCM 对比，并覆盖旧控件消失、opus/aac 直出、
+用真实 QProcess 调 ``-m noodle_stretcher.core.v1``（默认分派到 V2-frac 标准线路），短样本与直接
+``v2_frac.process_wav`` 的 PCM 对比，并覆盖旧控件消失、opus/aac 直出、
 长输入取消清理、后端失败与坏输入。
 """
 from __future__ import annotations
@@ -24,7 +24,7 @@ import soundfile as sf
 from PySide6.QtCore import QProcess
 from PySide6.QtWidgets import QApplication, QLabel, QPushButton, QWidget
 
-from noodle_stretcher.core import v1
+from noodle_stretcher.core import v1, v2_frac
 from noodle_stretcher.ui import studio
 from noodle_stretcher.ui.studio import StretchStudioWindow
 
@@ -75,8 +75,8 @@ class UiV1IntegrationTest(unittest.TestCase):
         cls.wav = cls.tmpdir / "tone_05s.wav"
         _make_tone(cls.wav, 0.5)
         cls.opus = cls.tmpdir / "tone_05s.opus"
-        v1.process_wav(str(cls.wav), str(cls.opus), ratio=1.0, pitch_semitones=0.0,
-                       verbose=False, output_format="opus", profile="fast")
+        v2_frac.process_wav(str(cls.wav), str(cls.opus), ratio=1.0, pitch_semitones=0.0,
+                            verbose=False, output_format="opus", profile="fast")
         cls.wav50 = cls.tmpdir / "tone_50s.wav"
         _make_tone(cls.wav50, 50.0)
         cls.wav3 = cls.tmpdir / "three_channel.wav"
@@ -189,8 +189,8 @@ class UiV1IntegrationTest(unittest.TestCase):
             self.assertIn("_" + tag + "_", outs[0].name)
             self.assertEqual([p.name for p in out.iterdir()], [outs[0].name])
             ref = self.tmpdir / ("ref_" + name + ".flac")
-            v1.process_wav(str(self.wav), str(ref), ratio=1.2, pitch_semitones=0.0,
-                           verbose=False, output_format="flac", profile=profile)
+            v2_frac.process_wav(str(self.wav), str(ref), ratio=1.2, pitch_semitones=0.0,
+                                verbose=False, output_format="flac", profile=profile)
             a, _ = sf.read(str(outs[0]), dtype="int32")
             b, _ = sf.read(str(ref), dtype="int32")
             self.assertTrue(np.array_equal(a, b))
@@ -222,9 +222,9 @@ class UiV1IntegrationTest(unittest.TestCase):
                     # 直出：输出目录不存在多余 FLAC 母版。
                     self.assertEqual(list(out.glob("*.flac")), [])
                     ref = self.tmpdir / ("ref_" + fmt + suffix)
-                    v1.process_wav(str(self.wav), str(ref), ratio=1.2,
-                                   pitch_semitones=0.0, verbose=False,
-                                   output_format=fmt, profile="fast")
+                    v2_frac.process_wav(str(self.wav), str(ref), ratio=1.2,
+                                        pitch_semitones=0.0, verbose=False,
+                                        output_format=fmt, profile="fast")
                     a = _decode_pcm(outfile)
                     b = _decode_pcm(ref)
                     self.assertEqual(a.shape, b.shape)
@@ -356,8 +356,8 @@ class UiV1IntegrationTest(unittest.TestCase):
             outs = list(out.glob("*.flac"))
             self.assertEqual(len(outs), 1)
             ref = self.tmpdir / "ref_opus_in.flac"
-            v1.process_wav(str(self.opus), str(ref), ratio=1.2, pitch_semitones=0.0,
-                           verbose=False, output_format="flac", profile="fast")
+            v2_frac.process_wav(str(self.opus), str(ref), ratio=1.2, pitch_semitones=0.0,
+                                verbose=False, output_format="flac", profile="fast")
             a, _ = sf.read(str(outs[0]), dtype="int32")
             b, _ = sf.read(str(ref), dtype="int32")
             self.assertTrue(np.array_equal(a, b))

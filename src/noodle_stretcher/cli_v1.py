@@ -2,7 +2,7 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-"""音乐拉面师傅命令行版入口（与桌面版使用同一 V1 核心）。"""
+"""音乐拉面师傅命令行版入口（与桌面版同一标准路由；默认 V2-frac，可 --stereo-mode 选旧路径）。"""
 from __future__ import annotations
 
 import sys

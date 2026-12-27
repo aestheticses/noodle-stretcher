@@ -3,7 +3,8 @@
 覆盖：亚样本零交叉与浮点周期、32-tap Kaiser-windowed-sinc 分数延迟（整数位置
 精确、与解析正弦吻合）、浮点 insert 计划、左右共享同一 q 映射（R=-L 时
 outR==-outL）、周期稳定度与频谱纯度对比（浮点 vs V1 整数）、always-on
-升余弦淡化、T<N/左全静音回退原 V2、V20 管线与 process_wav、默认 V1/V2 不受影响。
+升余弦淡化、T<N 浮点 delete（比例 0.8/0.5/0.85、gap 删零、与 V1/原 V2 对照）、
+左全静音回退原 V2、V20 管线与 process_wav、默认 V1/V2 不受影响。
 """
 from __future__ import annotations
 
@@ -15,6 +16,15 @@ import numpy as np
 import soundfile as sf
 
 from noodle_stretcher.core import v1, v2, v18, v19, v20, v2_frac as vf
+
+
+def _out_of_lobe_db(sig):
+    w = np.hanning(len(sig))
+    spec = np.abs(np.fft.rfft((sig - sig.mean()) * w)) ** 2
+    k = int(np.argmax(spec))
+    mask = np.abs(np.arange(spec.size) - k) <= 10
+    return 10.0 * np.log10(max(float(spec[~mask].sum()), 1e-300)
+                           / float(spec.sum()))
 
 
 class V2FracSmokeTest(unittest.TestCase):
@@ -111,16 +121,8 @@ class V2FracSmokeTest(unittest.TestCase):
         self.assertLess(float(per_f.std()), float(per_i.std()) * 0.25)
 
         # 频谱纯度：Hann 窗 FFT，主瓣 ±10 bin 之外的相对能量。
-        def out_of_lobe_db(sig):
-            w = np.hanning(len(sig))
-            spec = np.abs(np.fft.rfft((sig - sig.mean()) * w)) ** 2
-            k = int(np.argmax(spec))
-            mask = np.abs(np.arange(spec.size) - k) <= 10
-            return 10.0 * np.log10(max(float(spec[~mask].sum()), 1e-300)
-                                   / float(spec.sum()))
-
-        db_f = out_of_lobe_db(y0[:, 0])
-        db_i = out_of_lobe_db(yv1)
+        db_f = _out_of_lobe_db(y0[:, 0])
+        db_i = _out_of_lobe_db(yv1)
         self.assertLess(db_f, -45.0)
         self.assertGreater(db_i, -30.0)
         self.assertLess(db_f, db_i - 20.0)
@@ -152,19 +154,17 @@ class V2FracSmokeTest(unittest.TestCase):
         yid = vf.stretch_band_v2_frac_joint(np.stack([L, R], axis=1), fs, n,
                                             300, 700)
         self.assertTrue(np.array_equal(yid, np.stack([L, R], axis=1)))
-        # T < N（delete）：不支持浮点 delete，显式回退原 V2 整数计划。
+        # T < N（delete）：走浮点 delete（不再回退原 V2 整数计划）。
         Td = int(round(0.8 * n))
         pdel = vf.plan_events_frac_v2(L, Td)
-        self.assertEqual(pdel["kind"], "unsupported_delete")
+        self.assertEqual(pdel["kind"], "delete")
         vf.reset_stats()
         yd = vf.stretch_band_v2_frac_joint(np.stack([L, R], axis=1), fs, Td,
                                            300, 700)
         self.assertEqual(yd.shape, (Td, 2))
         self.assertTrue(np.isfinite(yd).all())
-        self.assertEqual(vf.get_stats()["bands_fallback_v2"], 1)
-        self.assertTrue(np.array_equal(
-            yd, v2.stretch_band_v2_joint(np.stack([L, R], axis=1), fs, Td,
-                                         300, 700)))
+        self.assertEqual(vf.get_stats()["bands_frac_delete"], 1)
+        self.assertEqual(vf.get_stats()["bands_fallback_v2"], 0)
         # 左全静音、右有声：回退原 V2（V1 逐声道 fallback），长度仍 T。
         vf.reset_stats()
         ym = vf.stretch_band_v2_frac_joint(
@@ -178,6 +178,212 @@ class V2FracSmokeTest(unittest.TestCase):
         self.assertEqual(y1.shape, (T, 1))
         self.assertTrue(np.isfinite(y1).all())
         self.assertEqual(vf.get_stats()["bands_frac_insert"], 1)
+
+    def test_float_delete_plan_period_stability_and_shared_q(self):
+        fs = 8000
+        n = 8000
+        t = np.arange(n, dtype=np.float64)
+        P = 13.5
+        L = 0.2 * np.sin(2 * np.pi * t / P + 0.3)
+        R = 0.6 * L
+        for ratio in (0.8, 0.5):
+            T = int(round(ratio * n))
+            plan = vf.plan_events_frac_v2(L, T)
+            self.assertEqual(plan["kind"], "delete")
+            self.assertGreater(int(plan["skip_count"]), 0)
+            self.assertGreater(float(plan["removed"]), 0.0)
+            self.assertAlmostEqual(float(plan["natural_len"]),
+                                   n - float(plan["removed"])
+                                   - int(plan["raw_deleted"]), places=6)
+            self.assertLess(abs(float(plan["natural_len"]) - T), 20.0)
+            self.assertEqual(int(plan["skip"].sum()), int(plan["skip_count"]))
+            sk = np.flatnonzero(plan["skip"])
+            self.assertAlmostEqual(float(plan["removed"]),
+                                   float(plan["periods"][sk].sum()), places=6)
+            # 周期/锚点是 n+k/16 网格；周期未被取整。
+            self.assertTrue(np.allclose(plan["periods"] * 16.0,
+                                        np.round(plan["periods"] * 16.0),
+                                        atol=1e-9))
+            self.assertTrue(np.allclose(plan["anchors"] * 16.0,
+                                        np.round(plan["anchors"] * 16.0),
+                                        atol=1e-9))
+            self.assertTrue(np.any(np.abs(plan["periods"]
+                                          - np.round(plan["periods"])) > 0.05))
+            # 删除整周期不重叠、不越界（i += 2 的语义）。
+            starts = plan["anchors"][sk]
+            ends = plan["ends"][sk]
+            self.assertTrue(np.all(starts >= 0.0))
+            self.assertTrue(np.all(ends <= n))
+            self.assertTrue(np.all(starts[1:] >= ends[:-1] - 1e-9))
+
+            vf.reset_stats()
+            y = vf.stretch_band_v2_frac_joint(np.stack([L, R], axis=1), fs,
+                                              T, 300, 700)
+            self.assertEqual(y.shape, (T, 2))
+            self.assertTrue(np.isfinite(y).all())
+            st = vf.get_stats()
+            self.assertEqual(st["bands_frac_delete"], 1)
+            self.assertEqual(st["bands_frac_insert"], 0)
+            self.assertEqual(st["bands_fallback_v2"], 0)
+            self.assertEqual(st["delete_events"], int(plan["skip_count"]))
+            self.assertEqual(st["deleted_frames"], float(plan["removed"]))
+            self.assertGreater(st["fades_applied"], 0)
+
+            # fade 关闭版本用于隔离的纯度/共享权重检查。
+            vf.reset_stats()
+            y0 = vf.stretch_band_v2_frac_joint(np.stack([L, R], axis=1), fs,
+                                               T, 300, 700, fade=False)
+            self.assertEqual(vf.get_stats()["fades_applied"], 0)
+            self.assertTrue(np.allclose(y0[:, 1], 0.6 * y0[:, 0],
+                                        rtol=1e-12, atol=1e-15))
+            # 右声道共享同一 q：R=-L 时逐样本 outR == -outL（含 fade）。
+            ym = vf.stretch_band_v2_frac_joint(np.stack([L, -L], axis=1), fs,
+                                               T, 300, 700)
+            self.assertTrue(np.array_equal(ym[:, 1], -ym[:, 0]))
+            # 单声道也走浮点 delete。
+            vf.reset_stats()
+            y1 = vf.stretch_band_v2_frac_joint(L[:, None], fs, T, 300, 700)
+            self.assertEqual(y1.shape, (T, 1))
+            self.assertTrue(np.isfinite(y1).all())
+            self.assertEqual(vf.get_stats()["bands_frac_delete"], 1)
+
+            # 对照 V1 整数、原 V2 整数（都是各自独立的整数周期 delete）。
+            yv1 = v1.stretch_band_v1(L, T, dither_seed=v1.V1_DITHER_SEED)
+            yv2 = v2.stretch_band_v2_joint(np.stack([L, R], axis=1), fs, T,
+                                           300, 700)[:, 0]
+            zf, _, _ = vf.fractional_zero_crossings(y0[:, 0])
+            per_f = zf[2:] - zf[:-2]
+            zi, _, _ = vf.fractional_zero_crossings(yv1)
+            per_i = zi[2:] - zi[:-2]
+            zv2, _, _ = vf.fractional_zero_crossings(yv2)
+            per_v2 = zv2[2:] - zv2[:-2]
+            self.assertLess(float(per_f.std()), 0.02)
+            self.assertGreater(float(per_i.std()), 0.10)
+            self.assertGreater(float(per_v2.std()), 0.10)
+            self.assertLess(float(per_f.std()),
+                            min(float(per_i.std()), float(per_v2.std())) * 0.25)
+            db_f = _out_of_lobe_db(y[:, 0])
+            db_i = _out_of_lobe_db(yv1)
+            db_v2 = _out_of_lobe_db(yv2)
+            self.assertLess(db_f, -45.0)
+            self.assertGreater(db_i, -30.0)
+            self.assertLess(db_f, db_i - 20.0)
+            self.assertLess(db_f, db_v2 - 20.0)
+
+            # q 映射不越界、单调进；ratio 0.8/0.5 的 natural_len>=T → 无 NaN。
+            q, _fades = vf._build_mapping(plan, fade_enabled=True)
+            self.assertTrue(np.all(np.isfinite(q)))
+            self.assertGreaterEqual(float(np.min(q)), 0.0)
+            self.assertLess(float(np.max(q)), float(n))
+            self.assertTrue(np.all(np.diff(q) > 0.0))
+
+        # natural_len < T 的补零端：ratio 0.85（natural_len=6798.5 < 6800）。
+        Tp = int(round(0.85 * n))
+        pp = vf.plan_events_frac_v2(L, Tp)
+        self.assertEqual(pp["kind"], "delete")
+        self.assertLess(float(pp["natural_len"]), Tp)
+        qp, _ = vf._build_mapping(pp, fade_enabled=True)
+        n_valid = int(np.isfinite(qp).sum())
+        self.assertLess(n_valid, Tp)
+        self.assertTrue(np.all(qp[:n_valid] >= 0.0))
+        self.assertTrue(np.all(qp[:n_valid] < n))
+        yp = vf.stretch_band_v2_frac_joint(np.stack([L, R], axis=1), fs, Tp,
+                                           300, 700)
+        self.assertEqual(yp.shape, (Tp, 2))
+        self.assertTrue(np.isfinite(yp).all())
+        self.assertTrue(np.all(yp[n_valid:] == 0.0))
+
+    def test_delete_gap_fallback_and_pipeline(self):
+        fs = 8000
+        n = 16000
+        t = np.arange(n, dtype=np.float64)
+        tone = 0.2 * np.sin(2 * np.pi * t / 13.5 + 0.3)
+        L = tone.copy()
+        R = tone.copy()
+        L[3000:11000] = 0.0
+        R[2500:11000] = 0.0
+        qmask = vf._quiet_mask(L) & vf._quiet_mask(R)
+        T = int(round(0.8 * n))
+        plan = vf.plan_events_frac_v2(L, T, quiet_mask=qmask)
+        self.assertEqual(plan["kind"], "delete")
+        self.assertEqual(int(plan["silence_gap_count"]), 1)
+        self.assertGreater(int(plan["raw_deleted"]), 0)
+        gd = plan["gap_delete_len"] > 0
+        self.assertTrue(np.any(gd))
+        gs = plan["gap_delete_start"][gd]
+        gl = plan["gap_delete_len"][gd]
+        self.assertTrue(np.all(gs >= plan["gap_starts"][gd]))
+        self.assertTrue(np.all(gs + gl <= plan["gap_ends"][gd]))
+        self.assertTrue(np.all(gl > 0))
+        vf.reset_stats()
+        y = vf.stretch_band_v2_frac_joint(np.stack([L, R], axis=1), fs, T,
+                                          300, 700)
+        self.assertEqual(y.shape, (T, 2))
+        self.assertTrue(np.isfinite(y).all())
+        st = vf.get_stats()
+        self.assertEqual(st["bands_frac_delete"], 1)
+        self.assertEqual(st["gap_deleted_frames"], int(plan["raw_deleted"]))
+        self.assertGreater(st["fades_applied"], 0)
+        qmap, _ = vf._build_mapping(plan, fade_enabled=True)
+        fq = qmap[np.isfinite(qmap)]
+        self.assertGreaterEqual(float(fq.min()), 0.0)
+        self.assertLess(float(fq.max()), float(n))
+        self.assertTrue(np.all(np.diff(fq) > 0.0))
+
+        # 左全静音、右有声：仍回退原 V2（V1 逐声道），T<N 也一样。
+        vf.reset_stats()
+        ym = vf.stretch_band_v2_frac_joint(
+            np.stack([np.zeros(n), tone], axis=1), fs, T, 300, 700)
+        self.assertEqual(ym.shape, (T, 2))
+        self.assertTrue(np.isfinite(ym).all())
+        self.assertEqual(vf.get_stats()["bands_fallback_v2"], 1)
+        self.assertEqual(vf.get_stats()["bands_frac_delete"], 0)
+        # 双声道全 0：输出 T 个 0。
+        vf.reset_stats()
+        yz = vf.stretch_band_v2_frac_joint(
+            np.stack([np.zeros(n), np.zeros(n)], axis=1), fs, T, 300, 700)
+        self.assertEqual(yz.shape, (T, 2))
+        self.assertTrue(np.all(yz == 0.0))
+        self.assertEqual(vf.get_stats()["bands_all_zero"], 1)
+
+        # T<N 全管线（standard / fast + FLAC）跑通。
+        fs2 = 48000
+        n2 = 4800
+        t2 = np.arange(n2, dtype=np.float64) / fs2
+        L2 = 0.2 * np.sin(2 * np.pi * 440.0 * t2 + 0.1)
+        R2 = (0.15 * np.sin(2 * np.pi * 440.0 * t2 + 0.6)
+              + 0.05 * np.sin(2 * np.pi * 330.0 * t2))
+        x2 = np.stack([L2, R2], axis=1)
+        T2 = int(round(0.8 * n2))
+        orig_joint = v19.stretch_band_v19_joint
+        st2 = {}
+        hi, lo = vf.stretch_signal_v2_frac_components(
+            x2, fs2, T2, verbose=False, workers=2, profile="standard",
+            stats_out=st2)
+        self.assertEqual(hi.shape, (T2, 2))
+        self.assertEqual(lo.shape, (T2, 2))
+        self.assertTrue(np.isfinite(hi).all() and np.isfinite(lo).all())
+        self.assertGreater(st2["bands_frac_delete"], 0)
+        self.assertEqual(st2["bands_frac_insert"], 0)
+        self.assertEqual(st2["bands_fallback_v2"], 0)
+        self.assertIs(v19.stretch_band_v19_joint, orig_joint)
+        with tempfile.TemporaryDirectory() as td:
+            inp = os.path.join(td, "frac_del_in.wav")
+            out = os.path.join(td, "frac_del_out.flac")
+            sf.write(inp, x2, fs2, subtype="PCM_24")
+            info = vf.process_wav(inp, out, ratio=0.8, verbose=False,
+                                  output_format="flac", profile="fast")
+            y2, sr2 = sf.read(out, dtype="float64", always_2d=True)
+            self.assertEqual(sr2, fs2)
+            self.assertEqual(y2.shape, (T2, 2))
+            self.assertTrue(np.isfinite(y2).all())
+            self.assertEqual(info["frames"], T2)
+            self.assertEqual(info["version"], "V2-frac")
+            self.assertTrue(info["delete_frac_supported"])
+            self.assertEqual(info["fade_scope"],
+                             "insert_copy_end_and_delete_resume")
+            self.assertGreater(info["v2_frac_stats"]["bands_frac_delete"], 0)
+            self.assertIs(v19.stretch_band_v19_joint, orig_joint)
 
     def test_components_and_process_wav_and_defaults_untouched(self):
         fs = 48000
@@ -235,11 +441,12 @@ class V2FracSmokeTest(unittest.TestCase):
             self.assertTrue(np.isfinite(y).all())
             self.assertEqual(i1["version"], "V1")
             self.assertFalse(i1["stereo_linked"])
-            self.assertEqual(info["version"], "V2-frac-proto")
+            self.assertEqual(info["version"], "V2-frac")
             self.assertEqual(info["device"], "cpu_v2_frac")
             self.assertTrue(info["stereo_linked"])
             self.assertEqual(info["seam_closure_check"], "not_implemented")
-            self.assertFalse(info["delete_frac_supported"])
+            self.assertTrue(info["delete_frac_supported"])
+            self.assertEqual(info["fractional_scope"], "float_insert_and_delete")
             self.assertEqual(info["frames"], T)
             self.assertEqual(info["fade_mode"], "always_cosine_round_p_over_4")
             self.assertGreater(info["v2_frac_stats"]["bands_total"], 0)

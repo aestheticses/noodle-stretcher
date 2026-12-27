@@ -1,4 +1,4 @@
-"""V2-frac 局部原型（实验，非默认路径）：n+k/16 自然周期 + 带限分数延迟读取。
+"""V2-frac 标准线路：n+k/16 自然周期 + 带限分数延迟读取。
 
 在 V2（每频带只有左声道提案、右声道共享同一份源时间映射）的基础上：
 1. 左声道零交叉位置做**亚样本插值**（符号变化邻域线性插值到零），得到浮点
@@ -7,21 +7,28 @@
 2. 插入事件判据/计数/累计误差用浮点：err = T*a/N - (a + extra) + dither，
    `while 2*err > p: 插入 1 份`；每份长度 p（1/16 网格，不取整）。累计误差仍是
    V1 的半周期规则；静音平台仍按 V1 用整数补零（gap_zero_insert）。
-3. 组装不用整数切片复制：先按同一份源时间映射构造浮点源坐标 q[n]，再用
+3. **T < N 的浮点 delete 路径**（与 V1 delete 语义一致改成浮点）：逐锚点
+   `err = T*a/N - (a - removed) + dither`；half_period 下 `2*err < -p` 就跳过
+   当前整周期并 `i += 2` 避免重叠；长静音平台只从平台末尾删除整数个零样本
+   （`round` = floor(x+0.5)，同 V1 的 `(-err + N/2)//N`）。removed 是浮点累计，
+   周期不取整；`gap_delete_start/gap_delete_len` 为整数（同 V1）。
+4. 组装不用整数切片复制：先按同一份源时间映射构造浮点源坐标 q[n]，再用
    windowed-sinc（Kaiser 窗）多相表做带限分数延迟读取，L/R 用同一份 q。
    线性插值、直接取整都没有用于组装。
-4. 原型**仅支持 T > N 的 insert 路径**。T < N（delete）以及左声道整段静音等
-   情况显式回退到原 V2（整数计划）。T == N 原样复制。
-5. 接缝简化：**默认在每个副本结束后的 F=round(p/4) 帧做互补升余弦同窗淡化**
-   （`V2_FRAC_FADE=1`），但**没有做 V2 的值/斜率闭合检查**（不判断是否闭合，
-   所有副本接缝都淡）；环境变量 `V2_FRAC_FADE=0` 可关闭。`F<2` / 后续自然段
-   不足 / 越过源末尾时不淡化。因此它是 V2 的“frac 原型”，不是完整 V2-frac。
+5. 接缝简化：**默认在每个副本结束（insert）或每次删除接缝开始（delete）后的
+   F=round(p/4) 帧做互补升余弦同窗淡化**（`V2_FRAC_FADE=1`），但**没有做 V2 的
+   值/斜率闭合检查**（不判断是否闭合，所有接缝都淡）。delete 的淡化是：
+   输出的实际读书 q 与新流 `q`（w_in 0→1）混合，前段“若没删”的延续为
+   `q - 被删长度`；insert 则是 `q + p` 与 `q` 的混合。环境变量
+   `V2_FRAC_FADE=0` 可关闭。`F<2` / 后续自然段不足 / 越过源末尾时不淡化。
+   它保留 V2-frac 默认始终淡化的行为（未实现 V2 的闭合检查）。
 6. 复用 V20 分带/cleanup/固定增益/RMS/后 EQ/保存流程（通过替换 v19 单带入口）。
    V1/V2/V2-frac 的六档目标率均已改为随输入 fs 联动、standard 准入0.16。
-   info 标注 V2-frac 原型与局限。
+   info 标注算法参数与未实现项。
 
 未做/限制：
-- 未实现浮点 delete；未做 V2 的接缝闭合检查；未调参。
+- 未做 V2 的接缝闭合检查；未调参；默认无时间误差抖动（跟随 v1 默认 off）。
+- 左声道整段静音而右声道有声时仍回退原 V2 的 V1 逐声道 fallback；T==N 原样复制。
 - 相位表阶段数/抽头数/β 可用环境变量或参数覆盖：V2_FRAC_TAPS（默认32）、
   V2_FRAC_PHASES（默认16，与 1/16 样本周期网格对应）、
   V2_FRAC_KAISER_BETA（默认8.6）。
@@ -55,6 +62,7 @@ V2_FRAC_PERIOD_DENOM = 16
 _STAT_KEYS = (
     "bands_total",
     "bands_frac_insert",
+    "bands_frac_delete",
     "bands_fallback_v2",
     "bands_fallback_endpoint",
     "bands_identity",
@@ -64,6 +72,10 @@ _STAT_KEYS = (
     "inserted_cycles",
     "inserted_frames",
     "gap_zero_frames",
+    "delete_events",
+    "deleted_cycles",
+    "deleted_frames",
+    "gap_deleted_frames",
     "fades_applied",
     "fade_frames",
     "fades_skipped",
@@ -229,12 +241,12 @@ def fractional_zero_crossings(x, scale=None):
 
 def plan_events_frac_v2(x, target_frames, dither_seed=None, profile=None,
                         quiet_mask=None):
-    """V2-frac 原型：左声道浮点零交叉/浮点周期/浮点累计误差的 insert 计划。
+    """V2-frac：左声道浮点零交叉/浮点周期/浮点累计误差的 insert/delete 计划。
 
-    只支持 T >= N（T==N identity；T<N 返回 kind="unsupported_delete"）。
-    静音平台处理沿用 V1：长 quiet 平台切活动岛，平台处补整数个零样本。
-    返回 dict；kind ∈ {identity, silence_all, fallback_endpoint,
-    unsupported_delete, insert}。
+    T==N identity；T>N insert（counts + gap_zero_insert）；T<N delete
+    （skip + gap_delete_start/len，removed 为浮点周期之和）。
+    静音平台处理沿用 V1：长 quiet 平台切活动岛，平台处补/删整数个零样本。
+    返回 dict；kind ∈ {identity, silence_all, fallback_endpoint, insert, delete}。
     """
     x = np.asarray(x, dtype=np.float64)
     if x.ndim != 1:
@@ -262,9 +274,6 @@ def plan_events_frac_v2(x, target_frames, dither_seed=None, profile=None,
     }
     if T == N:
         plan.update(kind="identity", natural_len=float(N))
-        return plan
-    if T < N:
-        plan.update(kind="unsupported_delete", natural_len=float(N))
         return plan
     scale = float(np.max(np.abs(x)))
     if scale == 0.0:
@@ -338,7 +347,6 @@ def plan_events_frac_v2(x, target_frames, dither_seed=None, profile=None,
         dither = np.zeros(m, dtype=np.float64)
     plan["dither_frames"] = dither
 
-    gap_zero = np.zeros(ng, dtype=np.int64)
     a_list_py = anchors.tolist()
     p_list_py = periods.tolist()
     d_list_py = dither.tolist()
@@ -346,12 +354,37 @@ def plan_events_frac_v2(x, target_frames, dither_seed=None, profile=None,
     ge_py = gap_ends.tolist()
     T_over_N = T / float(N)
     td_over_N = (T - N) / float(N)
-    counts_py = []
-    extra = 0.0          # 已插入的额外输出帧数（浮点：副本 p 之和 + 整数补零）
-    inserted = 0.0       # 仅副本 p 之和
-    gi = 0
-    for a, p, d in zip(a_list_py, p_list_py, d_list_py):
-        while gi < ng and gs_py[gi] < a:
+    if T > N:
+        gap_zero = np.zeros(ng, dtype=np.int64)
+        counts_py = []
+        extra = 0.0          # 已插入的额外输出帧数（浮点：副本 p 之和 + 整数补零）
+        inserted = 0.0       # 仅副本 p 之和
+        gi = 0
+        for a, p, d in zip(a_list_py, p_list_py, d_list_py):
+            while gi < ng and gs_py[gi] < a:
+                e_gap = ge_py[gi]
+                err_end = td_over_N * e_gap - extra
+                if err_end > 0.0:
+                    zc = int(math.ceil(err_end))
+                    gap_zero[gi] = zc
+                    extra += float(zc)
+                gi += 1
+            err = T_over_N * a - a - extra + d
+            k = 0
+            if rule == "zero_sign":
+                while err > 0.0:
+                    k += 1
+                    extra += p
+                    inserted += p
+                    err -= p
+            else:
+                while 2.0 * err > p:
+                    k += 1
+                    extra += p
+                    inserted += p
+                    err -= p
+            counts_py.append(k)
+        while gi < ng:
             e_gap = ge_py[gi]
             err_end = td_over_N * e_gap - extra
             if err_end > 0.0:
@@ -359,38 +392,79 @@ def plan_events_frac_v2(x, target_frames, dither_seed=None, profile=None,
                 gap_zero[gi] = zc
                 extra += float(zc)
             gi += 1
-        err = T_over_N * a - a - extra + d
-        k = 0
-        if rule == "zero_sign":
-            while err > 0.0:
-                k += 1
-                extra += p
-                inserted += p
-                err -= p
+        counts = np.asarray(counts_py, dtype=np.int32)
+        raw_zero = int(gap_zero.sum())
+        plan.update(
+            kind="insert", anchors=anchors, ends=ends, periods=periods,
+            counts=counts, inserted=float(inserted), gap_zero_insert=gap_zero,
+            gap_starts=gap_starts.astype(np.int64),
+            gap_ends=gap_ends.astype(np.int64),
+            raw_zero_inserted=raw_zero,
+            natural_len=float(N + inserted + raw_zero),
+        )
+        return plan
+
+    # ---- T < N：浮点 delete（V1 delete 分支的浮点版） ----
+    # 删除判据：err = (T-N)/N*a + removed_total + dither，其中 removed_total 是
+    # 已删除周期帧数（浮点）与 gap 删零（整数）之和。half_period:
+    # 2*err < -p 就跳过当前整周期；跳过下一锚点（i += 2）避免与当前周期重叠。
+    # 长静音平台只从平台末尾删整数零样本，round 规则 floor(-err+0.5) 同 V1 的
+    # (-err_end_num + N//2)//N；gap_delete_start/len 为整数。
+    gap_delete_start = np.full(ng, -1, dtype=np.int64)
+    gap_delete_len = np.zeros(ng, dtype=np.int64)
+    skip = np.zeros(m, dtype=bool)
+    removed_total = 0.0    # 周期删除（浮点）+ gap 删零（整数）
+    skip_count = 0
+    i = 0
+    gi = 0
+    while i < m:
+        a = a_list_py[i]
+        p = p_list_py[i]
+        d = d_list_py[i]
+        if ng:
+            while gi < ng and gs_py[gi] < a:
+                e_gap = ge_py[gi]
+                err_end = td_over_N * e_gap + removed_total
+                if err_end < 0.0:
+                    dlen = int(math.floor(-err_end + 0.5))
+                    if dlen > 0:
+                        dlen = min(ge_py[gi] - gs_py[gi], dlen)
+                        if dlen > 0:
+                            gap_delete_start[gi] = e_gap - dlen
+                            gap_delete_len[gi] = dlen
+                            removed_total += float(dlen)
+                gi += 1
+        err = td_over_N * a + removed_total + d
+        skip_now = (err < 0.0) if rule == "zero_sign" else (2.0 * err < -p)
+        if skip_now:
+            skip[i] = True
+            skip_count += 1
+            removed_total += p
+            i += 2
         else:
-            while 2.0 * err > p:
-                k += 1
-                extra += p
-                inserted += p
-                err -= p
-        counts_py.append(k)
+            i += 1
     while gi < ng:
         e_gap = ge_py[gi]
-        err_end = td_over_N * e_gap - extra
-        if err_end > 0.0:
-            zc = int(math.ceil(err_end))
-            gap_zero[gi] = zc
-            extra += float(zc)
+        err_end = td_over_N * e_gap + removed_total
+        if err_end < 0.0:
+            dlen = int(math.floor(-err_end + 0.5))
+            if dlen > 0:
+                dlen = min(ge_py[gi] - gs_py[gi], dlen)
+                if dlen > 0:
+                    gap_delete_start[gi] = e_gap - dlen
+                    gap_delete_len[gi] = dlen
+                    removed_total += float(dlen)
         gi += 1
-    counts = np.asarray(counts_py, dtype=np.int32)
-    raw_zero = int(gap_zero.sum())
+    removed = float(np.sum(periods[skip])) if np.any(skip) else 0.0
+    raw_deleted = int(gap_delete_len.sum())
     plan.update(
-        kind="insert", anchors=anchors, ends=ends, periods=periods,
-        counts=counts, inserted=float(inserted), gap_zero_insert=gap_zero,
+        kind="delete", anchors=anchors, ends=ends, periods=periods,
+        skip=skip, removed=removed, skip_count=int(skip_count),
+        gap_delete_start=gap_delete_start, gap_delete_len=gap_delete_len,
         gap_starts=gap_starts.astype(np.int64),
         gap_ends=gap_ends.astype(np.int64),
-        raw_zero_inserted=raw_zero,
-        natural_len=float(N + inserted + raw_zero),
+        raw_deleted=raw_deleted,
+        natural_len=float(N - removed - raw_deleted),
     )
     return plan
 
@@ -399,12 +473,15 @@ def plan_events_frac_v2(x, target_frames, dither_seed=None, profile=None,
 # 浮点源时间映射 q[n] + 可选副本接缝升余弦淡化
 # ---------------------------------------------------------------------------
 def _build_mapping(plan, fade_enabled=None):
-    """把浮点 insert 计划展开为 q[n]（NaN=补零）与淡化记录列表。
+    """把浮点 insert/delete 计划展开为 q[n]（NaN=补零）与淡化记录列表。
 
-    返回 (q, fades)；fades 元素 (n0, F, p, next_pos)。
+    返回 (q, fades)；fades 元素 (n0, F, delta, next_pos)：
+    insert 时 delta=+p（前段延续=q+p）；delete 时 delta=-被删长度（延续=q-被删长度）。
     """
     if fade_enabled is None:
         fade_enabled = V2_FRAC_FADE
+    if plan["kind"] == "delete":
+        return _build_delete_mapping(plan, fade_enabled)
     N = int(plan["N"])
     T = int(plan["T"])
     anchors = plan["anchors"]
@@ -462,6 +539,73 @@ def _build_mapping(plan, fade_enabled=None):
     return q, fades
 
 
+def _build_delete_mapping(plan, fade_enabled):
+    """浮点 delete 计划的源时间映射 q[n]：跳过被删区间（小数源时间连续读取）。
+
+    删除区间 = skip 周期的 [anchor, end)（浮点）+ gap 末尾删零的
+    [gap_delete_start, +len)（整数）。排序并合并重叠/相接的删除区间后，
+    保留段 [prev,z) 在输出时间轴上紧接排布：n=ceil(o0)..ceil(o1)-1 读
+    q[n]=prev+(n-o0)。被删段后第一个输出样本 n0=ceil(o0) 记录淡化
+    (n0,F,-del_len,next_kept_end)：窗内用 q+delta=q-del_len（若没删的延续）
+    与 q（实际恢复流）按互补升余弦混合；下一保留段边界 next_bound 截断。
+    删除区间只来自小数组（period 数），不改变总帧数 T；q 末尾 NaN→补零。
+    """
+    N = int(plan["N"])
+    T = int(plan["T"])
+    anchors = plan["anchors"]
+    ends = plan["ends"]
+    skip = plan["skip"]
+    spans = []
+    if np.any(skip):
+        spans.extend(zip(anchors[skip].tolist(), ends[skip].tolist()))
+    gd = plan["gap_delete_len"] > 0
+    if np.any(gd):
+        gs = plan["gap_delete_start"][gd].tolist()
+        gl = plan["gap_delete_len"][gd].tolist()
+        for s0, ln in zip(gs, gl):
+            spans.append((float(s0), float(s0 + ln)))
+    spans.sort(key=lambda se: se[0])
+    merged = []
+    for z, e in spans:
+        if e <= z:
+            continue
+        if merged and z <= merged[-1][1]:
+            if e > merged[-1][1]:
+                merged[-1] = (merged[-1][0], e)
+        else:
+            merged.append((float(z), float(e)))
+
+    q = np.full(T, np.nan, dtype=np.float64)
+    fades = []
+    out_pos = 0.0
+    src_pos = 0.0
+
+    def _fill_kept(o0, s0, length):
+        o1 = o0 + length
+        n0 = int(math.ceil(o0))
+        n1 = min(T, int(math.ceil(o1)))
+        if n1 > n0:
+            n = np.arange(n0, n1, dtype=np.float64)
+            q[n0:n1] = s0 + (n - o0)
+        return o1
+
+    for idx, (z, e) in enumerate(merged):
+        if z > src_pos:
+            out_pos = _fill_kept(out_pos, src_pos, z - src_pos)
+        del_len = e - z
+        if fade_enabled and e < N:
+            F = max(1, int(round(del_len / 4.0)))
+            if F >= 2:
+                next_bound = (merged[idx + 1][0] if idx + 1 < len(merged)
+                              else float(N))
+                fades.append((int(math.ceil(out_pos)), F, -float(del_len),
+                              float(next_bound)))
+        src_pos = e
+    if src_pos < N:
+        out_pos = _fill_kept(out_pos, src_pos, float(N) - src_pos)
+    return q, fades
+
+
 def _render_channels(channels, q, fades, taps=None, phases=None, beta=None):
     """同一份 q 读取各声道；按 fades 做（always-on）互补升余弦淡化。"""
     ys = []
@@ -480,7 +624,7 @@ def _render_channels(channels, q, fades, taps=None, phases=None, beta=None):
         qcs = []
         wins = []
         meta = []
-        for (n0, F, p, next_pos) in fades:
+        for (n0, F, delta, next_pos) in fades:
             if n0 >= T or n0 < 0:
                 stats["fades_skipped"] += 1
                 continue
@@ -489,7 +633,12 @@ def _render_channels(channels, q, fades, taps=None, phases=None, beta=None):
                 stats["fades_skipped"] += 1
                 continue
             seg = q[n0:n0 + F_eff]
-            qa_ok = (np.isfinite(seg) & (seg < next_pos) & (seg + p <= n - 1))
+            if delta >= 0.0:
+                qa_ok = (np.isfinite(seg) & (seg < next_pos)
+                         & (seg + delta <= n - 1))
+            else:
+                qa_ok = (np.isfinite(seg) & (seg < next_pos)
+                         & (seg + delta >= 0.0))
             # 取开头连续可用的前缀
             bad = np.flatnonzero(~qa_ok)
             if bad.size:
@@ -498,7 +647,7 @@ def _render_channels(channels, q, fades, taps=None, phases=None, beta=None):
                 stats["fades_skipped"] += 1
                 continue
             seg = seg[:F_eff]
-            qcs.append(seg + p)
+            qcs.append(seg + delta)
             wins.append(0.5 * (1.0 - np.cos(
                 math.pi * np.arange(F_eff, dtype=np.float64)
                 / float(F_eff - 1))))
@@ -533,9 +682,10 @@ def _quiet_mask(x):
 
 def stretch_band_v2_frac_joint(x, fs, target_frames, lo_hz, hi_hz,
                                fade=None, taps=None, phases=None, beta=None):
-    """V2-frac 单带入口（v19.stretch_band_v19_joint 的替代，原型）。
+    """V2-frac 单带入口（v19.stretch_band_v19_joint 的替代）。
 
-    nc=1/2；T>N 走浮点 insert；T<N / 左全静音回退原 V2（整数）。
+    nc=1/2；T>N 走浮点 insert；T<N 走浮点 delete（均为同一份浮点 q 供 L/R 共享）；
+    左声道整段静音而右声道有声时仍回退原 V2（V1 逐声道 fallback）。
     """
     # fs/lo_hz/hi_hz 只为签名兼容（事件计划只用样点与累计时长；回退 V2 时需要 fs）。
     x = np.asarray(x, dtype=np.float64)
@@ -550,9 +700,6 @@ def stretch_band_v2_frac_joint(x, fs, target_frames, lo_hz, hi_hz,
     if T == N:
         _add_stats(bands_total=1, bands_identity=1)
         return x.copy()
-    if T < N:
-        _add_stats(bands_total=1, bands_fallback_v2=1)
-        return v2.stretch_band_v2_joint(x, fs, T, lo_hz, hi_hz)
     L = np.ascontiguousarray(x[:, 0], dtype=np.float64)
     R = (np.ascontiguousarray(x[:, 1], dtype=np.float64) if nc == 2 else None)
     if not np.any(L != 0.0):
@@ -576,7 +723,7 @@ def stretch_band_v2_frac_joint(x, fs, target_frames, lo_hz, hi_hz,
         if nc == 1:
             return v1._endpoint_fit(L, T)[:, None]
         return np.stack([v1._endpoint_fit(L, T), v1._endpoint_fit(R, T)], axis=1)
-    if kind != "insert":
+    if kind not in ("insert", "delete"):
         _add_stats(bands_total=1, bands_fallback_v2=1)
         return v2.stretch_band_v2_joint(x, fs, T, lo_hz, hi_hz)
 
@@ -584,16 +731,30 @@ def stretch_band_v2_frac_joint(x, fs, target_frames, lo_hz, hi_hz,
     channels = [L] if nc == 1 else [L, R]
     ys, fst = _render_channels(channels, q, fades, taps=taps, phases=phases,
                                beta=beta)
-    _add_stats(
-        bands_total=1, bands_frac_insert=1,
-        anchors_total=int(plan["anchors"].size),
-        insert_events=int(np.count_nonzero(plan["counts"])),
-        inserted_cycles=int(plan["counts"].sum()),
-        inserted_frames=float(plan["inserted"]),
-        gap_zero_frames=int(plan["raw_zero_inserted"]),
-        max_period=float(plan["periods"].max()) if plan["periods"].size else 0.0,
-        **fst,
-    )
+    if kind == "insert":
+        _add_stats(
+            bands_total=1, bands_frac_insert=1,
+            anchors_total=int(plan["anchors"].size),
+            insert_events=int(np.count_nonzero(plan["counts"])),
+            inserted_cycles=int(plan["counts"].sum()),
+            inserted_frames=float(plan["inserted"]),
+            gap_zero_frames=int(plan["raw_zero_inserted"]),
+            max_period=(float(plan["periods"].max())
+                        if plan["periods"].size else 0.0),
+            **fst,
+        )
+    else:
+        _add_stats(
+            bands_total=1, bands_frac_delete=1,
+            anchors_total=int(plan["anchors"].size),
+            delete_events=int(plan["skip_count"]),
+            deleted_cycles=int(plan["skip_count"]),
+            deleted_frames=float(plan["removed"]),
+            gap_deleted_frames=int(plan["raw_deleted"]),
+            max_period=(float(plan["periods"].max())
+                        if plan["periods"].size else 0.0),
+            **fst,
+        )
     if nc == 1:
         return ys[0][:, None]
     return np.stack(ys, axis=1)
@@ -635,7 +796,7 @@ def _frac_core(profile="standard", fs=v1.V1_REFERENCE_FS):
 def stretch_signal_v2_frac_components(data, fs, target_frames, verbose=False,
                                       workers=None, profile="standard",
                                       stats_out=None):
-    """V2-frac 原型核心：复用 V20 分带/cleanup/增益/RMS/后 EQ。"""
+    """V2-frac 标准核心：复用 V20 分带/cleanup/增益/RMS/后 EQ。"""
     if workers is None:
         workers = v1.V1_WORKERS
     v1._profile_settings(profile)
@@ -651,7 +812,7 @@ def stretch_signal_v2_frac_components(data, fs, target_frames, verbose=False,
 
 def process_wav(input_path, output_path, ratio=1.2, pitch_semitones=0.0,
                 verbose=True, output_format="flac", profile="standard"):
-    """整文件入口：只把每带事件核心换成 V2-frac 原型。"""
+    """V2-frac 整文件入口（标准线路）：每带事件核心用浮点周期 + 分数延迟。"""
     effective = v1._profile_settings(profile)
     fs = v1._input_working_fs(input_path, pitch_semitones)
     with _collect_stats():
@@ -663,8 +824,8 @@ def process_wav(input_path, output_path, ratio=1.2, pitch_semitones=0.0,
                 shared_zone_acc=True, stream_output=True)
         stats = get_stats()
     info = dict(info)
-    info["version"] = "V2-frac-proto"
-    info["algorithm_label"] = "V2-frac prototype (local)"
+    info["version"] = "V2-frac"
+    info["algorithm_label"] = "V2-frac standard (float period + fractional delay)"
     info["device"] = "cpu_v2_frac"
     info["event_core"] = "v2_frac"
     info["stereo_mode"] = "per_band_left_fractional_plan_shared_by_right"
@@ -685,7 +846,10 @@ def process_wav(input_path, output_path, ratio=1.2, pitch_semitones=0.0,
         % (V2_FRAC_TAPS, V2_FRAC_PHASES, V2_FRAC_KAISER_BETA))
     info["fade_mode"] = ("always_cosine_round_p_over_4"
                          if V2_FRAC_FADE else "off")
+    info["fade_scope"] = "insert_copy_end_and_delete_resume"
+    info["delete_seam_fade"] = "q_minus_deleted_len_to_q"
     info["seam_closure_check"] = "not_implemented"
-    info["delete_frac_supported"] = False
+    info["delete_frac_supported"] = True
+    info["fractional_scope"] = "float_insert_and_delete"
     info["v2_frac_stats"] = dict(stats)
     return info

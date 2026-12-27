@@ -46,8 +46,9 @@ standard 默认**关闭时间误差抖动**，fast 活动带仍为44带。
 96k→16000/19200/24000/32000/48000/96000）。带的上界须 <= 准入系数×目标
 核心采样率才准入该低rate区，否则升到更高rate。
 只覆盖 V1 运行期间的 v20 目标表，退出即恢复，不改V20默认。
-V1是UI/CLI唯一对外算法版本；内部复用v17–v20的频带/渲染数学库（旧版本不再作为
-可选后端对外暴露）。V21阶段的tile spool仍只是内部历史实验，不接入V1默认路径。
+V1是旧的逐声道整数周期线路，保留作兼容/对照；当前 CLI/UI 的 `main()` 默认把
+`--stereo-mode v2frac` 分派给 V2-frac 标准线路（V1/V2/V3 仍可显式选择）。
+内部复用 v17–v20 的频带/渲染数学库；V21阶段的tile spool仍只是内部历史实验。
 """
 from __future__ import annotations
 
@@ -721,7 +722,7 @@ def process_wav(input_path, output_path, ratio=1.2, pitch_semitones=0.0,
 
 def main(argv=None):
     ap = argparse.ArgumentParser(
-        description="音乐拉面师傅 — V1 时间伸缩命令行",
+        description="音乐拉面师傅 — 时间伸缩命令行（标准线路：V2-frac）",
         epilog="示例: noodle-stretcher-cli.exe input.wav output.flac --ratio 1.2 --profile standard")
     ap.add_argument("input", help="输入音频文件：WAV / MP3 / OGG / OPUS / FLAC")
     ap.add_argument("output", help="输出音频文件（由 --output-format 决定编码；FLAC 为无损）")
@@ -733,17 +734,22 @@ def main(argv=None):
                     help="输出编码（默认 flac）")
     ap.add_argument("--profile", choices=("standard", "fast"), default="standard",
                     help="质量档：standard=质量优先（默认），fast=速度优先")
-    ap.add_argument("--stereo-mode", choices=("v1", "v2", "v3"), default="v1",
-                    help="立体声实验路径：v1=默认逐声道；v2=共享左计划；"
-                         "v3=相位分三组、右声道跟左误差（v2/v3 仅实验）")
+    ap.add_argument("--stereo-mode", choices=("v2frac", "v1", "v2", "v3"),
+                    default="v2frac",
+                    help="立体声处理：v2frac=V2-frac 标准线路（默认，浮点周期+分数延迟）；"
+                         "v1=旧逐声道整数周期；v2=原共享左计划；v3=相位分三组（旧实验）")
     ap.add_argument("--version", action="version",
                     version=f"NOODLE STRETCHER CLI {__version__}")
     a = ap.parse_args(argv)
-    if a.stereo_mode != "v1":
-        if a.stereo_mode == "v2":
-            from . import v2 as _mode
-        else:
-            from . import v3 as _mode
+    if a.stereo_mode == "v2frac":
+        from . import v2_frac as _mode
+    elif a.stereo_mode == "v2":
+        from . import v2 as _mode
+    elif a.stereo_mode == "v3":
+        from . import v3 as _mode
+    else:
+        _mode = None
+    if _mode is not None:
         _mode.process_wav(a.input, a.output, ratio=a.ratio,
                           pitch_semitones=a.pitch, verbose=True,
                           output_format=a.output_format, profile=a.profile)

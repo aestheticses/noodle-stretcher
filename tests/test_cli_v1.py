@@ -1,4 +1,4 @@
-"""独立命令行版入口：参数解析、帮助/版本、与 V1 核心的参数传递。"""
+"""独立命令行版入口：参数解析、帮助/版本；默认路由 V2-frac，旧 V1 仍可显式选择。"""
 from __future__ import annotations
 
 import io
@@ -7,7 +7,7 @@ from contextlib import redirect_stdout
 from unittest import mock
 
 from noodle_stretcher import __version__, cli, cli_v1
-from noodle_stretcher.core import v1
+from noodle_stretcher.core import v1, v2_frac
 
 
 class V1CliTest(unittest.TestCase):
@@ -33,7 +33,7 @@ class V1CliTest(unittest.TestCase):
         self.assertIn(__version__, out.getvalue())
 
     def test_defaults_and_option_values_reach_process_wav(self):
-        with mock.patch("noodle_stretcher.core.v1.process_wav") as m:
+        with mock.patch.object(v2_frac, "process_wav") as m:
             rc = v1.main(["in.wav", "out.flac", "--ratio", "0.8",
                           "--pitch", "-2.5", "--output-format", "aac",
                           "--profile", "fast"])
@@ -41,6 +41,12 @@ class V1CliTest(unittest.TestCase):
         m.assert_called_once_with("in.wav", "out.flac", ratio=0.8,
                                   pitch_semitones=-2.5, verbose=True,
                                   output_format="aac", profile="fast")
+        with mock.patch.object(v1, "process_wav") as old:
+            rc = v1.main(["in.wav", "out.flac", "--stereo-mode", "v1"])
+        self.assertEqual(rc, 0)
+        old.assert_called_once_with("in.wav", "out.flac", ratio=1.2,
+                                    pitch_semitones=0.0, verbose=True,
+                                    output_format="flac", profile="standard")
 
     def test_unified_entry_help_and_version(self):
         out = io.StringIO()

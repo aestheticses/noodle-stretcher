@@ -1,13 +1,14 @@
-# 音乐拉面师傅 · NOODLE STRETCHER — V1
+# 音乐拉面师傅 · NOODLE STRETCHER
 
 **SLCI-TSM：用自然周期做“加减法”，把音乐拉长、缩短，同时保持音高。**
 
-这是一个**算法优先**的音频时间尺度工作台。核心是 **SLCI-TSM（Subband Local-Cycle Interpolation Time-Scale Modification，子带局部周期插值时间尺度修正）**；V1 是当前唯一对外算法版本。PySide6 界面、命令行和打包只是为了让算法可用、可听、跑得快，不是项目的主角。
+这是一个**算法优先**的音频时间尺度工作台。核心是 **SLCI-TSM（Subband Local-Cycle Interpolation Time-Scale Modification，子带局部周期插值时间尺度修正）**。**当前标准线路是 V2-frac**（浮点自然周期 n+k/16 + 分数延迟，CLI/UI 默认）；旧 V1 保留为 `--stereo-mode v1` 的兼容路径。下文不少参数和公式仍以 V1 旧基线为记录；标准线路的要点见下方更新说明。
 
 当前版本：**v1.0.0** · 项目源码许可证：**MPL-2.0** · [下载预编译包](https://github.com/aestheticses/noodle-stretcher/releases)
 
 > **2026-12-27 更新说明**
-> - 桌面界面、命令行与打包统一到 **V1**；两者合并为同一个 exe：无参数/双击打开界面，带参数走命令行。
+> - **V2-frac 成为标准线路**：默认 `--stereo-mode v2frac`（CLI/UI 通过 `v1.main` 分派）走 V2-frac；左声道浮点零交叉/周期（1/16 采样点网格），左右共享同一浮点源时间映射 + 32-tap Kaiser-windowed-sinc 分数延迟；T>N 插入与 T<N 删除走同一套浮点算法；默认关闭时间误差抖动。
+> - 桌面界面、命令行与打包统一入口：两者合并为同一个 exe，无参数/双击打开界面，带参数走命令行。旧 V1 可显式用 `--stereo-mode v1`。
 > - V1 事件算法改为**全过零候选、整自然周期零缩放**；`standard` 87 带 / 0.16 准入 / **关闭时间误差抖动**，`fast` 44 带 / 0.16 准入 / 关闭抖动；六档目标采样率随输入采样率联动（48k 参考比例 1/6,1/5,1/4,1/3,1/2,1）。
 > - 界面文案精简（质量只显示“标准 / 快速”），新增 **Opus 输入**，默认输出到原始文件夹。
 > - 试听对照已用 V1 standard 重新生成；完整变更见 [CHANGELOG.md](CHANGELOG.md)。
@@ -346,14 +347,15 @@ standard 与 fast 现在默认都是 `off / 0.0`（无时间误差抖动）；st
 
 ```text
 src/noodle_stretcher/
-  core/v1.py              V1 唯一对外算法、事件计划与公开 CLI 核心
+  core/v1.py              旧 V1 算法、兼容事件计划与公开 CLI 入口（默认分派 v2frac）
+  core/v2_frac.py         当前标准线路 V2-frac：浮点周期 n+k/16 + 分数延迟
   core/v17.py             内部数学库：帧计划、带表/掩膜
   core/v18.py             内部数学库：过零、cleanup、长文件分块
   core/v19.py             内部数学库：逐带/逐区调度
   core/v20.py             内部数学库：87带 / H46 44带表、校准、六区资源
   cli.py                  统一入口：无参数图形界面，带参数命令行
   cli_v1.py               命令行参数入口
-  ui/studio.py            PySide6 桌面界面（V1）
+  ui/studio.py            PySide6 桌面界面（默认调用标准 V2-frac 线路）
   gpu/gpu2pipe.py         V1 复用的 CPU 数值/带表函数（不是 GPU 后端）
   export/audio.py         Opus/AAC 编码
 docs/audio/               试听 MP3/MP4、试听说明、previews.json
