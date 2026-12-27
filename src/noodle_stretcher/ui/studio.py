@@ -12,7 +12,7 @@
   * 目标长度与时长倍率双向联动；
   * 开始 / 中断、输出目录和本地进度状态。
 
-V1 是唯一对外算法（左右独立自然周期事件、CPU 多线程）：standard=87活动带、
+V1 是唯一对外算法（左右独立自然周期事件、CPU 多线程）：meticulous（旧名 standard）=87活动带、
 核心准入0.11、时间误差抖动±0.1帧；fast=44活动带、准入0.16、关闭时间误差抖动。
 后端由最终 PCM 直接写 FLAC（PCM24）/ Opus(.opus) / AAC(.m4a)，不再经 UI 母版转码。
 启动前按“成品＋临时需求”做1.10倍磁盘预检；不足时显示提醒并禁用开始。
@@ -1305,7 +1305,7 @@ class StretchStudioWindow(QWidget):
         self._run_pitch = 0.0
         self._run_format = "flac"
         self._run_engine = "v1"
-        self._run_profile = "standard"
+        self._run_profile = "meticulous"
         self._disk_guard_ok = True
         self._disk_guard_message = ""
         self._disk_info = None
@@ -1525,9 +1525,10 @@ class StretchStudioWindow(QWidget):
         self.quality_combo.setFixedWidth(120)
         self.quality_combo.setFixedHeight(34)
         self.quality_combo.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.quality_combo.addItem("标准", "standard")
+        self.quality_combo.addItem("精工", "meticulous")
         self.quality_combo.addItem("快速", "fast")
-        self.quality_combo.setToolTip("标准：质量优先。快速：速度优先。")
+        self.quality_combo.setToolTip(
+            "精工 meticulous：一丝不苟、质量优先（最慢）。快速 fast：速度优先。")
         self.quality_combo.currentIndexChanged.connect(self._on_quality_changed)
         head.addWidget(self.quality_combo)
         head.addSpacing(6)
@@ -2631,7 +2632,7 @@ class StretchStudioWindow(QWidget):
         self._run_ratio = float(self.zoom_spin.value())
         self._run_pitch = float(self.pitch_spin.value())
         self._run_format = self.format_combo.currentData() or "flac"
-        self._run_profile = self.quality_combo.currentData() or "standard"
+        self._run_profile = self.quality_combo.currentData() or "meticulous"
         self._queue = list(self._rows)
         self._queue_index = 0
         self._done = 0
@@ -2733,7 +2734,7 @@ class StretchStudioWindow(QWidget):
         if abs(self._run_pitch) > 1e-12:
             pitch = f"_p{self._run_pitch:+g}st"
         spec = OUTPUT_FORMAT_SPECS.get(self._run_format) or OUTPUT_FORMAT_SPECS["flac"]
-        algo_tag = "V1fast" if getattr(self, "_run_profile", "standard") == "fast" else "V1"
+        algo_tag = "V1fast" if getattr(self, "_run_profile", "meticulous") == "fast" else "V1"
         base = self._output_dir / f"{stem}_{algo_tag}_x{ratio}{pitch}{spec['tag']}{spec['suffix']}"
         candidate = base
         n = 2

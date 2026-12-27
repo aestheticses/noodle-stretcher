@@ -161,7 +161,7 @@ class V1Test(unittest.TestCase):
         tfs96 = v1.make_core_target_fs(v20.V20_BAND_EDGES, fs=96000)
         self.assertEqual(sorted(set(tfs96.tolist())),
                          [16000, 19200, 24000, 32000, 48000, 96000])
-        with v1._v1_core("standard", fs=44100):
+        with v1._v1_core("meticulous", fs=44100):
             self.assertTrue(np.array_equal(v20.V20_CORE_BAND_TARGET_FS, tfs44))
         self.assertIs(v20.V20_CORE_BAND_TARGET_FS, orig_std_targets)
         hi, lo = v1.stretch_signal_v1_components(
@@ -192,7 +192,7 @@ class V1Test(unittest.TestCase):
             self.assertFalse(info.get("inserted_cycle_scaled"))
             self.assertIs(v19.stretch_band_v19_joint, orig)
             self.assertIs(v20.V20_CORE_BAND_TARGET_FS, orig_std_targets)
-            # fast 关闭抖动、准入0.16；standard不被 fast 上下文污染。
+            # fast 关闭抖动、准入0.16；meticulous 不被 fast 上下文污染。
             self.assertEqual(info.get("profile"), "fast")
             self.assertEqual(info.get("core_admission_ratio"), 0.16)
             self.assertEqual(info.get("trigger_rule"), "half_period")
@@ -202,7 +202,7 @@ class V1Test(unittest.TestCase):
             self.assertEqual(info.get("dither_seed"), 20261227)
             self.assertEqual(info.get("dither_amplitude_frames"), 0.0)
             self.assertIsNone(info.get("dither_per_channel_seed"))
-            # 调用结束后，standard 默认和环境可调常量必须原样恢复。
+            # 调用结束后，meticulous 默认和环境可调常量必须原样恢复。
             self.assertEqual(v1.V1_CORE_ADMISSION_RATIO, 0.16)
             self.assertEqual(v1.V1_DITHER_MODE, "off")
             self.assertEqual(v1.V1_DITHER_AMPLITUDE, 0.0)
@@ -213,9 +213,9 @@ class V1Test(unittest.TestCase):
         t = np.arange(n) / fs
         x = 0.2 * np.sin(2 * np.pi * 440.0 * t + 0.1) + 0.01 * np.sin(2 * np.pi * 1234 * t)
         T = int(round(1.2 * n))
-        # standard 默认值锁定：准入0.16、默认关闭时间误差抖动、全部过零候选。
-        self.assertEqual(v1._profile_settings("standard"),
-                         {"profile": "standard", "core_admission_ratio": 0.16,
+        # meticulous 默认值锁定：准入0.16、默认关闭时间误差抖动、全部过零候选。
+        self.assertEqual(v1._profile_settings("meticulous"),
+                         {"profile": "meticulous", "core_admission_ratio": 0.16,
                           "dither_mode": "off",
                           "dither_amplitude_frames": 0.0})
         self.assertEqual(v1._profile_settings("fast"),
@@ -226,8 +226,8 @@ class V1Test(unittest.TestCase):
                                                    admission_ratio=0.16)
         self.assertTrue(np.array_equal(v1.V1_FAST_TARGET_FS, expected_fast_fs))
         self.assertEqual(int(v1.V1_STD_TARGET_FS[54]), 24000)
-        # 同一个信号：standard / fast 默认都不生成抖动。
-        p_std = v1.plan_events_v1(x, T, profile="standard")
+        # 同一个信号：meticulous / fast 默认都不生成抖动。
+        p_std = v1.plan_events_v1(x, T, profile="meticulous")
         p_fast = v1.plan_events_v1(x, T, profile="fast")
         self.assertEqual(p_std["dither_mode"], "off")
         self.assertEqual(p_std["dither_amplitude_frames"], 0.0)
@@ -237,7 +237,7 @@ class V1Test(unittest.TestCase):
         self.assertTrue(np.all(p_fast["dither_frames"] == 0.0))
         self.assertEqual(p_fast["trigger_rule"], "half_period")
         self.assertTrue(p_fast["rising_anchor"][0] != p_fast["rising_anchor"][1])
-        # 上下文内 fast 生效，退出后全部恢复，不污染 standard。
+        # 上下文内 fast 生效，退出后全部恢复，不污染 meticulous。
         with v1._v1_core("fast"):
             self.assertEqual(v1.V1_CORE_ADMISSION_RATIO, 0.16)
             self.assertEqual(v1.V1_DITHER_MODE, "off")
@@ -249,6 +249,25 @@ class V1Test(unittest.TestCase):
         self.assertEqual(v1.V1_CORE_ADMISSION_RATIO, 0.16)
         self.assertEqual(v1.V1_DITHER_MODE, "off")
         self.assertEqual(v1.V1_DITHER_AMPLITUDE, 0.0)
+
+    def test_legacy_standard_alias_normalizes_to_meticulous(self):
+        self.assertEqual(v1.normalize_profile("standard"), "meticulous")
+        self.assertEqual(v1.normalize_profile("meticulous"), "meticulous")
+        self.assertEqual(v1.normalize_profile("fast"), "fast")
+        self.assertEqual(v1.normalize_profile("unknown"), "unknown")
+        self.assertEqual(v1._profile_settings("standard"),
+                         {"profile": "meticulous", "core_admission_ratio": 0.16,
+                          "dither_mode": "off",
+                          "dither_amplitude_frames": 0.0})
+        p_alias = v1.plan_events_v1(
+            np.zeros(1000) + 0.1 * np.sin(np.arange(1000) * 0.2), 1200,
+            profile="standard")
+        p_new = v1.plan_events_v1(
+            np.zeros(1000) + 0.1 * np.sin(np.arange(1000) * 0.2), 1200,
+            profile="meticulous")
+        self.assertEqual(p_alias["dither_mode"], p_new["dither_mode"])
+        self.assertEqual(p_alias["dither_amplitude_frames"],
+                         p_new["dither_amplitude_frames"])
 
     def test_shared_zone_accumulators_are_wired_and_repeatable(self):
         fs = 48000
@@ -267,9 +286,9 @@ class V1Test(unittest.TestCase):
         v19.stretch_signal_v19_components = spy
         try:
             hi1, lo1 = v1.stretch_signal_v1_components(
-                x, fs, T, verbose=False, workers=2, profile="standard")
+                x, fs, T, verbose=False, workers=2, profile="meticulous")
             hi2, lo2 = v1.stretch_signal_v1_components(
-                x, fs, T, verbose=False, workers=2, profile="standard")
+                x, fs, T, verbose=False, workers=2, profile="meticulous")
         finally:
             v19.stretch_signal_v19_components = orig
         self.assertTrue(seen.get("shared_zone_acc"))

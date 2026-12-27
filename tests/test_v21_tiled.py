@@ -41,7 +41,7 @@ class V21TiledTest(unittest.TestCase):
         rng = np.random.default_rng(11)
         x = _tone_stereo(fs, n) + 0.015 * rng.standard_normal((n, 2))
         target = int(round(1.2 * n))
-        for profile in ("fast", "standard"):
+        for profile in ("fast", "meticulous"):
             ref_hi, ref_lo = v21.stretch_signal_v21_components(
                 x, fs, target, verbose=False, workers=2, profile=profile)
             st = {}

@@ -15,7 +15,7 @@
   带状态的双向滤波（前向 spool 后反向），不按 tile 重置状态、不在接缝硬切。
 - 所有临时 spool 都落在本次运行专用目录，结束（含异常）清理。
 
-当前范围：standard/fast 两档、固定校准表、V19 联合核心；输入 fs<44100 且
+当前范围：meticulous（旧名 standard）/fast 两档、固定校准表、V19 联合核心；输入 fs<44100 且
 pitch>0 的条件升采样路径仍回退到 v21.process_wav（第一阶段）。V20 原默认
 入口和第一阶段的 v21.process_wav 都不被替换。
 """
@@ -43,6 +43,7 @@ from scipy.signal._signaltools import _output_len
 
 from . import v17, v18, v19, v20, v21
 from .long_cuts import plan_long_cuts
+from .profiles import normalize_profile
 from ..gpu import gpu2pipe
 
 
@@ -52,7 +53,8 @@ V21_FULL_CLEANUP_MAX_RATE = int(os.environ.get("V21_FULL_CLEANUP_MAX_RATE", "160
 
 
 def _profile_tables(profile):
-    if profile == "standard":
+    profile = normalize_profile(profile)
+    if profile == "meticulous":
         return (v20.V20_BAND_EDGES, v20.V20_CORE_BAND_TARGET_FS,
                 v20.V20_FIXED_GAINS, v20.V20_POSTEQ_TABLE)
     if profile == "fast":
@@ -475,9 +477,10 @@ def _read_raw_col_raw(raw_f, start, count, nc):
 # ---------------------------------------------------------------------------
 
 def _stretch_signal_v21_tiled_impl(data, fs, target_frames, verbose=False,
-                                   workers=None, profile="standard",
+                                   workers=None, profile="meticulous",
                                    tile_seconds=None, full_cleanup_max_rate=None,
                                    spool_parent=None, stats_out=None):
+    profile = normalize_profile(profile)
     t_all = time.perf_counter()
     data = np.asarray(data, dtype=np.float64)
     if data.ndim != 2:
@@ -490,7 +493,7 @@ def _stretch_signal_v21_tiled_impl(data, fs, target_frames, verbose=False,
         raise ValueError("target_frames must be >=1")
     edges, band_target_fs, fixed_gains, posteq_table = _profile_tables(profile)
     if fixed_gains is None:
-        raise ValueError("V21 tiled requires the fixed calibration gains of standard/fast")
+        raise ValueError("V21 tiled requires the fixed calibration gains of meticulous/fast")
     last = len(edges) - 1
     if workers is None:
         workers = V21_TILED_WORKERS
@@ -682,7 +685,7 @@ def _stretch_signal_v21_tiled_impl(data, fs, target_frames, verbose=False,
 
 
 def stretch_signal_v21_tiled_components(data, fs, target_frames, verbose=False,
-                                        workers=None, profile="standard",
+                                        workers=None, profile="meticulous",
                                         tile_seconds=None,
                                         full_cleanup_max_rate=None,
                                         spool_parent=None, stats_out=None):
@@ -781,10 +784,11 @@ def _outer_segments(N, frames_out, cut_plan):
 
 
 def process_wav(input_path, output_path, ratio=1.2, pitch_semitones=0.0,
-                verbose=True, output_format="flac", profile="standard",
+                verbose=True, output_format="flac", profile="meticulous",
                 workers=None, tile_seconds=None, full_cleanup_max_rate=None,
                 outer_cut_params=None, keep_temp=False):
     """V21 第二阶段整文件入口：低响度剪口外层分段 + 段内 tile spool。"""
+    profile = normalize_profile(profile)
     t_all = time.perf_counter()
     if output_format not in ("flac", "opus", "aac"):
         raise ValueError("output_format must be flac/opus/aac")
@@ -1008,7 +1012,8 @@ def main(argv=None):
     ap.add_argument("--ratio", type=float, default=1.2)
     ap.add_argument("--pitch", type=float, default=0.0)
     ap.add_argument("--output-format", choices=("flac", "opus", "aac"), default="flac")
-    ap.add_argument("--profile", choices=("standard", "fast"), default="standard")
+    ap.add_argument("--profile", type=normalize_profile,
+                    choices=("meticulous", "fast"), default="meticulous")
     ap.add_argument("--workers", type=int, default=None)
     ap.add_argument("--tile-seconds", type=float, default=None)
     ap.add_argument("--full-cleanup-max-rate", type=int, default=None)

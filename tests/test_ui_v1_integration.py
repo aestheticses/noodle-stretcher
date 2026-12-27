@@ -154,10 +154,10 @@ class UiV1IntegrationTest(unittest.TestCase):
                 self.assertNotIn(bad, blob)
             self.assertEqual(
                 [w.quality_combo.itemData(i) for i in range(w.quality_combo.count())],
-                ["standard", "fast"])
+                ["meticulous", "fast"])
             self.assertEqual(
                 [w.quality_combo.itemText(i) for i in range(w.quality_combo.count())],
-                ["标准", "快速"])
+                ["精工", "快速"])
             self.assertEqual(
                 [w.format_combo.itemData(i) for i in range(w.format_combo.count())],
                 ["flac", "opus", "aac"])
@@ -197,8 +197,8 @@ class UiV1IntegrationTest(unittest.TestCase):
         finally:
             self._close(w)
 
-    def test_02_standard_flac_e2e_matches_direct_v1(self):
-        self._flac_e2e("standard", "std", "V1")
+    def test_02_meticulous_flac_e2e_matches_direct_v1(self):
+        self._flac_e2e("meticulous", "meti", "V1")
 
     def test_03_fast_flac_e2e_matches_direct_v1(self):
         self._flac_e2e("fast", "fast", "V1fast")

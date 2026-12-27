@@ -29,6 +29,7 @@ import os
 import numpy as np
 
 from . import v1, v19, v20
+from .profiles import normalize_profile
 
 
 # 可配置默认（不调参；环境变量便于 lead 做对照实验）
@@ -422,8 +423,9 @@ def _make_joint(profile, theta, smoothing, low_energy_rel):
 
 
 @contextmanager
-def _v3_core(profile="standard", theta=None, smoothing=None, low_energy_rel=None):
+def _v3_core(profile="meticulous", theta=None, smoothing=None, low_energy_rel=None):
     """借用 v1._v1_core 的目标表/profile 切换，再把单带核心临时换成 V3；退出完整恢复。"""
+    profile = normalize_profile(profile)
     with v1._v1_core(profile):
         orig_joint = v19.stretch_band_v19_joint
         v19.stretch_band_v19_joint = _make_joint(
@@ -435,9 +437,10 @@ def _v3_core(profile="standard", theta=None, smoothing=None, low_energy_rel=None
 
 
 def stretch_signal_v3_components(data, fs, target_frames, verbose=False,
-                                  workers=None, profile="standard", theta=None,
+                                  workers=None, profile="meticulous", theta=None,
                                   smoothing=None, low_energy_rel=None):
     """V3 核心：临时替换 V19 的单带核心为 V3，其余完全复用 V20 管线。"""
+    profile = normalize_profile(profile)
     if workers is None:
         workers = V3_WORKERS
     v1._profile_settings(profile)  # 校验 profile
@@ -449,9 +452,10 @@ def stretch_signal_v3_components(data, fs, target_frames, verbose=False,
 
 
 def process_wav(input_path, output_path, ratio=1.2, pitch_semitones=0.0,
-                verbose=True, output_format="flac", profile="standard",
+                verbose=True, output_format="flac", profile="meticulous",
                 theta=None, smoothing=None, low_energy_rel=None):
     """整文件入口：核心换 V3，V20 外层/保存/低通支路不变。"""
+    profile = normalize_profile(profile)
     effective = v1._profile_settings(profile)
     th, sm, le = _resolve_params(theta, smoothing, low_energy_rel)
     with _v3_core(profile, theta=th, smoothing=sm, low_energy_rel=le):

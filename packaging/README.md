@@ -1,5 +1,7 @@
 # 打包（V1.0.0，CPU-only，单一统一 exe）
 
+> 注（2026-12-28）：默认质量档 `standard` 已更名 `meticulous`（旧名仍兼容）；本文是 v1.0.0 打包时的记录，下文保留当时的原名。
+
 本目录只有一个 PyInstaller onedir 模板 `noodle_stretcher_cpu.spec`，入口
 `src/noodle_stretcher/cli.py`，产物为 `dist\音乐拉面师傅_CPU\音乐拉面师傅_CPU.exe`。
 

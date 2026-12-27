@@ -30,6 +30,7 @@ import threading
 import numpy as np
 
 from . import v1, v19, v20
+from .profiles import normalize_profile
 
 
 # 端点闭合阈值（归一化误差；未调参，仅作为实验参数）
@@ -431,11 +432,12 @@ def stretch_band_v2_joint(x, fs, target_frames, lo_hz, hi_hz,
 # 复用 V20 管线
 # ---------------------------------------------------------------------------
 @contextmanager
-def _v2_core(profile="standard", fs=v1.V1_REFERENCE_FS):
+def _v2_core(profile="meticulous", fs=v1.V1_REFERENCE_FS):
     """只在本次调用内把 V19 单带入口换成 V2 并套用 V1 的分档/核心目标表。
 
     六档目标采样率随实际输入 fs 联动（v1.core_rates_for_fs）。
     """
+    profile = normalize_profile(profile)
     v1._profile_settings(profile)  # 校验 profile
     orig_joint = v19.stretch_band_v19_joint
     orig_std = v20.V20_CORE_BAND_TARGET_FS
@@ -467,13 +469,14 @@ def _v2_core(profile="standard", fs=v1.V1_REFERENCE_FS):
 
 
 def stretch_signal_v2_components(data, fs, target_frames, verbose=False,
-                                 workers=None, profile="standard",
+                                 workers=None, profile="meticulous",
                                  stats_out=None):
     """V2 核心：临时替换 V19 的单带核心为 V2，其余完全复用 V20 流程。
 
     返回与 V1/V20 相同：(high, low_out)。统计可通过 ``get_stats()`` 或
     ``stats_out``（dict，会被更新）读取。
     """
+    profile = normalize_profile(profile)
     if workers is None:
         workers = v1.V1_WORKERS
     v1._profile_settings(profile)  # 校验 profile
@@ -488,8 +491,9 @@ def stretch_signal_v2_components(data, fs, target_frames, verbose=False,
 
 
 def process_wav(input_path, output_path, ratio=1.2, pitch_semitones=0.0,
-                verbose=True, output_format="flac", profile="standard"):
+                verbose=True, output_format="flac", profile="meticulous"):
     """整文件入口：仅把每带事件核心换成 V2，V20 外层/保存/低通支路不变。"""
+    profile = normalize_profile(profile)
     effective = v1._profile_settings(profile)
     fs = v1._input_working_fs(input_path, pitch_semitones)
     with _collect_stats():

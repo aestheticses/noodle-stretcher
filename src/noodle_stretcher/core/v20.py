@@ -1,10 +1,10 @@
 """V20：V19重建版累计误差/共享立体声核心；三种质量档位。
 
-profile="standard"（默认）：87活动带、半音中点边界、最快6区核心降采样；
+profile="meticulous"（默认，旧名 standard）：87活动带、半音中点边界、最快6区核心降采样；
 profile="fast"（低质量更快）：44活动带H46 merged表、同六区/抽帧/大区累计；
 profile="ultrafast"（最快，仅 V2-frac 使用）：32活动带U32表、七区（含2/3×fs）、
 准入0.24、全链FP16存储；由 v2_frac 的 _frac_core 驱动，固定逐带增益改为动态校准。
-standard/fast 各有自己的固定逐带增益与后EQ校准表；ultrafast 用动态逐带增益并沿用
+meticulous/fast 各有自己的固定逐带增益与后EQ校准表；ultrafast 用动态逐带增益并沿用
 fast 的后EQ表。
 
 频带设计（A4=440，十二平均律）：
@@ -25,6 +25,7 @@ import os
 import numpy as np
 
 from . import v17, v18, v19
+from .profiles import normalize_profile
 from ..gpu import gpu2pipe
 
 
@@ -176,8 +177,9 @@ V20_ULTRA_BAND_TARGET_FS = _make_ultra_band_target_fs()
 
 
 def stretch_signal_v20_components(data, fs, target_frames, verbose=False,
-                                  workers=None, profile="standard",
+                                  workers=None, profile="meticulous",
                                   shared_zone_acc=False):
+    profile = normalize_profile(profile)
     if workers is None:
         if profile == "fast":
             workers = V20_FAST_WORKERS
@@ -202,7 +204,7 @@ def stretch_signal_v20_components(data, fs, target_frames, verbose=False,
             posteq_table=V20_FAST_POSTEQ_TABLE,
             downsample_core=True, shared_zone_acc=bool(shared_zone_acc),
             cleanup_order=int(V20_FAST_CLEANUP_ORDER))
-    if profile != "standard":
+    if profile != "meticulous":
         raise ValueError("unknown V20 profile: %r" % (profile,))
     if V20_CORE_DOWN:
         # 默认：核心/cleanup都用最快6区（0.22×采样率准入、抽帧+大区累计）。
@@ -220,8 +222,9 @@ def stretch_signal_v20_components(data, fs, target_frames, verbose=False,
 
 
 def process_wav(input_path, output_path, ratio=1.038, pitch_semitones=0.0,
-                verbose=True, output_format="flac", profile="standard",
+                verbose=True, output_format="flac", profile="meticulous",
                 shared_zone_acc=False, stream_output=False):
+    profile = normalize_profile(profile)
     orig = v18.stretch_signal_v18_components
 
     def _stretch_for_profile(data, fs, target_frames, verbose=False):
@@ -248,8 +251,10 @@ def main(argv=None):
     ap.add_argument("--ratio", type=float, default=1.2)
     ap.add_argument("--pitch", type=float, default=0.0)
     ap.add_argument("--output-format", choices=("flac", "opus", "aac"), default="flac")
-    ap.add_argument("--profile", choices=("standard", "fast"), default="standard",
-                    help="standard=87带高质量默认；fast=44带H46低频带表，更快、质量稍低")
+    ap.add_argument("--profile", type=normalize_profile,
+                    choices=("meticulous", "fast"), default="meticulous",
+                    help="meticulous=87带高质量默认（旧名 standard 仍兼容）；"
+                         "fast=44带H46低频带表，更快、质量稍低")
     a = ap.parse_args(argv)
     process_wav(a.input, a.output, ratio=a.ratio, pitch_semitones=a.pitch,
                 output_format=a.output_format, profile=a.profile)

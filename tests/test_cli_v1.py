@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import io
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from unittest import mock
 
 from noodle_stretcher import __version__, cli, cli_v1
@@ -46,7 +46,26 @@ class V1CliTest(unittest.TestCase):
         self.assertEqual(rc, 0)
         old.assert_called_once_with("in.wav", "out.flac", ratio=1.2,
                                     pitch_semitones=0.0, verbose=True,
-                                    output_format="flac", profile="standard")
+                                    output_format="flac", profile="meticulous")
+
+    def test_legacy_standard_alias_is_accepted_and_normalized(self):
+        with mock.patch.object(v2_frac, "process_wav") as m:
+            rc = v1.main(["in.wav", "out.flac", "--profile", "standard"])
+        self.assertEqual(rc, 0)
+        m.assert_called_once_with("in.wav", "out.flac", ratio=1.2,
+                                  pitch_semitones=0.0, verbose=True,
+                                  output_format="flac", profile="meticulous")
+        with mock.patch.object(v1, "process_wav") as old:
+            rc = v1.main(["in.wav", "out.flac", "--stereo-mode", "v1",
+                          "--profile", "standard"])
+        self.assertEqual(rc, 0)
+        old.assert_called_once_with("in.wav", "out.flac", ratio=1.2,
+                                    pitch_semitones=0.0, verbose=True,
+                                    output_format="flac", profile="meticulous")
+        # 旧名不再是隐藏的新档名：错误拼写仍应返回参数错误 2。
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as cm:
+            v1.main(["in.wav", "out.flac", "--profile", "slow"])
+        self.assertEqual(cm.exception.code, 2)
 
     def test_unified_entry_help_and_version(self):
         out = io.StringIO()

@@ -38,8 +38,8 @@
 保留 V20 不变的部分：H46 / V20 87带等频带边界、六区核心降采样、每个自然
 周期只升采样一次的六区累加、固定逐带增益、cleanup、逐声道 RMS 恢复、后EQ、
 低通互补支路（0–首边界仍是 V20 的线性时间插值）以及末端条件升调/输入升采样。
-**V1 的分档配置**：standard 与 fast 的默认六区核心准入系数均为0.16；
-standard 默认**关闭时间误差抖动**，fast 活动带仍为44带。
+**V1 的分档配置**：meticulous（默认，旧名 standard）与 fast 的默认六区核心
+准入系数均为0.16；meticulous 默认**关闭时间误差抖动**，fast 活动带仍为44带。
 六档目标采样率不再写死为 48k 的绝对值，而是沿用 48k 时的比例
 8000/9600/12000/16000/24000/48000 = fs×[1/6,1/5,1/4,1/3,1/2,1]，随实际
 进入 stretch 的输入采样率联动（44.1k→7350/8820/11025/14700/22050/44100，
@@ -61,6 +61,7 @@ import numpy as np
 
 from .. import __version__
 from . import v17, v18, v19, v20
+from .profiles import PROFILE_CHOICES, normalize_profile
 
 
 V1_WORKERS = int(os.environ.get("V1_WORKERS", "8"))
@@ -132,7 +133,11 @@ def _input_working_fs(input_path, pitch_semitones):
 
 
 def _profile_settings(profile):
-    """返回当前调用生效的 V1 参数；standard 保留可复现实验的环境覆盖。"""
+    """返回当前调用生效的 V1 参数；meticulous 保留可复现实验的环境覆盖。
+
+    旧名 ``standard`` 会被规范成 ``meticulous``，返回的 profile 也是新名。
+    """
+    profile = normalize_profile(profile)
     if profile == "fast":
         return {
             "profile": "fast",
@@ -140,9 +145,9 @@ def _profile_settings(profile):
             "dither_mode": V1_FAST_DITHER_MODE,
             "dither_amplitude_frames": V1_FAST_DITHER_AMPLITUDE,
         }
-    if profile == "standard":
+    if profile == "meticulous":
         return {
-            "profile": "standard",
+            "profile": "meticulous",
             "core_admission_ratio": V1_CORE_ADMISSION_RATIO,
             "dither_mode": V1_DITHER_MODE,
             "dither_amplitude_frames": V1_DITHER_AMPLITUDE,
@@ -638,12 +643,13 @@ def stretch_band_v1_joint(x, fs, target_frames, lo_hz, hi_hz):
 
 
 @contextmanager
-def _v1_core(profile="standard", fs=V1_REFERENCE_FS):
+def _v1_core(profile="meticulous", fs=V1_REFERENCE_FS):
     """只在本次调用内换事件核心和分档配置，退出后完整恢复。
 
     fs 是真正进入 stretch 的采样率；六档目标率随它联动。
     """
     global V1_CORE_ADMISSION_RATIO, V1_DITHER_MODE, V1_DITHER_AMPLITUDE
+    profile = normalize_profile(profile)
     _profile_settings(profile)  # 校验 profile
     orig_joint = v19.stretch_band_v19_joint
     orig_std = v20.V20_CORE_BAND_TARGET_FS
@@ -676,8 +682,9 @@ def _v1_core(profile="standard", fs=V1_REFERENCE_FS):
 
 
 def stretch_signal_v1_components(data, fs, target_frames, verbose=False,
-                                        workers=None, profile="standard"):
+                                        workers=None, profile="meticulous"):
     """V1 核心：临时替换 V19 的单带核心，其余完全复用 V20 流程。"""
+    profile = normalize_profile(profile)
     if workers is None:
         workers = V1_WORKERS
     _profile_settings(profile)
@@ -688,8 +695,9 @@ def stretch_signal_v1_components(data, fs, target_frames, verbose=False,
 
 
 def process_wav(input_path, output_path, ratio=1.2, pitch_semitones=0.0,
-                verbose=True, output_format="flac", profile="standard"):
+                verbose=True, output_format="flac", profile="meticulous"):
     """整文件入口：仅换事件核心为 V1，V20 外层/保存/低通支路不变。"""
+    profile = normalize_profile(profile)
     effective = _profile_settings(profile)
     fs = _input_working_fs(input_path, pitch_semitones)
     with _v1_core(profile, fs=fs):
@@ -720,10 +728,20 @@ def process_wav(input_path, output_path, ratio=1.2, pitch_semitones=0.0,
     return info
 
 
+def _cli_profile(value):
+    """CLI 档位类型：接受旧名 standard 并规范成 meticulous。"""
+    value = normalize_profile(value)
+    if value not in PROFILE_CHOICES:
+        raise argparse.ArgumentTypeError(
+            "invalid profile %r (choose from %s)"
+            % (value, ", ".join(PROFILE_CHOICES)))
+    return value
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(
         description="音乐拉面师傅 — 时间伸缩命令行（标准线路：V2-frac）",
-        epilog="示例: noodle-stretcher-cli.exe input.wav output.flac --ratio 1.2 --profile standard")
+        epilog="示例: noodle-stretcher-cli.exe input.wav output.flac --ratio 1.2 --profile meticulous")
     ap.add_argument("input", help="输入音频文件：WAV / MP3 / OGG / OPUS / FLAC")
     ap.add_argument("output", help="输出音频文件（由 --output-format 决定编码；FLAC 为无损）")
     ap.add_argument("--ratio", type=float, default=1.2,
@@ -732,10 +750,11 @@ def main(argv=None):
                     help="音高偏移，单位半音（默认 0）")
     ap.add_argument("--output-format", choices=("flac", "opus", "aac"), default="flac",
                     help="输出编码（默认 flac）")
-    ap.add_argument("--profile", choices=("standard", "fast", "ultrafast"),
-                    default="standard",
-                    help="质量档：standard=质量优先（默认），fast=速度优先，"
-                         "ultrafast=32带/FP16链(仅v2frac)")
+    ap.add_argument("--profile", type=_cli_profile, choices=PROFILE_CHOICES,
+                    default="meticulous",
+                    help="质量档：meticulous=一丝不苟/质量优先（默认、最慢），"
+                         "fast=速度优先，ultrafast=最快（仅 v2frac）；"
+                         "旧名 standard 仍兼容并归一为 meticulous")
     ap.add_argument("--stereo-mode", choices=("v2frac", "v1", "v2", "v3"),
                     default="v2frac",
                     help="立体声处理：v2frac=V2-frac 标准线路（默认，浮点周期+分数延迟）；"

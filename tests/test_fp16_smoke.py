@@ -79,7 +79,7 @@ class FP16SmokeTest(unittest.TestCase):
             self.assertEqual(jm.dtype, np.float16)
             self.assertEqual(jm.shape, (T, 1))
 
-    def test_standard_components_stage_dtypes(self):
+    def test_meticulous_components_stage_dtypes(self):
         fs = 48000
         n = 4800
         t = np.arange(n, dtype=np.float64) / fs
@@ -123,7 +123,7 @@ class FP16SmokeTest(unittest.TestCase):
                   rec("posteq", v19._apply_posteq_table))
             st = {}
             hi, lo = vf.stretch_signal_v2_frac_components(
-                x, fs, T, verbose=False, workers=2, profile="standard",
+                x, fs, T, verbose=False, workers=2, profile="meticulous",
                 stats_out=st)
         finally:
             for (obj, name), orig in origs.items():
@@ -162,7 +162,7 @@ class FP16SmokeTest(unittest.TestCase):
         orig = v20.stretch_signal_v20_components
 
         def wrap(data, fs_, tf, verbose=False, workers=None,
-                 profile="standard", shared_zone_acc=False):
+                 profile="meticulous", shared_zone_acc=False):
             seen["in"] = str(np.asarray(data).dtype)
             hi, lo = orig(data, fs_, tf, verbose=verbose, workers=workers,
                           profile=profile, shared_zone_acc=shared_zone_acc)
