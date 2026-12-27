@@ -2,7 +2,7 @@
 
 ## What is actually bundled
 
-`音乐拉面师傅_CPU.exe` v0.1.0 ships the **PyAV 19.1.0** binary wheel.  Its `_internal/av.libs`
+`音乐拉面师傅_CPU.exe` v1.0.0 ships the **PyAV 19.1.0** binary wheel.  Its `_internal/av.libs`
 includes these FFmpeg shared libraries (DLL filename version suffixes are ABI/build
 tags from the wheel; SHA-256 and library versions are recorded in `build-info.txt`):
 

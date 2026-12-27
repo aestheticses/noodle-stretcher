@@ -66,8 +66,8 @@
 ### 已知限制
 - 运行时临时盘峰值未降 25%（长文件仍为单个 float32 spool；52 s 标准档实测 20,726,784 B）。
   峰值提交内存只降 12–13%，未到 20% 目标；工作集降 29.1%。
-- 发布上传、tag 与 GitHub Release 尚未创建（本轮按要求止于发布前）；发布前只需走
-  `RELEASE_NOTES_v1.0.0.md` 的上传清单。
+- 已于 2026-12-27 发布：tag `v1.0.0`，GitHub Release
+  <https://github.com/aestheticses/noodle-stretcher/releases/tag/v1.0.0>。
 
 ## 0.1.0 — 2026-12-25
 

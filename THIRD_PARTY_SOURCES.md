@@ -1,16 +1,15 @@
-# 第三方对应源码说明（v0.1.0 构建核验 / 2026-12-25）
+# 第三方对应源码说明（v1.0.0 构建核验 / 2026-12-27）
 
-本文是 `THIRD_PARTY_NOTICES.md` 的配套文件，列出 `音乐拉面师傅` v0.1.0 CPU-only
+本文是 `THIRD_PARTY_NOTICES.md` 的配套文件，列出 `音乐拉面师傅` v1.0.0 CPU-only
 Windows 发布包实际使用的第三方组件版本、许可选择和精确源码位置。文中链接均已在本机
 核对可访问；实际随包证据见 `licenses/third_party/`。本文件是工程清单，不是法律意见。
-v1.0.0 源码候选沿用同一组运行时依赖；本轮未重建 v1.0.0 二进制，发布前需按本文件重新
-核对并附新的许可与源码材料。
+v1.0.0 与 v0.1.0 使用同一组运行时依赖并已重建、重新核对；许可文本与精确源码归档不变。
 
 ## 0. 本项目源码
 
 本项目原创代码与打包配置以 **Mozilla Public License 2.0（MPL-2.0）** 发布。对应源码即本仓库
-（`noodle-stretcher`）中与发布二进制相同的版本；发布时应在该版本上打 tag
-（计划 `v0.1.0`）并保留完整提交历史。根目录 `LICENSE` 为MPL-2.0全文，
+（`noodle-stretcher`）中与发布二进制相同的版本；发布时在该版本上打 tag
+（`v1.0.0`）并保留完整提交历史。根目录 `LICENSE` 为MPL-2.0全文，
 `THIRD_PARTY_NOTICES.md` 是第三方清单。**MPL-2.0仅覆盖本项目原创部分；随包第三方
 GPL/LGPL等组件继续按各自许可提供，尤其FFmpeg/x264/x265的GPL义务不因本项目改用
 MPL-2.0而消失。**
@@ -63,9 +62,9 @@ nv-codec-headers n13.0.19.1、AMF headers 1.5.3、nasm 3.02（构建工具）等
 `av.libs`还出现 libgcc/libstdc++/libwinpthread（MinGW/GCC运行时，GPLv3+GCC Runtime
 Library Exception）与 libz/libiconv。当前包不包含Windows系统驱动或CUDA运行时。
 
-## 3. GPL/LGPL对应源码交付（v0.1.0已执行）
+## 3. GPL/LGPL对应源码交付（v1.0.0已执行）
 
-**v0.1.0 Release：<https://github.com/aestheticses/noodle-stretcher/releases/tag/v0.1.0> 已随附下列9份归档，以及总清单`SHA256SUMS.txt`。** GitHub同时为该tag自动提供本项目源码`zip`/`tar.gz`；`pyav-ffmpeg`构建补丁也已在仓库`licenses/third_party/FFmpeg/pyav-ffmpeg-9.1-2/`。
+**v1.0.0 Release：<https://github.com/aestheticses/noodle-stretcher/releases/tag/v1.0.0> 已随附下列9份归档，以及总清单`SHA256SUMS.txt`。** GitHub同时为该tag自动提供本项目源码`zip`/`tar.gz`；`pyav-ffmpeg`构建补丁也已在仓库`licenses/third_party/FFmpeg/pyav-ffmpeg-9.1-2/`。
 
 | Release附件 | 字节 | SHA256 |
 |---|---:|---|

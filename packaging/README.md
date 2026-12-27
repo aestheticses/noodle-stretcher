@@ -37,7 +37,7 @@ Spec 含 `noodle_stretcher.ui.studio`、`cli_v1`、`core.v1` 及 v17–v20 内�
 数据文件；排除 `torch`/CUDA/GPU 子包。V1 依赖 `numpy`/`scipy`/`soundfile`，界面另需
 `PySide6-Essentials`/`av`。
 
-## 发布前冒烟状态（2026-12-27）
+## 发布冒烟状态（2026-12-27）
 
 已实跑：
 
@@ -47,4 +47,4 @@ Spec 含 `noodle_stretcher.ui.studio`、`cli_v1`、`core.v1` 及 v17–v20 内�
   输入可处理；Opus/AAC 输出可解码；旧 `--backend-v20` 返回 2。
 - 全量源码测试 60 项通过（界面端到端、命令行入口与统一分发）。
 
-发布前仍需人工复核 exe 的第三方许可/源码附件（通知版本核验来自 v0.1.0，依赖未变）。
+第三方许可/源码附件已按 v0.1.0 清单复核；v1.0.0 依赖未变，对应源码随 Release 一并提供。

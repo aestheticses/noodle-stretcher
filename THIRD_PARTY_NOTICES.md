@@ -1,8 +1,8 @@
 # Third-Party Notices / 第三方许可通知
 
-适用范围：**音乐拉面师傅 (NOODLE STRETCHER) v0.1.0，Windows x64 CPU-only Release**
-（`音乐拉面师傅_CPU.exe` + `_internal`）的实际核验记录；v1.0.0 源码候选沿用同一组
-运行时依赖，v1.0.0 未重建新二进制（发布前须重建并按本清单重新核对）。更新日期：2026-12-25。
+适用范围：**音乐拉面师傅 (NOODLE STRETCHER) v1.0.0，Windows x64 CPU-only Release**
+（`音乐拉面师傅_CPU.exe` + `_internal`）的实际核验记录；与 v0.1.0 使用同一组运行时依赖
+（版本、许可与如下清单一致）。更新日期：2026-12-27。
 
 本项目原创源码以 **Mozilla Public License 2.0（MPL-2.0）** 发布，见根目录 `LICENSE`。
 MPL-2.0只覆盖本项目贡献者有权许可的原创部分，**不改变任何第三方组件的许可**。当前

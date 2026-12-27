@@ -1,7 +1,6 @@
 # PySide6 / shiboken6 / Qt 6.12.1 — notices and source information
 
-This directory covers the Qt GUI stack actually bundled in `音乐拉面师傅_CPU.exe` v0.1.0
-(and the optional GPU full build made from the same dependency set).
+This directory covers the Qt GUI stack actually bundled in `音乐拉面师傅_CPU.exe` v1.0.0.
 
 ## Components and versions
 

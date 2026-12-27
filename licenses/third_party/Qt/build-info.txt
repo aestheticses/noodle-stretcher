@@ -4,7 +4,7 @@ PySide6.__version__ = 6.12.1
 QtCore.qVersion() = 6.12.1
 shiboken6.__version__ = 6.12.1
 
-CPU-only release (v0.1.0) actually ships under _internal/:
+CPU-only release (v1.0.0) actually ships under _internal/:
   PySide6/Qt6Core.dll
   PySide6/Qt6Gui.dll
   PySide6/Qt6Widgets.dll
