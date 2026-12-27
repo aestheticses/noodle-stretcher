@@ -48,7 +48,8 @@
   “2026-12-27 更新说明”；更新算法、V1 统一入口、限制等实际变化。
 - 试听更新为 V1：`docs/audio` 只替换本项目一路（V1 standard CPU，87活动带），其余
   原声/Rubber Band/FFmpeg 不变；`docs/listening.html` 标签、封面与
-  `docs/images/slci_cycle_insert_delete.*` 示意图同步改到 V1，并修正 Pop 原声元数据帧数。
+  `docs/images/slci_cycle_insert_delete.*` 示意图同步改到 V1（并补上“原始音频 → FFT 分频 →
+  选中频带接入下方正弦波”的上游示意），修正 Pop 原声元数据帧数。
 - 删除旧 GPU 打包模板与无用 runtime hook；补齐 `docs/PERFORMANCE.md`、本 changelog、
   `RELEASE_NOTES_v1.0.0.md`；README/packaging 说明改为 V1-only 真实入口。
 - 60 项测试通过（含真实 offscreen QProcess 界面测试与统一入口/命令行测试）。
