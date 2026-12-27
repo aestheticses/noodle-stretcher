@@ -1,0 +1,674 @@
+"""V2-frac 局部原型（实验，非默认路径）：浮点自然周期 + 带限分数延迟读取。
+
+在 V2（每频带只有左声道提案、右声道共享同一份源时间映射）的基础上：
+1. 左声道零交叉位置做**亚样本插值**（符号变化邻域线性插值到零），得到浮点
+   零交叉 z_i；自然周期 p_i = z_{i+2} - z_i 为浮点数（例如 13.5 个原采样）。
+2. 插入事件判据/计数/累计误差用浮点：err = T*a/N - (a + extra) + dither，
+   `while 2*err > p: 插入 1 份`；每份长度 p（浮点，不再取整）。累计误差仍是
+   V1 的半周期规则；静音平台仍按 V1 用整数补零（gap_zero_insert）。
+3. 组装不用整数切片复制：先按同一份源时间映射构造浮点源坐标 q[n]，再用
+   windowed-sinc（Kaiser 窗）多相表做带限分数延迟读取，L/R 用同一份 q。
+   线性插值、直接取整都没有用于组装。
+4. 原型**仅支持 T > N 的 insert 路径**。T < N（delete）以及左声道整段静音等
+   情况显式回退到原 V2（整数计划）。T == N 原样复制。
+5. 接缝简化：**默认在每个副本结束后的 F=round(p/4) 帧做互补升余弦同窗淡化**
+   （`V2_FRAC_FADE=1`），但**没有做 V2 的值/斜率闭合检查**（不判断是否闭合，
+   所有副本接缝都淡）；环境变量 `V2_FRAC_FADE=0` 可关闭。`F<2` / 后续自然段
+   不足 / 越过源末尾时不淡化。因此它是 V2 的“frac 原型”，不是完整 V2-frac。
+6. 复用 V20 分带/cleanup/固定增益/RMS/后 EQ/保存流程（通过替换 v19 单带入口），
+   不改 v1.py / v2.py / 任何默认路径。info 标注 V2-frac 原型与局限。
+
+未做/限制：
+- 未实现浮点 delete；未做 V2 的接缝闭合检查；未调参。
+- 相位表阶段数/抽头数/β 可用环境变量或参数覆盖：V2_FRAC_TAPS（默认32）、
+  V2_FRAC_PHASES（默认1024）、V2_FRAC_KAISER_BETA（默认8.6）。
+- 需要整数输出长度 T：natural_len 是浮点，超出部分按 T 截断、不足部分补零。
+"""
+from __future__ import annotations
+
+from contextlib import contextmanager
+import functools
+import math
+import os
+import threading
+
+import numpy as np
+
+from . import v1, v2, v19, v20
+
+
+V2_FRAC_TAPS = int(os.environ.get("V2_FRAC_TAPS", "32"))
+V2_FRAC_PHASES = int(os.environ.get("V2_FRAC_PHASES", "1024"))
+V2_FRAC_KAISER_BETA = float(os.environ.get("V2_FRAC_KAISER_BETA", "8.6"))
+V2_FRAC_FADE = os.environ.get("V2_FRAC_FADE", "1") == "1"
+
+
+# ---------------------------------------------------------------------------
+# 统计（模块级，加锁；不影响音频）
+# ---------------------------------------------------------------------------
+_STAT_KEYS = (
+    "bands_total",
+    "bands_frac_insert",
+    "bands_fallback_v2",
+    "bands_fallback_endpoint",
+    "bands_identity",
+    "bands_all_zero",
+    "anchors_total",
+    "insert_events",
+    "inserted_cycles",
+    "inserted_frames",
+    "gap_zero_frames",
+    "fades_applied",
+    "fade_frames",
+    "fades_skipped",
+    "max_period",
+)
+_STATS_LOCK = threading.RLock()
+_STATS = {k: 0 for k in _STAT_KEYS}
+_COLLECT_DEPTH = 0
+
+
+def _new_stats():
+    return {k: 0 for k in _STAT_KEYS}
+
+
+def reset_stats():
+    with _STATS_LOCK:
+        _STATS.clear()
+        _STATS.update(_new_stats())
+
+
+def get_stats():
+    with _STATS_LOCK:
+        return dict(_STATS)
+
+
+def _add_stats(**kw):
+    with _STATS_LOCK:
+        for k, v in kw.items():
+            _STATS[k] += v
+
+
+@contextmanager
+def _collect_stats():
+    global _COLLECT_DEPTH
+    with _STATS_LOCK:
+        if _COLLECT_DEPTH == 0:
+            _STATS.clear()
+            _STATS.update(_new_stats())
+        _COLLECT_DEPTH += 1
+    try:
+        yield
+    finally:
+        with _STATS_LOCK:
+            _COLLECT_DEPTH -= 1
+
+
+# ---------------------------------------------------------------------------
+# 分数延迟：Kaiser-windowed sinc 多相表
+# ---------------------------------------------------------------------------
+@functools.lru_cache(maxsize=16)
+def _phase_table(taps, phases, beta):
+    """返回 (phases+1, taps) 的归一化相位权重表。
+
+    第 p 行对应 frac=p/phases；抽头偏移 k=-half+1..half。
+    权重 = sinc(k-frac) * Kaiser(k-frac; beta, half)，每行归一化到和为 1。
+    frac=0 行是精确的 delta（sinc 整数点）。
+    """
+    taps = int(taps)
+    phases = int(phases)
+    if taps < 4 or taps % 2 != 0:
+        raise ValueError("taps must be an even integer >= 4")
+    if phases < 16:
+        raise ValueError("phases must be >= 16")
+    half = taps // 2
+    p = np.arange(phases + 1, dtype=np.float64) / float(phases)
+    k = np.arange(-half + 1, half + 1, dtype=np.float64)
+    t = k[None, :] - p[:, None]
+    win = np.i0(beta * np.sqrt(np.maximum(0.0, 1.0 - (t / float(half)) ** 2))) / np.i0(beta)
+    tab = np.sinc(t) * win
+    tab /= tab.sum(axis=1, keepdims=True)
+    return np.ascontiguousarray(tab)
+
+
+def interpolate_fractional(x, q, taps=None, phases=None, beta=None,
+                           chunk=1 << 18):
+    """带限分数延迟读取：在浮点源坐标 q[n] 处求 x 的值。
+
+    x: 1-D。q: 任意形状 float（非法/NaN/越界位置返回 0）。
+    taps 默认 V2_FRAC_TAPS（32），phases 默认 V2_FRAC_PHASES（1024），
+    beta 默认 V2_FRAC_KAISER_BETA（8.6）。边界外按 0 处理（零填充）。
+    """
+    if taps is None:
+        taps = V2_FRAC_TAPS
+    if phases is None:
+        phases = V2_FRAC_PHASES
+    if beta is None:
+        beta = V2_FRAC_KAISER_BETA
+    x = np.asarray(x, dtype=np.float64)
+    if x.ndim != 1:
+        raise ValueError("interpolate_fractional expects 1-D x")
+    q = np.asarray(q, dtype=np.float64)
+    qs = q.reshape(-1)
+    n = int(x.size)
+    m = int(qs.size)
+    tab = _phase_table(int(taps), int(phases), float(beta))
+    taps = int(taps)
+    half = taps // 2
+    pad_left = half - 1
+    pad_right = half
+    xpad = np.empty(n + pad_left + pad_right, dtype=np.float64)
+    xpad[:pad_left] = 0.0
+    xpad[pad_left:pad_left + n] = x
+    xpad[pad_left + n:] = 0.0
+    out = np.zeros(m, dtype=np.float64)
+    valid = np.isfinite(qs) & (qs >= 0.0) & (qs <= n - 1)
+    if not np.any(valid):
+        return out.reshape(q.shape)
+    qv = np.where(valid, qs, 0.0)
+    offs = np.arange(-half + 1, half + 1, dtype=np.int64)
+    CH = int(chunk)
+    for c0 in range(0, m, CH):
+        c1 = min(m, c0 + CH)
+        qch = qv[c0:c1]
+        vch = valid[c0:c1]
+        ib = np.floor(qch).astype(np.int64)
+        ib = np.clip(ib, 0, n - 1)
+        pf = (qch - ib) * float(phases)
+        p0 = np.floor(pf).astype(np.int64)
+        np.clip(p0, 0, phases - 1, out=p0)
+        tp = pf - p0
+        acc = np.zeros(c1 - c0, dtype=np.float64)
+        base = ib + pad_left
+        for j in range(taps):
+            w = tab[p0, j] * (1.0 - tp) + tab[p0 + 1, j] * tp
+            acc += w * xpad[base + int(offs[j])]
+        acc[~vch] = 0.0
+        out[c0:c1] = acc
+    return out.reshape(q.shape)
+
+
+# ---------------------------------------------------------------------------
+# 浮点零交叉 / 浮点周期 / 浮点 insert 计划
+# ---------------------------------------------------------------------------
+def fractional_zero_crossings(x, scale=None):
+    """与 v18.zero_crossings 同样的非零样本/符号变化筛选，位置做线性亚样本插值。
+
+    返回 (z, up, near)：z 是浮点零交叉位置（相邻异号非零样本之间线性插值到零）。
+    """
+    x = np.asarray(x, dtype=np.float64)
+    if x.size == 0:
+        return np.empty(0), np.empty(0, dtype=bool), np.empty(0, dtype=bool)
+    if scale is None:
+        scale = float(np.max(np.abs(x)))
+    if scale == 0.0:
+        return np.empty(0), np.empty(0, dtype=bool), np.empty(0, dtype=bool)
+    nz = np.flatnonzero(np.abs(x) > scale * 1e-12)
+    if nz.size < 2:
+        return np.empty(0), np.empty(0, dtype=bool), np.empty(0, dtype=bool)
+    pos = x[nz] > 0.0
+    ch = np.flatnonzero(pos[1:] != pos[:-1])
+    if ch.size == 0:
+        return np.empty(0), np.empty(0, dtype=bool), np.empty(0, dtype=bool)
+    i0 = nz[ch]
+    i1 = nz[ch + 1]
+    x0 = x[i0]
+    x1 = x[i1]
+    frac = x0 / (x0 - x1)  # 异号：分母非零，frac∈(0,1)
+    z = i0.astype(np.float64) + frac * (i1 - i0).astype(np.float64)
+    up = pos[ch + 1].copy()
+    return z, up, (i1 - i0) > 1
+
+
+def plan_events_frac_v2(x, target_frames, dither_seed=None, profile=None,
+                        quiet_mask=None):
+    """V2-frac 原型：左声道浮点零交叉/浮点周期/浮点累计误差的 insert 计划。
+
+    只支持 T >= N（T==N identity；T<N 返回 kind="unsupported_delete"）。
+    静音平台处理沿用 V1：长 quiet 平台切活动岛，平台处补整数个零样本。
+    返回 dict；kind ∈ {identity, silence_all, fallback_endpoint,
+    unsupported_delete, insert}。
+    """
+    x = np.asarray(x, dtype=np.float64)
+    if x.ndim != 1:
+        raise ValueError("plan_events_frac_v2 expects 1-D signal")
+    N = int(x.size)
+    T = int(target_frames)
+    if N < 1 or T < 1:
+        raise ValueError("x and target_frames must be non-empty")
+    rule = v1.V1_TRIGGER_RULE
+    seed = v1.V1_DITHER_SEED if dither_seed is None else int(dither_seed)
+    if profile is None:
+        dither_mode = v1.V1_DITHER_MODE
+        dither_amplitude = v1.V1_DITHER_AMPLITUDE
+    else:
+        cfg = v1._profile_settings(profile)
+        dither_mode = cfg["dither_mode"]
+        dither_amplitude = cfg["dither_amplitude_frames"]
+    plan = {
+        "N": N, "T": T, "ratio": T / float(N),
+        "trigger_rule": rule, "dither_mode": dither_mode, "dither_seed": seed,
+        "dither_amplitude_frames": dither_amplitude,
+        "zero_crossing": "linear_subsample_interp",
+        "periods_are_float": True,
+        "silence_gap_count": 0,
+    }
+    if T == N:
+        plan.update(kind="identity", natural_len=float(N))
+        return plan
+    if T < N:
+        plan.update(kind="unsupported_delete", natural_len=float(N))
+        return plan
+    scale = float(np.max(np.abs(x)))
+    if scale == 0.0:
+        plan.update(kind="silence_all", natural_len=float(N))
+        return plan
+    quiet = np.abs(x) <= scale * v1.V1_SILENCE_REL
+    if quiet_mask is not None:
+        quiet = np.asarray(quiet_mask, dtype=bool)
+        if quiet.ndim != 1 or quiet.size != N:
+            raise ValueError("quiet_mask must be a 1-D bool array matching x")
+    x_clean = np.where(quiet, 0.0, x)
+    z, upfull, near1 = fractional_zero_crossings(x_clean, scale)
+    if z.size < 4:
+        plan.update(kind="fallback_endpoint", natural_len=float(N))
+        return plan
+    all_periods = z[2:] - z[:-2]
+    typical_period = float(np.median(all_periods))
+    gap_min = max(4, int(math.ceil(typical_period)))
+    gap_starts, gap_ends = v1._quiet_runs_at_least(quiet, gap_min)
+    ng = int(gap_starts.size)
+    plan["silence_gap_count"] = ng
+    plan["typical_period"] = typical_period
+    plan["silence_gap_min_samples"] = int(gap_min)
+    plan["near_gap_zero_crossings"] = int(np.count_nonzero(near1))
+    if ng:
+        a_list, e_list, r_list = [], [], []
+        regions = []
+        pos = 0
+        for gs, ge in zip(gap_starts.tolist(), gap_ends.tolist()):
+            if gs > pos:
+                regions.append((pos, gs))
+            pos = ge
+        if pos < N:
+            regions.append((pos, N))
+        for rs, re_ in regions:
+            if re_ - rs < 2:
+                continue
+            seg = x_clean[rs:re_]
+            sc = float(np.max(np.abs(seg))) if seg.size else 0.0
+            if sc == 0.0:
+                continue
+            zl, upl, _ = fractional_zero_crossings(seg, sc)
+            if zl.size < 4:
+                continue
+            al = rs + zl[:-2]
+            el = rs + zl[2:]
+            a_list.append(al)
+            e_list.append(el)
+            r_list.append(upl[:-2])
+        if not a_list:
+            plan.update(kind="fallback_endpoint", natural_len=float(N))
+            return plan
+        anchors = np.concatenate(a_list).astype(np.float64)
+        ends = np.concatenate(e_list).astype(np.float64)
+        rising = np.concatenate(r_list)
+    else:
+        anchors = z[:-2].astype(np.float64)
+        ends = z[2:].astype(np.float64)
+        rising = upfull[:-2].copy()
+    periods = (ends - anchors).astype(np.float64)
+    m = int(anchors.size)
+    plan["rising_anchor"] = rising
+    if dither_mode == "uniform" and dither_amplitude != 0.0:
+        rng = np.random.Generator(np.random.PCG64(int(seed)))
+        dither = rng.uniform(-abs(dither_amplitude), abs(dither_amplitude), size=m)
+    else:
+        dither = np.zeros(m, dtype=np.float64)
+    plan["dither_frames"] = dither
+
+    gap_zero = np.zeros(ng, dtype=np.int64)
+    a_list_py = anchors.tolist()
+    p_list_py = periods.tolist()
+    d_list_py = dither.tolist()
+    gs_py = gap_starts.tolist()
+    ge_py = gap_ends.tolist()
+    T_over_N = T / float(N)
+    td_over_N = (T - N) / float(N)
+    counts_py = []
+    extra = 0.0          # 已插入的额外输出帧数（浮点：副本 p 之和 + 整数补零）
+    inserted = 0.0       # 仅副本 p 之和
+    gi = 0
+    for a, p, d in zip(a_list_py, p_list_py, d_list_py):
+        while gi < ng and gs_py[gi] < a:
+            e_gap = ge_py[gi]
+            err_end = td_over_N * e_gap - extra
+            if err_end > 0.0:
+                zc = int(math.ceil(err_end))
+                gap_zero[gi] = zc
+                extra += float(zc)
+            gi += 1
+        err = T_over_N * a - a - extra + d
+        k = 0
+        if rule == "zero_sign":
+            while err > 0.0:
+                k += 1
+                extra += p
+                inserted += p
+                err -= p
+        else:
+            while 2.0 * err > p:
+                k += 1
+                extra += p
+                inserted += p
+                err -= p
+        counts_py.append(k)
+    while gi < ng:
+        e_gap = ge_py[gi]
+        err_end = td_over_N * e_gap - extra
+        if err_end > 0.0:
+            zc = int(math.ceil(err_end))
+            gap_zero[gi] = zc
+            extra += float(zc)
+        gi += 1
+    counts = np.asarray(counts_py, dtype=np.int32)
+    raw_zero = int(gap_zero.sum())
+    plan.update(
+        kind="insert", anchors=anchors, ends=ends, periods=periods,
+        counts=counts, inserted=float(inserted), gap_zero_insert=gap_zero,
+        gap_starts=gap_starts.astype(np.int64),
+        gap_ends=gap_ends.astype(np.int64),
+        raw_zero_inserted=raw_zero,
+        natural_len=float(N + inserted + raw_zero),
+    )
+    return plan
+
+
+# ---------------------------------------------------------------------------
+# 浮点源时间映射 q[n] + 可选副本接缝升余弦淡化
+# ---------------------------------------------------------------------------
+def _build_mapping(plan, fade_enabled=None):
+    """把浮点 insert 计划展开为 q[n]（NaN=补零）与淡化记录列表。
+
+    返回 (q, fades)；fades 元素 (n0, F, p, next_pos)。
+    """
+    if fade_enabled is None:
+        fade_enabled = V2_FRAC_FADE
+    N = int(plan["N"])
+    T = int(plan["T"])
+    anchors = plan["anchors"]
+    periods = plan["periods"]
+    counts = plan["counts"]
+    gap_zero = plan["gap_zero_insert"]
+    gap_starts = plan["gap_starts"]
+    events = []
+    for i in np.flatnonzero(counts).tolist():
+        events.append((float(anchors[i]), 1, float(periods[i]),
+                       int(counts[i])))
+    for gi in np.flatnonzero(gap_zero).tolist():
+        events.append((float(gap_starts[gi]), 0, 0.0, int(gap_zero[gi])))
+    events.sort(key=lambda e: (e[0], e[1]))
+
+    q = np.full(T, np.nan, dtype=np.float64)
+    out_pos = 0.0
+    src_pos = 0.0
+    fades = []
+    ne = len(events)
+
+    def _fill_nat(o0, s0, length):
+        o1 = o0 + length
+        n0 = int(math.ceil(o0))
+        n1 = min(T, int(math.ceil(o1)))
+        if n1 > n0:
+            n = np.arange(n0, n1, dtype=np.float64)
+            q[n0:n1] = n - (o0 - s0)
+        return o1
+
+    for idx, (pos, kind, p, count) in enumerate(events):
+        if pos > src_pos:
+            out_pos = _fill_nat(out_pos, src_pos, pos - src_pos)
+        src_pos = pos
+        if kind == 0:
+            out_pos += float(count)  # 纯补零：q 保持 NaN
+            continue
+        next_pos = events[idx + 1][0] if idx + 1 < ne else float(N)
+        for j in range(count):
+            o0 = out_pos
+            o1 = o0 + p
+            n0 = int(math.ceil(o0))
+            n1 = min(T, int(math.ceil(o1)))
+            if n1 > n0:
+                n = np.arange(n0, n1, dtype=np.float64)
+                q[n0:n1] = pos + (n - o0)
+            out_pos = o1
+            if fade_enabled:
+                F = max(1, int(round(p / 4.0)))
+                if F >= 2:
+                    fn = pos + p if j < count - 1 else next_pos
+                    fades.append((n0, F, p, fn))
+    if src_pos < N:
+        out_pos = _fill_nat(out_pos, src_pos, float(N) - src_pos)
+    return q, fades
+
+
+def _render_channels(channels, q, fades, taps=None, phases=None, beta=None):
+    """同一份 q 读取各声道；按 fades 做（always-on）互补升余弦淡化。"""
+    ys = []
+    valid = np.isfinite(q)
+    q_safe = np.where(valid, q, 0.0)
+    n = len(channels[0])
+    for ch in channels:
+        y = interpolate_fractional(ch, q_safe, taps=taps, phases=phases,
+                                   beta=beta)
+        if not valid.all():
+            y = np.where(valid, y, 0.0)
+        ys.append(y)
+    stats = {"fades_applied": 0, "fade_frames": 0, "fades_skipped": 0}
+    if fades:
+        T = q.size
+        qcs = []
+        wins = []
+        meta = []
+        for (n0, F, p, next_pos) in fades:
+            if n0 >= T or n0 < 0:
+                stats["fades_skipped"] += 1
+                continue
+            F_eff = min(int(F), T - n0)
+            if F_eff < 2:
+                stats["fades_skipped"] += 1
+                continue
+            seg = q[n0:n0 + F_eff]
+            qa_ok = (np.isfinite(seg) & (seg < next_pos) & (seg + p <= n - 1))
+            # 取开头连续可用的前缀
+            bad = np.flatnonzero(~qa_ok)
+            if bad.size:
+                F_eff = int(bad[0])
+            if F_eff < 2:
+                stats["fades_skipped"] += 1
+                continue
+            seg = seg[:F_eff]
+            qcs.append(seg + p)
+            wins.append(0.5 * (1.0 - np.cos(
+                math.pi * np.arange(F_eff, dtype=np.float64)
+                / float(F_eff - 1))))
+            meta.append((n0, F_eff))
+            stats["fades_applied"] += 1
+            stats["fade_frames"] += F_eff
+        if qcs:
+            # 批量读取所有淡化段的“前段延续”，避免每次 fps 很小的窗口单独调用。
+            qc_all = np.concatenate(qcs)
+            pos = 0
+            for ci, ch in enumerate(channels):
+                cont = interpolate_fractional(ch, qc_all, taps=taps,
+                                              phases=phases, beta=beta)
+                y = ys[ci]
+                pos = 0
+                for (n0, F_eff), w_in in zip(meta, wins):
+                    y[n0:n0 + F_eff] = ((1.0 - w_in) * cont[pos:pos + F_eff]
+                                        + w_in * y[n0:n0 + F_eff].copy())
+                    pos += F_eff
+    return ys, stats
+
+
+# ---------------------------------------------------------------------------
+# 单带入口与 V20 管线
+# ---------------------------------------------------------------------------
+def _quiet_mask(x):
+    scale = float(np.max(np.abs(x))) if x.size else 0.0
+    if scale <= 0.0:
+        return np.ones(x.size, dtype=bool)
+    return np.abs(x) <= scale * v1.V1_SILENCE_REL
+
+
+def stretch_band_v2_frac_joint(x, fs, target_frames, lo_hz, hi_hz,
+                               fade=None, taps=None, phases=None, beta=None):
+    """V2-frac 单带入口（v19.stretch_band_v19_joint 的替代，原型）。
+
+    nc=1/2；T>N 走浮点 insert；T<N / 左全静音回退原 V2（整数）。
+    """
+    # fs/lo_hz/hi_hz 只为签名兼容（事件计划只用样点与累计时长；回退 V2 时需要 fs）。
+    x = np.asarray(x, dtype=np.float64)
+    if x.ndim == 1:
+        x = x[:, None]
+    if x.ndim != 2:
+        raise ValueError("stretch_band_v2_frac_joint expects 2-D (N,C)")
+    N, nc = x.shape
+    T = int(target_frames)
+    if nc not in (1, 2):
+        raise ValueError("V2-frac supports 1 or 2 channels, got %d" % (nc,))
+    if T == N:
+        _add_stats(bands_total=1, bands_identity=1)
+        return x.copy()
+    if T < N:
+        _add_stats(bands_total=1, bands_fallback_v2=1)
+        return v2.stretch_band_v2_joint(x, fs, T, lo_hz, hi_hz)
+    L = np.ascontiguousarray(x[:, 0], dtype=np.float64)
+    R = (np.ascontiguousarray(x[:, 1], dtype=np.float64) if nc == 2 else None)
+    if not np.any(L != 0.0):
+        if nc == 1 or not np.any(R != 0.0):
+            _add_stats(bands_total=1, bands_all_zero=1)
+            return np.zeros((T, nc), dtype=np.float64)
+        # 左全静音、右有声：回退原 V2 的 V1 逐声道 fallback
+        _add_stats(bands_total=1, bands_fallback_v2=1)
+        return v2.stretch_band_v2_joint(x, fs, T, lo_hz, hi_hz)
+    quiet_mask = None
+    if nc == 2:
+        quiet_mask = _quiet_mask(L) & _quiet_mask(R)
+    plan = plan_events_frac_v2(L, T, dither_seed=v1.V1_DITHER_SEED,
+                               profile=None, quiet_mask=quiet_mask)
+    kind = plan["kind"]
+    if kind == "identity":
+        _add_stats(bands_total=1, bands_identity=1)
+        return x.copy()
+    if kind == "fallback_endpoint":
+        _add_stats(bands_total=1, bands_fallback_endpoint=1)
+        if nc == 1:
+            return v1._endpoint_fit(L, T)[:, None]
+        return np.stack([v1._endpoint_fit(L, T), v1._endpoint_fit(R, T)], axis=1)
+    if kind != "insert":
+        _add_stats(bands_total=1, bands_fallback_v2=1)
+        return v2.stretch_band_v2_joint(x, fs, T, lo_hz, hi_hz)
+
+    q, fades = _build_mapping(plan, fade_enabled=fade)
+    channels = [L] if nc == 1 else [L, R]
+    ys, fst = _render_channels(channels, q, fades, taps=taps, phases=phases,
+                               beta=beta)
+    _add_stats(
+        bands_total=1, bands_frac_insert=1,
+        anchors_total=int(plan["anchors"].size),
+        insert_events=int(np.count_nonzero(plan["counts"])),
+        inserted_cycles=int(plan["counts"].sum()),
+        inserted_frames=float(plan["inserted"]),
+        gap_zero_frames=int(plan["raw_zero_inserted"]),
+        max_period=float(plan["periods"].max()) if plan["periods"].size else 0.0,
+        **fst,
+    )
+    if nc == 1:
+        return ys[0][:, None]
+    return np.stack(ys, axis=1)
+
+
+@contextmanager
+def _frac_core(profile="standard"):
+    """临时把 v19 单带入口换成 V2-frac，并套用 V1 的分档/核心目标表。"""
+    v1._profile_settings(profile)
+    orig_joint = v19.stretch_band_v19_joint
+    orig_std = v20.V20_CORE_BAND_TARGET_FS
+    orig_fast = v20.V20_FAST_BAND_TARGET_FS
+    orig_ratio = v1.V1_CORE_ADMISSION_RATIO
+    orig_mode = v1.V1_DITHER_MODE
+    orig_amp = v1.V1_DITHER_AMPLITUDE
+    v19.stretch_band_v19_joint = stretch_band_v2_frac_joint
+    v20.V20_CORE_BAND_TARGET_FS = v1.V1_STD_TARGET_FS
+    v20.V20_FAST_BAND_TARGET_FS = v1.V1_FAST_TARGET_FS
+    if profile == "fast":
+        v1.V1_CORE_ADMISSION_RATIO = v1.V1_FAST_CORE_ADMISSION_RATIO
+        v1.V1_DITHER_MODE = v1.V1_FAST_DITHER_MODE
+        v1.V1_DITHER_AMPLITUDE = v1.V1_FAST_DITHER_AMPLITUDE
+    try:
+        yield
+    finally:
+        v19.stretch_band_v19_joint = orig_joint
+        v20.V20_CORE_BAND_TARGET_FS = orig_std
+        v20.V20_FAST_BAND_TARGET_FS = orig_fast
+        v1.V1_CORE_ADMISSION_RATIO = orig_ratio
+        v1.V1_DITHER_MODE = orig_mode
+        v1.V1_DITHER_AMPLITUDE = orig_amp
+
+
+def stretch_signal_v2_frac_components(data, fs, target_frames, verbose=False,
+                                      workers=None, profile="standard",
+                                      stats_out=None):
+    """V2-frac 原型核心：复用 V20 分带/cleanup/增益/RMS/后 EQ。"""
+    if workers is None:
+        workers = v1.V1_WORKERS
+    v1._profile_settings(profile)
+    with _collect_stats():
+        with _frac_core(profile):
+            hi, lo = v20.stretch_signal_v20_components(
+                data, fs, target_frames, verbose=verbose,
+                workers=int(workers), profile=profile, shared_zone_acc=True)
+        if stats_out is not None:
+            stats_out.update(get_stats())
+    return hi, lo
+
+
+def process_wav(input_path, output_path, ratio=1.2, pitch_semitones=0.0,
+                verbose=True, output_format="flac", profile="standard"):
+    """整文件入口：只把每带事件核心换成 V2-frac 原型。"""
+    effective = v1._profile_settings(profile)
+    with _collect_stats():
+        with _frac_core(profile):
+            info = v20.process_wav(
+                input_path, output_path, ratio=ratio,
+                pitch_semitones=pitch_semitones, verbose=verbose,
+                output_format=output_format, profile=profile,
+                shared_zone_acc=True, stream_output=True)
+        stats = get_stats()
+    info = dict(info)
+    info["version"] = "V2-frac-proto"
+    info["algorithm_label"] = "V2-frac prototype (local)"
+    info["device"] = "cpu_v2_frac"
+    info["event_core"] = "v2_frac"
+    info["stereo_mode"] = "per_band_left_fractional_plan_shared_by_right"
+    info["stereo_linked"] = True
+    info["inserted_cycle_scaled"] = False
+    info["post_delete_neighbor_resampled"] = False
+    info["trigger_rule"] = v1.V1_TRIGGER_RULE
+    info["profile"] = profile
+    info["core_admission_ratio"] = effective["core_admission_ratio"]
+    info["dither_mode"] = effective["dither_mode"]
+    info["dither_seed"] = v1.V1_DITHER_SEED
+    info["dither_amplitude_frames"] = effective["dither_amplitude_frames"]
+    info["quiet_mask_mode"] = "quietL_and_quietR"
+    info["zero_crossing"] = "linear_subsample_interp"
+    info["periods_are_float"] = True
+    info["fractional_delay"] = (
+        "kaiser_windowed_sinc_polyphase taps=%d phases=%d beta=%.3f"
+        % (V2_FRAC_TAPS, V2_FRAC_PHASES, V2_FRAC_KAISER_BETA))
+    info["fade_mode"] = ("always_cosine_round_p_over_4"
+                         if V2_FRAC_FADE else "off")
+    info["seam_closure_check"] = "not_implemented"
+    info["delete_frac_supported"] = False
+    info["v2_frac_stats"] = dict(stats)
+    return info
