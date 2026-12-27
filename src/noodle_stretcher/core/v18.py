@@ -1679,8 +1679,11 @@ def _v18_chunk_spans(data, fs_int, ratio, pitch_semitones):
     return spans, records, int(length), int(overlap)
 
 
-def _render_full_array(data, fs_int, ratio, pitch_semitones, verbose=False):
+def _render_full_array(data, fs_int, ratio, pitch_semitones, verbose=False,
+                       out_dtype=np.float32):
     """把一段输入完整渲染成保持音高的时长倍率输出；不含峰值归一/写文件。"""
+    out_dtype = np.dtype(out_dtype)
+    work_dtype = np.float16 if out_dtype == np.float16 else np.float32
     n = int(data.shape[0])
     nc = int(data.shape[1])
     plan = v17.plan_controls(n, fs_int, ratio, pitch_semitones)
@@ -1699,15 +1702,18 @@ def _render_full_array(data, fs_int, ratio, pitch_semitones, verbose=False):
         else:
             high_core = low_core = None
     if plan.needs_pitch_resample:
-        high_core = np.asarray(high_core, dtype=np.float32)
-        low_core = np.asarray(low_core, dtype=np.float32)
+        high_core = np.asarray(high_core, dtype=work_dtype)
+        low_core = np.asarray(low_core, dtype=work_dtype)
         high_out = v17._resample_bandlimited_to_frames(high_core, plan.frames_out, axis=0)
         low_out = v17._resample_bandlimited_to_frames(low_core, plan.frames_out, axis=0)
         rms_in = np.sqrt(np.mean(data.astype(np.float32) ** 2, axis=0))
         rms_out = np.sqrt(np.mean(high_out.astype(np.float32) ** 2, axis=0))
         g = np.divide(rms_in, rms_out, out=np.ones(nc, dtype=np.float32),
                       where=rms_out > 0)
-        high_out = high_out * g
+        if work_dtype == np.float16:
+            high_out = (high_out.astype(np.float32) * g).astype(np.float16)
+        else:
+            high_out = high_out * g
         y_out = high_out + low_out
         del high_out, low_out
     else:
@@ -1718,7 +1724,7 @@ def _render_full_array(data, fs_int, ratio, pitch_semitones, verbose=False):
             y_out = data.copy()
     if y_out.shape[0] != plan.frames_out:
         raise RuntimeError("output frames mismatch")
-    return y_out.astype(np.float32, copy=False), plan
+    return y_out.astype(out_dtype, copy=False), plan
 
 
 def _process_wav_chunked(data, fs_int, input_fs, n_input, up,
@@ -1836,7 +1842,8 @@ def _process_wav_chunked(data, fs_int, input_fs, n_input, up,
 
 def _process_wav_chunked_stream(data, fs_int, input_fs, n_input, up,
                                 output_path, ratio, pitch_semitones,
-                                verbose, output_format):
+                                verbose, output_format,
+                                sample_dtype=np.float32):
     """V21第一阶段：与chunked相同的≈40s低响度剪口/0.2s交叠，输出写固定块 zstd spool。
 
     访问模式不变：按偏移回写重叠区、顺序读取扫描/编码；zstd spool 只做无损字节
@@ -1844,6 +1851,13 @@ def _process_wav_chunked_stream(data, fs_int, input_fs, n_input, up,
     压缩失败时由 spool 在块级回退为未压缩记录，输出不变。
     """
     N, nch = data.shape
+    storage_dtype = np.dtype(sample_dtype)
+    if storage_dtype == np.float16:
+        storage_code = "<f2"
+    elif storage_dtype == np.float32:
+        storage_code = "<f4"
+    else:
+        raise ValueError("sample_dtype must be float16 or float32")
     plan = v17.plan_controls(N, fs_int, ratio, pitch_semitones)
     M = int(plan.frames_out)
     spans, cut_records, length, overlap = _v18_chunk_spans(
@@ -1858,7 +1872,7 @@ def _process_wav_chunked_stream(data, fs_int, input_fs, n_input, up,
                                     dir=str(Path(output_path).parent) if Path(output_path).parent.exists() else None)
     os.close(fd)
     spool = None
-    row_bytes = nch * 4
+    row_bytes = nch * storage_dtype.itemsize
     try:
         spool = zstd_spool.ChunkedZstdSpool(
             tmp_path, block_bytes=int(ZSTD_SPOOL_BLOCK_BYTES),
@@ -1872,7 +1886,7 @@ def _process_wav_chunked_stream(data, fs_int, input_fs, n_input, up,
             t0 = time.perf_counter()
             y, _ = _render_full_array(
                 data[start:end], fs_int, m / float(end - start),
-                pitch_semitones, verbose=False)
+                pitch_semitones, verbose=False, out_dtype=storage_dtype)
             if len(y) != m:
                 if len(y) > m:
                     y = y[:m]
@@ -1880,23 +1894,24 @@ def _process_wav_chunked_stream(data, fs_int, input_fs, n_input, up,
                     y = np.pad(y, ((0, m - len(y)), (0, 0)))
             if i == 0:
                 spool.write_at(a * row_bytes,
-                               np.ascontiguousarray(y, dtype="<f4").tobytes())
+                               np.ascontiguousarray(y, dtype=storage_code).tobytes())
             else:
                 ov = max(0, min(prev_end - a, m, len(y)))
                 if ov > 0:
                     old = np.frombuffer(
                         spool.read_at(a * row_bytes, ov * row_bytes),
-                        dtype="<f4").reshape(ov, nch).astype(np.float32)
+                        dtype=storage_code).reshape(ov, nch).astype(np.float32)
                     u = ((np.arange(ov, dtype=np.float32) + np.float32(1.0))
                          / np.float32(ov + 1.0))
                     w_out = np.cos(np.float32(0.5 * math.pi) * u)[:, None]
                     w_in = np.sin(np.float32(0.5 * math.pi) * u)[:, None]
                     yov = np.asarray(y[:ov], dtype=np.float32)
-                    blend = (old * w_out + yov * w_in).astype("<f4")
+                    blend = (old * w_out + yov * w_in).astype(storage_dtype)
+                    blend = np.ascontiguousarray(blend, dtype=storage_code)
                     spool.write_at(a * row_bytes, blend.tobytes())
                 if ov < m:
                     spool.write_at((a + ov) * row_bytes,
-                                   np.ascontiguousarray(y[ov:], dtype="<f4").tobytes())
+                                   np.ascontiguousarray(y[ov:], dtype=storage_code).tobytes())
             prev_end = b
             del y
             if verbose:
@@ -1913,7 +1928,7 @@ def _process_wav_chunked_stream(data, fs_int, input_fs, n_input, up,
         for pos in range(0, M, step_scan):
             n = min(step_scan, M - pos)
             buf = np.frombuffer(spool.read_at(pos * row_bytes, n * row_bytes),
-                                dtype="<f4")
+                                dtype=storage_code)
             pre = max(pre, float(np.max(np.abs(buf))))
         norm_gain = 1.0 / pre if pre > 1.0 else 1.0
         post = pre * norm_gain if pre > 1.0 else pre
@@ -1924,7 +1939,7 @@ def _process_wav_chunked_stream(data, fs_int, input_fs, n_input, up,
                     n = min(step_scan, M - pos)
                     blk = np.frombuffer(
                         spool.read_at(pos * row_bytes, n * row_bytes),
-                        dtype="<f4").reshape(n, nch)
+                        dtype=storage_code).reshape(n, nch).astype(np.float32)
                     out.write(blk * np.float32(norm_gain))
         else:
             from ..export.audio import PCMStreamEncoder
@@ -1933,7 +1948,7 @@ def _process_wav_chunked_stream(data, fs_int, input_fs, n_input, up,
                     n = min(step_scan, M - pos)
                     blk = np.frombuffer(
                         spool.read_at(pos * row_bytes, n * row_bytes),
-                        dtype="<f4").reshape(n, nch)
+                        dtype=storage_code).reshape(n, nch).astype(np.float32)
                     enc.write(blk * np.float32(norm_gain))
                 enc.finish()
         spool_stats = spool.stats()
@@ -1958,7 +1973,7 @@ def _process_wav_chunked_stream(data, fs_int, input_fs, n_input, up,
             "pre_normalize_peak": pre, "peak": post,
             "normalized_to_0dbfs": bool(pre > 1.0), "normalize_gain": norm_gain,
             "path": str(output_path), "output_format": output_format,
-            "audio_dtype": "float32",
+            "audio_dtype": "float16" if storage_dtype == np.float16 else "float32",
             "long_file_chunked": True, "streaming_output": True,
             "chunk_input_frames": int(length), "chunk_overlap_frames": int(overlap),
             "chunk_count": int(len(starts)),
@@ -1988,17 +2003,26 @@ def _process_wav_chunked_stream(data, fs_int, input_fs, n_input, up,
 
 
 def process_wav(input_path, output_path, ratio=1.2, pitch_semitones=0.0,
-                verbose=True, output_format="flac", stream_output=False):
+                verbose=True, output_format="flac", stream_output=False,
+                decode_dtype="float32", fp16_chain=False):
     """单线程 V18 入口：读文件 → 核心 V18 → 末端变调重采样 → 电平/峰值 → 写出。
 
     原型暂不接入旧 GPU 流水线/分段/UI；只支持 1–2 声道、output_format=flac/opus/aac。
     """
     if output_format not in ("flac", "opus", "aac"):
         raise ValueError("output_format must be flac/opus/aac")
+    if decode_dtype not in ("float32", "float16"):
+        raise ValueError("decode_dtype must be float32 or float16")
+    if fp16_chain:
+        decode_dtype = "float16"
+        # 旧 memmap 路径固定 f32；FP16 链的长文件统一走 zstd f16 spool。
+        stream_output = True
     probe = sf.info(str(input_path))
-    # Hybrid FP16: soundfile has no float16, so input is decoded/stays float32
-    # for the FFT stage; v19 casts each split band to float16 afterwards.
+    # soundfile 不支持直接 decode 成 float16：从 float32 解码后立即转 f16，
+    # ultrafast 的输入与后续音频缓冲保持 f16。
     input_data, fs_read = sf.read(str(input_path), always_2d=True, dtype="float32")
+    if decode_dtype == "float16":
+        input_data = input_data.astype(np.float16)
     n_input, nch = input_data.shape
     if n_input < 1:
         raise ValueError("输入音频为空")
@@ -2011,13 +2035,16 @@ def process_wav(input_path, output_path, ratio=1.2, pitch_semitones=0.0,
     if up:
         data, _gains_up = v17._upsample_input_to_48000(input_data, input_fs)
         fs_int = int(v17.INPUT_UPSAMPLE_TARGET_FS)
+        if fp16_chain and data.dtype != np.float16:
+            data = data.astype(np.float16)
     n = int(data.shape[0])
     chunk_len, chunk_overlap = _v18_chunk_plan(fs_int, ratio, pitch_semitones)
     if n > chunk_len + chunk_overlap:
         if stream_output:
             return _process_wav_chunked_stream(
                 data, fs_int, input_fs, n_input, up, output_path,
-                ratio, pitch_semitones, verbose, output_format)
+                ratio, pitch_semitones, verbose, output_format,
+                sample_dtype=(np.float16 if fp16_chain else np.float32))
         return _process_wav_chunked(
             data, fs_int, input_fs, n_input, up, output_path,
             ratio, pitch_semitones, verbose, output_format)
@@ -2056,11 +2083,16 @@ def process_wav(input_path, output_path, ratio=1.2, pitch_semitones=0.0,
             y_out = data.copy()
     if y_out.shape[0] != plan.frames_out:
         raise RuntimeError("output frames mismatch")
+    if fp16_chain:
+        y_out = np.asarray(y_out, dtype=np.float16)
     pre = float(np.max(np.abs(y_out))) if y_out.size else 0.0
     norm_gain = 1.0
     if pre > 1.0:
         norm_gain = 1.0 / pre
-        y_out *= norm_gain
+        if fp16_chain:
+            y_out = (y_out.astype(np.float32) * np.float32(norm_gain)).astype(np.float16)
+        else:
+            y_out *= norm_gain
     post = float(np.max(np.abs(y_out))) if y_out.size else 0.0
     # soundfile 只接受 float32/64/int16/32；仅在文件边界转 float32 写出 PCM24。
     y_write = y_out.astype(np.float32, copy=False)
@@ -2083,7 +2115,9 @@ def process_wav(input_path, output_path, ratio=1.2, pitch_semitones=0.0,
             "pre_normalize_peak": pre, "peak": post,
             "normalized_to_0dbfs": bool(pre > 1.0), "normalize_gain": norm_gain,
             "path": str(output_path), "output_format": output_format,
-            "audio_dtype": "hybrid_f32_fft_f16_band_f32_accum"}
+            "input_decode_dtype": decode_dtype,
+            "audio_dtype": ("float16_chain" if fp16_chain
+                            else "hybrid_f32_fft_f16_band_f32_accum")}
     if verbose:
         print("[v18] written %s frames=%d fs=%d peak=%.9f"
               % (output_path, plan.frames_out, fs_int, post), file=sys.stderr, flush=True)

@@ -8,7 +8,8 @@
 
 > **2026-12-28 更新说明**
 > - **V2-frac `fast` 档升级**：`--profile fast` 沿用 44 条活动带，准入提高到 **0.20**；周期改为 **1/4 样本网格（2 位小数、4 相位）**，fast 路径用整数 **q4** 坐标（`q4>>2` / `q4&3`），不再做浮点 floor/相位乘法；插值改为 **16-tap Kaiser（β=5.50）**；关闭接缝 fade；fast 的 insert 映射向量化；保留双向过零锚点与 `T<N` 浮点 delete。标准档的 0.16 / 1/16 网格 / 32 tap / 16 相位 / always fade 全部不变。
-> - 同机 40 s 标准测例（44.1 kHz、双声道、ratio 1.2）：旧 fast 31.21 s / 1.265 GB，新 fast **13.27 s / 1.279 GB**（wall −57.5%）；RMS 差 <0.00001 dB。旧 V1/V2/V3 的 fast 档仍是 0.16，不受此改动影响。
+> - 同机 40 s 标准测例（44.1 kHz、双声道、ratio 1.2）：旧 fast 31.21 s / 1.265 GB，新 fast **13.11 s / 1.242 GB**（wall −58.0%）；RMS 差 <0.00001 dB。旧 V1/V2/V3 的 fast 档仍是 0.16，不受此改动影响。
+> - **新增 `--profile ultrafast`（仅 V2-frac）**：U32 表 32 条活动带；准入 **0.24**，七区采样率增加 **2/3×fs**（48k 参考 32000 Hz）；输入解码后立即转 **FP16**，之后分带/插值/cleanup/累加/后 EQ 音频存储全程保持 FP16（FFT 与乘加内部用 f32/complex64 计算，结果回 f16；仅最终写文件转 f32）。cleanup 仍为 4 阶。test.wav（48 kHz、26.39 s、ratio 1.2）实测 **6.63 s / 0.869 GB**（fast 9.56 s、standard 37.69 s）；40 s 标准测例 9.79 s（fast 13.11 s、standard 52.97 s）；12 s 测例 2.83 s。
 > - 长文件外层分段改为 **标称 40 s、在 ±5 s 内按 10 ms hop 搜索 0.2 s 最低 RMS 细窗剪口、重叠 0.2 s**；搜索仍受 `V18_CHUNK_WORK_FRAMES` 工作帧预算约束。
 > - fast 的可调实验环境变量：`V2_FRAC_FAST_TAPS`、`V2_FRAC_FAST_BETA`、`V2_FRAC_FAST_FADE`、`V2_FRAC_FAST_FADE_DIVISOR`、`V2_FRAC_FAST_CLEANUP_ORDER`、`V20_FAST_WORKERS`；默认值即产品定义。
 

@@ -1,8 +1,11 @@
-"""V20：V19重建版累计误差/共享立体声核心；两种质量档位。
+"""V20：V19重建版累计误差/共享立体声核心；三种质量档位。
 
 profile="standard"（默认）：87活动带、半音中点边界、最快6区核心降采样；
 profile="fast"（低质量更快）：44活动带H46 merged表、同六区/抽帧/大区累计；
-两档各有自己的固定逐带增益与后EQ校准表。
+profile="ultrafast"（最快，仅 V2-frac 使用）：32活动带U32表、七区（含2/3×fs）、
+准入0.24、全链FP16存储；由 v2_frac 的 _frac_core 驱动，固定逐带增益改为动态校准。
+standard/fast 各有自己的固定逐带增益与后EQ校准表；ultrafast 用动态逐带增益并沿用
+fast 的后EQ表。
 
 频带设计（A4=440，十二平均律）：
 - 极低频支路：0–B1（B1=A0/A#0中点=28.3058Hz），线性插值，不设更低边界；
@@ -21,7 +24,7 @@ import os
 
 import numpy as np
 
-from . import v18, v19
+from . import v17, v18, v19
 from ..gpu import gpu2pipe
 
 
@@ -44,6 +47,8 @@ V20_BAND_EDGES = _make_band_edges()
 V20_WORKERS = int(os.environ.get("V20_WORKERS", "8"))
 V20_FAST_WORKERS = int(os.environ.get("V20_FAST_WORKERS", "8"))
 V20_FAST_CLEANUP_ORDER = int(os.environ.get("V2_FRAC_FAST_CLEANUP_ORDER", "4"))
+V20_ULTRA_WORKERS = int(os.environ.get("V20_ULTRA_WORKERS", "8"))
+V20_ULTRA_CLEANUP_ORDER = 4
 
 # 静态校准表：4个校准信号(test.wav、最终测试.wav、testau.wav、固定种子白噪声)
 # 在R1.038/pitch+1下测得的逐带增益(log平均)和中位响应反算的后EQ。
@@ -129,12 +134,65 @@ with np.load(_FAST_CAL_PATH) as _fcal:
     _fg = _fcal["posteq_gain_db"].astype(np.float64).copy()
 V20_FAST_POSTEQ_TABLE = np.column_stack([_ff, _fg])
 
+# ---- V2-frac ultrafast：32 活动带 + 7 大区（新增 2/3 fs）+ 0.24 准入 ----
+def _make_ultra_band_edges():
+    """U32 边表：<5120Hz 密度0.40；>=5120Hz 密度0.45；去掉24k Nyquist 边界接 inf。
+
+    48 kHz 与 44.1 kHz 下都是 32 条非空活动带（顶带 20480Hz–inf）。
+    """
+    low = v17.band_edges(48000.0, density_scale=0.40)
+    high = v17.band_edges(48000.0, density_scale=0.45)
+    i = next((k for k, x in enumerate(low) if abs(x - v17.H46_SPLIT_HZ) < 1e-7), None)
+    j = next((k for k, x in enumerate(high) if abs(x - v17.H46_SPLIT_HZ) < 1e-7), None)
+    if i is None or j is None:
+        raise RuntimeError("U32 band table split frequency mismatch")
+    merged = low[:i + 1] + high[j + 1:]
+    # merged 末尾是 24k Nyquist；丢掉它接 inf，得到 32 条非空活动带。
+    return [0.0] + [float(x) for x in merged[1:-1]] + [float("inf")]
+
+
+V20_ULTRA_BAND_EDGES = _make_ultra_band_edges()
+V20_ULTRA_RATE_NUMERATORS = (8000, 9600, 12000, 16000, 24000, 32000, 48000)
+
+
+def _make_ultra_band_target_fs(edges=None, admission_ratio=0.24, fs=48000):
+    if edges is None:
+        edges = V20_ULTRA_BAND_EDGES
+    scale = float(fs) / 48000.0
+    rates = tuple(int(round(r * scale)) for r in V20_ULTRA_RATE_NUMERATORS)
+    out = []
+    for k in range(1, len(edges) - 1):
+        hi = float(edges[k + 1])
+        rate = rates[-1]
+        for cand in rates[:-1]:
+            if hi <= float(admission_ratio) * cand:
+                rate = cand
+                break
+        out.append(rate)
+    return np.asarray(out, dtype=np.int32)
+
+
+V20_ULTRA_BAND_TARGET_FS = _make_ultra_band_target_fs()
+
 
 def stretch_signal_v20_components(data, fs, target_frames, verbose=False,
                                   workers=None, profile="standard",
                                   shared_zone_acc=False):
     if workers is None:
-        workers = V20_FAST_WORKERS if profile == "fast" else V20_WORKERS
+        if profile == "fast":
+            workers = V20_FAST_WORKERS
+        elif profile == "ultrafast":
+            workers = V20_ULTRA_WORKERS
+        else:
+            workers = V20_WORKERS
+    if profile == "ultrafast":
+        return v19.stretch_signal_v19_components(
+            data, fs, target_frames, verbose=verbose,
+            edges=V20_ULTRA_BAND_EDGES,
+            workers=int(workers), band_target_fs=V20_ULTRA_BAND_TARGET_FS,
+            fixed_gains=None, posteq_table=V20_FAST_POSTEQ_TABLE,
+            downsample_core=True, shared_zone_acc=bool(shared_zone_acc),
+            cleanup_order=int(V20_ULTRA_CLEANUP_ORDER), fp16_chain=True)
     if profile == "fast":
         return v19.stretch_signal_v19_components(
             data, fs, target_frames, verbose=verbose,
@@ -173,10 +231,12 @@ def process_wav(input_path, output_path, ratio=1.038, pitch_semitones=0.0,
 
     v18.stretch_signal_v18_components = _stretch_for_profile
     try:
+        dtype_kw = ({"decode_dtype": "float16", "fp16_chain": True}
+                    if profile == "ultrafast" else {})
         return v18.process_wav(input_path, output_path, ratio=ratio,
                                pitch_semitones=pitch_semitones, verbose=verbose,
                                output_format=output_format,
-                               stream_output=bool(stream_output))
+                               stream_output=bool(stream_output), **dtype_kw)
     finally:
         v18.stretch_signal_v18_components = orig
 

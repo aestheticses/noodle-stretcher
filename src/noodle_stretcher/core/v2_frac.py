@@ -35,6 +35,10 @@
 - fast 档为独立产品参数：44 带、准入 0.20、1/4 样本网格（2 位小数/4 相位）、
   16 tap（重新标定 β）、整数 q4 坐标（q4>>2 与 q4&3）、fast 专属 fade 与
   cleanup。标准档的以上默认全部不变。
+- ultrafast 档为独立试验档（仅 v2frac）：32 条活动带（U32 表）、准入 0.24、七区
+  （新增 2/3×fs 大区）、输入解码即转 FP16 且后续音频缓冲保持 FP16（FFT/乘加内部用
+  f32/complex64 计算，结果回 f16）；cleanup 仍为 4 阶，其余继承 fast。逐带增益用
+  动态校准，后 EQ 沿用 fast 表。standard/fast 的参数与 dtype 行为全部保持不变。
 - 需要整数输出长度 T：natural_len 是浮点，超出部分按 T 截断、不足部分补零。
 """
 from __future__ import annotations
@@ -72,6 +76,8 @@ V2_FRAC_FAST_PHASES = 4
 V2_FRAC_FAST_BETA = float(os.environ.get("V2_FRAC_FAST_BETA", "5.5"))
 # 自然周期/零交叉量化到 1/4 个原采样：2 位小数、4 相位。
 V2_FRAC_FAST_PERIOD_DENOM = 4
+# ultrafast：32 带 U32 表、准入 0.24、新增 2/3×fs 大区、输入及后续音频存储 FP16。
+V2_FRAC_ULTRA_ADMISSION_RATIO = 0.24
 # fast 默认关闭副本/删除接缝 fade；可用环境变量做 A/B（1=开）。
 V2_FRAC_FAST_FADE = os.environ.get("V2_FRAC_FAST_FADE", "0") == "1"
 V2_FRAC_FAST_FADE_DIVISOR = int(
@@ -93,9 +99,9 @@ def _frac_params(profile=None):
             "fade_divisor": 4,
             "q4": False,
         }
-    if profile == "fast":
+    if profile in ("fast", "ultrafast"):
         return {
-            "profile": "fast",
+            "profile": profile,
             "taps": int(V2_FRAC_FAST_TAPS),
             "phases": int(V2_FRAC_FAST_PHASES),
             "beta": float(V2_FRAC_FAST_BETA),
@@ -477,6 +483,9 @@ def plan_events_frac_v2(x, target_frames, dither_seed=None, profile=None,
     if profile is None:
         dither_mode = v1.V1_DITHER_MODE
         dither_amplitude = v1.V1_DITHER_AMPLITUDE
+    elif profile == "ultrafast":
+        dither_mode = v1.V1_FAST_DITHER_MODE
+        dither_amplitude = v1.V1_FAST_DITHER_AMPLITUDE
     else:
         cfg = v1._profile_settings(profile)
         dither_mode = cfg["dither_mode"]
@@ -1363,10 +1372,14 @@ def stretch_band_v2_frac_joint(x, fs, target_frames, lo_hz, hi_hz,
 @contextmanager
 def _frac_core(profile="standard", fs=v1.V1_REFERENCE_FS):
     """临时把 v19 单带入口换成 V2-frac，并套用随输入 fs 联动的目标表。"""
-    v1._profile_settings(profile)
+    if profile not in ("standard", "fast", "ultrafast"):
+        raise ValueError("unknown V1 profile: %r" % (profile,))
+    if profile != "ultrafast":
+        v1._profile_settings(profile)
     orig_joint = v19.stretch_band_v19_joint
     orig_std = v20.V20_CORE_BAND_TARGET_FS
     orig_fast = v20.V20_FAST_BAND_TARGET_FS
+    orig_ultra = getattr(v20, "V20_ULTRA_BAND_TARGET_FS", None)
     orig_ratio = v1.V1_CORE_ADMISSION_RATIO
     orig_mode = v1.V1_DITHER_MODE
     orig_amp = v1.V1_DITHER_AMPLITUDE
@@ -1375,6 +1388,11 @@ def _frac_core(profile="standard", fs=v1.V1_REFERENCE_FS):
     fast_targets = v1.make_core_target_fs(
         v20.V20_FAST_BAND_EDGES,
         admission_ratio=V2_FRAC_FAST_ADMISSION_RATIO, fs=fs)
+    ultra_targets = None
+    if profile == "ultrafast":
+        ultra_targets = v20._make_ultra_band_target_fs(
+            v20.V20_ULTRA_BAND_EDGES,
+            admission_ratio=V2_FRAC_ULTRA_ADMISSION_RATIO, fs=fs)
 
     def _profile_joint(x, fs_, target_frames, lo_hz, hi_hz):
         # 动态解析模块名：测试里 monkeypatch stretch_band_v2_frac_joint 仍生效。
@@ -1384,8 +1402,14 @@ def _frac_core(profile="standard", fs=v1.V1_REFERENCE_FS):
     v19.stretch_band_v19_joint = _profile_joint
     v20.V20_CORE_BAND_TARGET_FS = std_targets
     v20.V20_FAST_BAND_TARGET_FS = fast_targets
+    if ultra_targets is not None:
+        v20.V20_ULTRA_BAND_TARGET_FS = ultra_targets
     if profile == "fast":
         v1.V1_CORE_ADMISSION_RATIO = V2_FRAC_FAST_ADMISSION_RATIO
+        v1.V1_DITHER_MODE = v1.V1_FAST_DITHER_MODE
+        v1.V1_DITHER_AMPLITUDE = v1.V1_FAST_DITHER_AMPLITUDE
+    elif profile == "ultrafast":
+        v1.V1_CORE_ADMISSION_RATIO = V2_FRAC_ULTRA_ADMISSION_RATIO
         v1.V1_DITHER_MODE = v1.V1_FAST_DITHER_MODE
         v1.V1_DITHER_AMPLITUDE = v1.V1_FAST_DITHER_AMPLITUDE
     try:
@@ -1394,6 +1418,8 @@ def _frac_core(profile="standard", fs=v1.V1_REFERENCE_FS):
         v19.stretch_band_v19_joint = orig_joint
         v20.V20_CORE_BAND_TARGET_FS = orig_std
         v20.V20_FAST_BAND_TARGET_FS = orig_fast
+        if orig_ultra is not None:
+            v20.V20_ULTRA_BAND_TARGET_FS = orig_ultra
         v1.V1_CORE_ADMISSION_RATIO = orig_ratio
         v1.V1_DITHER_MODE = orig_mode
         v1.V1_DITHER_AMPLITUDE = orig_amp
@@ -1404,9 +1430,12 @@ def stretch_signal_v2_frac_components(data, fs, target_frames, verbose=False,
                                       stats_out=None):
     """V2-frac 标准核心：复用 V20 分带/cleanup/增益/RMS/后 EQ。"""
     if workers is None:
-        workers = v1.V1_WORKERS
-    v1._profile_settings(profile)
-    data = np.ascontiguousarray(data, dtype=np.float32)
+        workers = (v20.V20_ULTRA_WORKERS if profile == "ultrafast"
+                   else v1.V1_WORKERS)
+    if profile != "ultrafast":
+        v1._profile_settings(profile)
+    data = np.ascontiguousarray(
+        data, dtype=np.float16 if profile == "ultrafast" else np.float32)
     with _collect_stats():
         with _frac_core(profile, fs=fs):
             hi, lo = v20.stretch_signal_v20_components(
@@ -1420,7 +1449,15 @@ def stretch_signal_v2_frac_components(data, fs, target_frames, verbose=False,
 def process_wav(input_path, output_path, ratio=1.2, pitch_semitones=0.0,
                 verbose=True, output_format="flac", profile="standard"):
     """V2-frac 整文件入口（标准线路）：每带事件核心用浮点周期 + 分数延迟。"""
-    effective = v1._profile_settings(profile)
+    if profile == "ultrafast":
+        effective = {
+            "profile": "ultrafast",
+            "core_admission_ratio": V2_FRAC_ULTRA_ADMISSION_RATIO,
+            "dither_mode": v1.V1_FAST_DITHER_MODE,
+            "dither_amplitude_frames": v1.V1_FAST_DITHER_AMPLITUDE,
+        }
+    else:
+        effective = v1._profile_settings(profile)
     params = _frac_params(profile)
     fs = v1._input_working_fs(input_path, pitch_semitones)
     with _collect_stats():
@@ -1433,7 +1470,11 @@ def process_wav(input_path, output_path, ratio=1.2, pitch_semitones=0.0,
         stats = get_stats()
     info = dict(info)
     info["version"] = "V2-frac"
-    if profile == "fast":
+    if profile == "ultrafast":
+        info["algorithm_label"] = (
+            "V2-frac ultrafast (32 bands, FP16 chain, admission 0.24, "
+            "2/3-fs zone)")
+    elif profile == "fast":
         info["algorithm_label"] = (
             "V2-frac fast (44 bands, 1/4 period, q4 integer coords)")
     else:
@@ -1447,8 +1488,9 @@ def process_wav(input_path, output_path, ratio=1.2, pitch_semitones=0.0,
     info["trigger_rule"] = v1.V1_TRIGGER_RULE
     info["profile"] = profile
     info["core_admission_ratio"] = (
-        V2_FRAC_FAST_ADMISSION_RATIO if profile == "fast"
-        else effective["core_admission_ratio"])
+        V2_FRAC_ULTRA_ADMISSION_RATIO if profile == "ultrafast"
+        else (V2_FRAC_FAST_ADMISSION_RATIO if profile == "fast"
+              else effective["core_admission_ratio"]))
     info["dither_mode"] = effective["dither_mode"]
     info["dither_seed"] = v1.V1_DITHER_SEED
     info["dither_amplitude_frames"] = effective["dither_amplitude_frames"]
@@ -1478,13 +1520,21 @@ def process_wav(input_path, output_path, ratio=1.2, pitch_semitones=0.0,
     info["seam_closure_check"] = "not_implemented"
     info["delete_frac_supported"] = True
     info["fractional_scope"] = "float_insert_and_delete"
-    info["audio_dtype"] = "hybrid_f32_fft_f16_band_f32_accum"
-    info["dtype_scope"] = ("input_fft_f32; band_after_irfft_to_f16; "
-                           "downsample_band_interp_cleanup_f16; "
-                           "accum_f32; low_branch_f32; %s; "
-                           "period_plan_float64")
-    info["dtype_scope"] = info["dtype_scope"] % (
-        "q4_int64" if params["q4"] else "q_f32")
+    if profile == "ultrafast":
+        info["audio_dtype"] = "float16_chain"
+        info["input_decode_dtype"] = "float16"
+        info["dtype_scope"] = (
+            "input_decode_fp16; fft_compute_complex64_f32; "
+            "band_after_irfft_to_f16; downsample_band_interp_cleanup_f16; "
+            "accum_f16; low_branch_f16; q4_int32; period_plan_float64; "
+            "posteq_compute_f32_out_f16; file_write_f32_boundary")
+    else:
+        info["audio_dtype"] = "hybrid_f32_fft_f16_band_f32_accum"
+        info["dtype_scope"] = ("input_fft_f32; band_after_irfft_to_f16; "
+                               "downsample_band_interp_cleanup_f16; "
+                               "accum_f32; low_branch_f32; %s; "
+                               "period_plan_float64") % (
+            "q4_int64" if params["q4"] else "q_f32")
     if profile == "fast":
         info["v2_frac_fast"] = {
             "bands": "44_H46_merged",
@@ -1498,6 +1548,24 @@ def process_wav(input_path, output_path, ratio=1.2, pitch_semitones=0.0,
             "fade_divisor": int(params["fade_divisor"]),
             "cleanup_order": int(v20.V20_FAST_CLEANUP_ORDER),
             "workers": int(v20.V20_FAST_WORKERS),
+        }
+    elif profile == "ultrafast":
+        info["v2_frac_ultra"] = {
+            "bands": "32_U32_low0.40_high0.45",
+            "admission_ratio": V2_FRAC_ULTRA_ADMISSION_RATIO,
+            "rate_numerators": list(v20.V20_ULTRA_RATE_NUMERATORS),
+            "zones": 7,
+            "extra_zone": "2/3_fs",
+            "taps": int(params["taps"]),
+            "phases": int(params["phases"]),
+            "beta": float(params["beta"]),
+            "period_denom": int(params["period_denom"]),
+            "coordinate_mode": info["coordinate_mode"],
+            "fade": bool(params["fade"]),
+            "cleanup_order": int(v20.V20_ULTRA_CLEANUP_ORDER),
+            "workers": int(v20.V20_ULTRA_WORKERS),
+            "input_decode_dtype": "float16",
+            "audio_dtype": "float16_chain",
         }
     info["v2_frac_stats"] = dict(stats)
     return info

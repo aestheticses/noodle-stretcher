@@ -732,8 +732,10 @@ def main(argv=None):
                     help="音高偏移，单位半音（默认 0）")
     ap.add_argument("--output-format", choices=("flac", "opus", "aac"), default="flac",
                     help="输出编码（默认 flac）")
-    ap.add_argument("--profile", choices=("standard", "fast"), default="standard",
-                    help="质量档：standard=质量优先（默认），fast=速度优先")
+    ap.add_argument("--profile", choices=("standard", "fast", "ultrafast"),
+                    default="standard",
+                    help="质量档：standard=质量优先（默认），fast=速度优先，"
+                         "ultrafast=32带/FP16链(仅v2frac)")
     ap.add_argument("--stereo-mode", choices=("v2frac", "v1", "v2", "v3"),
                     default="v2frac",
                     help="立体声处理：v2frac=V2-frac 标准线路（默认，浮点周期+分数延迟）；"
@@ -741,6 +743,8 @@ def main(argv=None):
     ap.add_argument("--version", action="version",
                     version=f"NOODLE STRETCHER CLI {__version__}")
     a = ap.parse_args(argv)
+    if a.profile == "ultrafast" and a.stereo_mode != "v2frac":
+        ap.error("--profile ultrafast 仅支持默认的 --stereo-mode v2frac")
     if a.stereo_mode == "v2frac":
         from . import v2_frac as _mode
     elif a.stereo_mode == "v2":

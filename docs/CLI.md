@@ -46,7 +46,7 @@ usage: 音乐拉面师傅_CPU.exe [-h] [--ratio RATIO] [--pitch PITCH]
 | `--ratio` | 时长倍率，默认 `1.2`。 |
 | `--pitch` | 音高偏移，单位半音，默认 `0`。 |
 | `--output-format` | `flac`（默认，无损）、`opus`、`aac`。 |
-| `--profile` | `standard`（默认，质量优先）或 `fast`（速度优先）。 |
+| `--profile` | `standard`（默认，质量优先）、`fast`（速度优先）或 `ultrafast`（仅 v2frac：32 带 + FP16 链，最快）。 |
 | `--stereo-mode` | `v2frac`（默认，标准线路：浮点周期 + 分数延迟）、`v1`（旧逐声道整数周期）、`v2`（旧共享左计划）、`v3`（旧相位分组实验）。 |
 | `--version` | 显示版本并退出。 |
 | `-h, --help` | 显示帮助。 |
@@ -58,6 +58,11 @@ usage: 音乐拉面师傅_CPU.exe [-h] [--ratio RATIO] [--pitch PITCH]
 （2 位小数/4 相位）、16-tap Kaiser（β=5.50）、q4 整数坐标、关闭接缝 fade；
 标准档仍为 87 带、0.16 准入、1/16 样本、32 tap、16 相位与 always fade。
 旧 `--stereo-mode v1/v2/v3` 的 fast 参数保持原样。
+
+`--profile ultrafast` 仅支持默认的 `--stereo-mode v2frac`：32 条活动带（U32 表）、
+准入 0.24、七区核心采样率（新增 2/3×fs 大区）、输入解码即转 FP16 且后续音频缓冲
+保持 FP16（FFT/乘加内部用 f32/complex64），cleanup 保持 4 阶。其余沿用 fast 的
+4 相位/q4、16-tap β=5.50、关闭 fade 与 8 worker。
 
 ## 相关说明
 

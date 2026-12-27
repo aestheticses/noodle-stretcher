@@ -254,11 +254,12 @@ def stretch_signal_v19_components(data, fs, target_frames, verbose=False, edges=
                                     apply_posteq=True, posteq_table=None,
                                     downsample_core=False,
                                     shared_zone_acc=False,
-                                    cleanup_order=4):
+                                    cleanup_order=4, fp16_chain=False):
     """双声道联合的 H46 分带→V19→cleanup/逐带能量→整声道 EQ。"""
     # Hybrid: input and FFT stay float32; each split band is stored in
     # float16 below before entering its downsampled / event / cleanup path.
-    data = np.ascontiguousarray(data, dtype=np.float32)
+    acc_dtype = np.dtype(np.float16 if fp16_chain else np.float32)
+    data = np.ascontiguousarray(data, dtype=acc_dtype)
     if data.ndim != 2:
         raise ValueError("data must be 2-D")
     N, nc = data.shape
@@ -272,7 +273,8 @@ def stretch_signal_v19_components(data, fs, target_frames, verbose=False, edges=
             fixed_gains=fixed_gains, gain_out=gain_out,
             apply_posteq=apply_posteq, posteq_table=posteq_table,
             downsample_core=downsample_core,
-            shared_zone_acc=shared_zone_acc, cleanup_order=cleanup_order)
+            shared_zone_acc=shared_zone_acc, cleanup_order=cleanup_order,
+            fp16_chain=fp16_chain)
     if band_target_fs is not None or fixed_gains is not None or gain_out is not None:
         raise ValueError("band_target_fs 多速率路径需要 workers>1")
     last = len(edges) - 1
@@ -284,7 +286,7 @@ def stretch_signal_v19_components(data, fs, target_frames, verbose=False, edges=
     nyq = float(fs) / 2.0
     Xs = []
     zprevs = []
-    low_out = np.empty((T, nc), dtype=np.float32)
+    low_out = np.empty((T, nc), dtype=acc_dtype)
     for ch in range(nc):
         xch = data[:, ch]
         X = _sfft.rfft(xch, n=nfft)
@@ -295,7 +297,7 @@ def stretch_signal_v19_components(data, fs, target_frames, verbose=False, edges=
         low = xch - zp
         low_out[:, ch] = v17._resample_linear(low, T)
         del h, low
-    acc = np.zeros((T, nc), dtype=np.float32)
+    acc = np.zeros((T, nc), dtype=acc_dtype)
     cleanup_cache = {}
     t0 = time.perf_counter()
     for k in range(1, last):
@@ -323,7 +325,7 @@ def stretch_signal_v19_components(data, fs, target_frames, verbose=False, edges=
                     cleaned, _ = v18._fft_cleanup_cpu_cached(
                         y[:, ch], edges[k], edges[k + 1],
                         fs, cleanup_cache, order=int(cleanup_order))
-                yclean = cleaned.astype(np.float32, copy=False)
+                yclean = cleaned.astype(acc_dtype, copy=False)
                 out_power = float(np.sum(
                     np.square(yclean, dtype=np.float32),
                     dtype=np.float64) / max(1, yclean.size))
@@ -333,7 +335,11 @@ def stretch_signal_v19_components(data, fs, target_frames, verbose=False, edges=
                     if ratio > 0.0 and math.isfinite(ratio):
                         gain = min(max(math.sqrt(ratio), 10.0 ** (-12.0 / 20.0)),
                                    10.0 ** (12.0 / 20.0))
-                acc[:, ch] += yclean * np.float32(gain)
+                if fp16_chain:
+                    acc[:, ch] += (yclean.astype(np.float32)
+                                   * np.float32(gain)).astype(np.float16)
+                else:
+                    acc[:, ch] += yclean * np.float32(gain)
                 del cleaned, yclean
             del y
         del bands
@@ -341,15 +347,21 @@ def stretch_signal_v19_components(data, fs, target_frames, verbose=False, edges=
             print("[v19] band %d/%d done %.1fs"
                   % (k, last - 1, time.perf_counter() - t0),
                   file=sys.stderr, flush=True)
-    high = np.empty((T, nc), dtype=np.float32)
+    high = np.empty((T, nc), dtype=acc_dtype)
     for ch in range(nc):
         rms_in = _rms_f32(data[:, ch])
         rms_raw = _rms_f32(acc[:, ch])
         if rms_in > 0.0 and rms_raw > 0.0:
-            acc[:, ch] *= np.float32(rms_in / rms_raw)
-        high[:, ch] = np.asarray(
+            if fp16_chain:
+                acc[:, ch] = (acc[:, ch].astype(np.float32)
+                              * np.float32(rms_in / rms_raw)).astype(np.float16)
+            else:
+                acc[:, ch] *= np.float32(rms_in / rms_raw)
+        out = np.asarray(
             gpu2pipe._apply_power_equalizer_cpu_gpu_style(acc[:, ch], fs),
             dtype=np.float32)
+        high[:, ch] = (out.astype(np.float16, copy=False)
+                       if fp16_chain else out)
     return high, low_out
 
 
@@ -362,7 +374,8 @@ def _stretch_signal_v19_components_parallel(data, fs, target_frames, verbose,
                                               posteq_table=None,
                                               downsample_core=False,
                                               shared_zone_acc=False,
-                                              cleanup_order=4):
+                                              cleanup_order=4,
+                                              fp16_chain=False):
     """V20用的线程并行外层。
 
     每个worker处理一组交错的活动带（k = 1+w, 1+w+workers,...），各自按
@@ -372,7 +385,8 @@ def _stretch_signal_v19_components_parallel(data, fs, target_frames, verbose,
     """
     # Hybrid: input and FFT stay float32; each split band is stored in
     # float16 below before entering its downsampled / event / cleanup path.
-    data = np.ascontiguousarray(data, dtype=np.float32)
+    acc_dtype = np.dtype(np.float16 if fp16_chain else np.float32)
+    data = np.ascontiguousarray(data, dtype=acc_dtype)
     N, nc = data.shape
     T = int(target_frames)
     last = len(edges) - 1
@@ -384,7 +398,7 @@ def _stretch_signal_v19_components_parallel(data, fs, target_frames, verbose,
     nyq = float(fs) / 2.0
     t0 = time.perf_counter()
     Xs = []
-    low_out = np.empty((T, nc), dtype=np.float32)
+    low_out = np.empty((T, nc), dtype=acc_dtype)
     for ch in range(nc):
         xch = data[:, ch]
         X = _sfft.rfft(xch, n=nfft)
@@ -414,7 +428,7 @@ def _stretch_signal_v19_components_parallel(data, fs, target_frames, verbose,
                 Tds = T
             else:
                 Tds = max(1, int(round(T * (tf / float(fs)))))
-            shared_accs[tf] = np.zeros((Tds, nc), dtype=np.float32)
+            shared_accs[tf] = np.zeros((Tds, nc), dtype=acc_dtype)
             acc_locks[tf] = threading.Lock()
 
     def _cleanup_cached(x, lo, hi, fs_use, cache):
@@ -455,20 +469,21 @@ def _stretch_signal_v19_components_parallel(data, fs, target_frames, verbose,
                 else:
                     Tds = max(1, int(round(T * (tf / float(fs)))))
                 if not shared_zone_acc and tf not in acc_w:
-                    acc_w[tf] = np.zeros((Tds, nc), dtype=np.float32)
+                    acc_w[tf] = np.zeros((Tds, nc), dtype=acc_dtype)
 
                 def _accumulate_channel(ch, yclean):
                     # 与旧版（先写 yclean_all 再统一累加）同样的标量 gain 运算、
                     # 同样的 += 顺序；只是每声道 cleanup 完立即累加，不再中转一份
                     # (Tds, nc) float64 缓冲。
-                    yclean = np.asarray(yclean, dtype=np.float32)
+                    yclean = np.asarray(yclean, dtype=acc_dtype)
                     if fixed_gains is None:
-                        # 动态增益路径旧实现用 yclean_all 的列视图做 np.dot；
-                        # 列视图与连续数组的 BLAS 求和可能差末位，这里显式还原
-                        # 同布局列视图（只有 fixed_gains=None 的旧路径会走）。
-                        col = np.empty((int(yclean.size), nc), dtype=np.float32)
-                        col[:, ch] = yclean
-                        yclean = col[:, ch]
+                        if not fp16_chain:
+                            # 动态增益路径旧实现用 yclean_all 的列视图做 np.dot；
+                            # 列视图与连续数组的 BLAS 求和可能差末位，这里显式还原
+                            # 同布局列视图（只有 fixed_gains=None 的旧路径会走）。
+                            col = np.empty((int(yclean.size), nc), dtype=np.float32)
+                            col[:, ch] = yclean
+                            yclean = col[:, ch]
                         in_power = float(np.sum(
                             np.square(bands[:, ch], dtype=np.float32),
                             dtype=np.float64) / max(1, N))
@@ -486,11 +501,16 @@ def _stretch_signal_v19_components_parallel(data, fs, target_frames, verbose,
                                            10.0 ** (12.0 / 20.0))
                     if gain_out is not None:
                         gain_out[k - 1, ch] = gain
+                    if fp16_chain:
+                        contrib = (yclean.astype(np.float32)
+                                   * np.float32(gain)).astype(np.float16)
+                    else:
+                        contrib = yclean * np.float32(gain)
                     if shared_zone_acc:
                         with acc_locks[tf]:
-                            shared_accs[tf][:, ch] += yclean * np.float32(gain)
+                            shared_accs[tf][:, ch] += contrib
                     else:
-                        acc_w[tf][:, ch] += yclean * np.float32(gain)
+                        acc_w[tf][:, ch] += contrib
 
                 if downsample_core and tf != fs_i:
                     # 实验分支：核心也降采样（0.22×目标采样率准入）。
@@ -553,7 +573,7 @@ def _stretch_signal_v19_components_parallel(data, fs, target_frames, verbose,
                 else:
                     combined[tf] = a.copy()
     del parts, futs
-    acc = np.zeros((T, nc), dtype=np.float32)
+    acc = np.zeros((T, nc), dtype=acc_dtype)
     for tf, a in combined.items():
         if tf == int(round(float(fs))):
             acc += a
@@ -565,19 +585,25 @@ def _stretch_signal_v19_components_parallel(data, fs, target_frames, verbose,
     if verbose:
         print("[v19] parallel bands done workers=%d elapsed=%.1fs"
               % (workers, time.perf_counter() - t0), file=sys.stderr, flush=True)
-    high = np.empty((T, nc), dtype=np.float32)
+    high = np.empty((T, nc), dtype=acc_dtype)
     for ch in range(nc):
         rms_in = _rms_f32(data[:, ch])
         rms_raw = _rms_f32(acc[:, ch])
         if rms_in > 0.0 and rms_raw > 0.0:
-            acc[:, ch] *= np.float32(rms_in / rms_raw)
+            if fp16_chain:
+                acc[:, ch] = (acc[:, ch].astype(np.float32)
+                              * np.float32(rms_in / rms_raw)).astype(np.float16)
+            else:
+                acc[:, ch] *= np.float32(rms_in / rms_raw)
         if apply_posteq:
             if posteq_table is not None:
-                high[:, ch] = _apply_posteq_table(acc[:, ch], fs, posteq_table)
+                out = _apply_posteq_table(acc[:, ch], fs, posteq_table)
             else:
-                high[:, ch] = np.asarray(
+                out = np.asarray(
                     gpu2pipe._apply_power_equalizer_cpu_gpu_style(acc[:, ch], fs),
                     dtype=np.float32)
+            high[:, ch] = (out.astype(np.float16, copy=False)
+                           if fp16_chain else out)
         else:
             high[:, ch] = acc[:, ch]
     return high, low_out
