@@ -123,7 +123,7 @@ V20/V21 的历史优化只当**候选库**，先确认 V1 是否真走到。审�
 - 旧 `docs/`（V20 试听对照 8 MP3+8 MP4、listening.html、旧 V20 波形图等，共 21 个 git
   文件、约 9.6 MiB）已归档到仓库外 `stretch_design_notes\V0.2_旧试听与图示归档_20261227\`
   并 `git rm`；README 不再把 V20 当当前版本。仓库 tracked 从 148 files / 12,402,245 B →
-  128 files / 2,332,822 B（2.22 MiB，−81.2%，README/性能文档已计入）。旧试听附件仅作历史
+  128 files / 约 2.34 MB（−81.1%，README/性能文档与 UI 修复已计入）。旧试听附件仅作历史
   资料，不是 V1 交付。
 - 生成物：删除 `src/noodle_stretcher/gpu/_cpu_tiled_lab_traces` 的 31 个旧实验 trace
   （4,301,208 B）和各 `__pycache__`（小计 960,097 B；都是可再生、未跟踪），两类合计
