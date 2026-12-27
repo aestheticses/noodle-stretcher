@@ -227,7 +227,14 @@ class ZstdStreamSmokeTest(unittest.TestCase):
                 self.inp, out_v1_raw, ratio=1.2, pitch_semitones=0.0,
                 verbose=False, profile="fast")
         self.assertEqual(info_v1_raw.get("spool_codec"), "raw")
-        self.assertEqual(_sha256(out_v1), _sha256(out_v1_raw))
+        # FP32 实验：shared_zone_acc 的 float32 加法顺序不固定，两次运行的
+        # PCM24 输出可能有几个 LSB 差异；比较样本容差而不是 SHA256。
+        yv_a, srv_a = sf.read(out_v1, always_2d=True, dtype="float64")
+        yv_b, srv_b = sf.read(out_v1_raw, always_2d=True, dtype="float64")
+        self.assertEqual(srv_a, srv_b)
+        self.assertEqual(yv_a.shape, yv_b.shape)
+        self.assertLessEqual(float(np.max(np.abs(yv_a - yv_b))), 1e-6)
+        self.assertTrue(np.allclose(yv_a, yv_b, rtol=1e-5, atol=3e-6))
         y1, sr1 = sf.read(out_v1, always_2d=True)
         self.assertEqual(sr1, self.fs)
         self.assertEqual(y1.shape, (int(round(1.2 * self.n)), 2))

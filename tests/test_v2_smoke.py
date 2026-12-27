@@ -254,7 +254,10 @@ class V2SmokeTest(unittest.TestCase):
             self.assertFalse(i1["stereo_linked"])
             y1a, _ = sf.read(out_v1a, dtype="float64", always_2d=True)
             y1b, _ = sf.read(out_v1b, dtype="float64", always_2d=True)
-            self.assertTrue(np.array_equal(y1a, y1b))
+            # FP32 实验：shared_zone_acc 的 float32 加法顺序导致重复运行出现
+            # 若干 PCM24 LSB 的差异（观测 max 2.38e-7 = 2 LSB）；不是算法/路由变化。
+            self.assertLessEqual(float(np.max(np.abs(y1a - y1b))), 1e-6)
+            self.assertTrue(np.allclose(y1a, y1b, rtol=1e-5, atol=3e-6))
             self.assertIs(v19.stretch_band_v19_joint, orig_joint)
             self.assertIs(v20.V20_CORE_BAND_TARGET_FS, orig_std)
             self.assertIs(v20.V20_FAST_BAND_TARGET_FS, orig_fast)

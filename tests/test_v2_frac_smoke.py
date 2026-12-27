@@ -54,9 +54,9 @@ class V2FracSmokeTest(unittest.TestCase):
         n = 2000
         t = np.arange(n, dtype=np.float64)
         L = 0.2 * np.sin(2 * np.pi * t / 13.5 + 0.3)
-        # 整数源坐标：相位表第 0 行是精确 delta（数值上 ~1e-17）。
+        # 整数源坐标：相位表第 0 行是 delta；float32 实现下误差 ~1e-8（f32 ULP 量级）。
         yi = vf.interpolate_fractional(L, np.arange(n, dtype=np.float64))
-        self.assertLess(float(np.max(np.abs(yi - L))), 1e-12)
+        self.assertLess(float(np.max(np.abs(yi - L))), 1e-6)
         # 半整数源坐标：与解析正弦的误差远小于线性插值的量级。
         q = np.arange(0.25, 999.0, 0.5)
         y = vf.interpolate_fractional(L, q)
@@ -108,7 +108,7 @@ class V2FracSmokeTest(unittest.TestCase):
         self.assertEqual(y0.shape, (T, 2))
         self.assertEqual(vf.get_stats()["fades_applied"], 0)
         self.assertTrue(np.allclose(y0[:, 1], 0.6 * y0[:, 0],
-                                    rtol=1e-12, atol=1e-15))
+                                    rtol=2e-6, atol=1e-7))
 
         # V1 整数周期：零交叉周期在 13/14 间跳，std 明显大。
         yv1 = v1.stretch_band_v1(L, T, dither_seed=v1.V1_DITHER_SEED)
@@ -153,7 +153,8 @@ class V2FracSmokeTest(unittest.TestCase):
         # T == N：原样复制。
         yid = vf.stretch_band_v2_frac_joint(np.stack([L, R], axis=1), fs, n,
                                             300, 700)
-        self.assertTrue(np.array_equal(yid, np.stack([L, R], axis=1)))
+        self.assertTrue(np.array_equal(
+            yid, np.stack([L, R], axis=1).astype(np.float32)))
         # T < N（delete）：走浮点 delete（不再回退原 V2 整数计划）。
         Td = int(round(0.8 * n))
         pdel = vf.plan_events_frac_v2(L, Td)
@@ -235,7 +236,7 @@ class V2FracSmokeTest(unittest.TestCase):
                                                T, 300, 700, fade=False)
             self.assertEqual(vf.get_stats()["fades_applied"], 0)
             self.assertTrue(np.allclose(y0[:, 1], 0.6 * y0[:, 0],
-                                        rtol=1e-12, atol=1e-15))
+                                        rtol=2e-6, atol=1e-7))
             # 右声道共享同一 q：R=-L 时逐样本 outR == -outL（含 fade）。
             ym = vf.stretch_band_v2_frac_joint(np.stack([L, -L], axis=1), fs,
                                                T, 300, 700)

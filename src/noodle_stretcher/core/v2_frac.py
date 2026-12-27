@@ -146,7 +146,8 @@ def _phase_table(taps, phases, beta):
     win = np.i0(beta * np.sqrt(np.maximum(0.0, 1.0 - (t / float(half)) ** 2))) / np.i0(beta)
     tab = np.sinc(t) * win
     tab /= tab.sum(axis=1, keepdims=True)
-    return np.ascontiguousarray(tab)
+    # FP32 experiment: 相位权重表以 float32 存储/供查表。
+    return np.ascontiguousarray(tab.astype(np.float32))
 
 
 def interpolate_fractional(x, q, taps=None, phases=None, beta=None,
@@ -164,10 +165,10 @@ def interpolate_fractional(x, q, taps=None, phases=None, beta=None,
         phases = V2_FRAC_PHASES
     if beta is None:
         beta = V2_FRAC_KAISER_BETA
-    x = np.asarray(x, dtype=np.float64)
+    x = np.asarray(x, dtype=np.float32)
     if x.ndim != 1:
         raise ValueError("interpolate_fractional expects 1-D x")
-    q = np.asarray(q, dtype=np.float64)
+    q = np.asarray(q, dtype=np.float32)
     qs = q.reshape(-1)
     n = int(x.size)
     m = int(qs.size)
@@ -176,15 +177,15 @@ def interpolate_fractional(x, q, taps=None, phases=None, beta=None,
     half = taps // 2
     pad_left = half - 1
     pad_right = half
-    xpad = np.empty(n + pad_left + pad_right, dtype=np.float64)
-    xpad[:pad_left] = 0.0
+    xpad = np.empty(n + pad_left + pad_right, dtype=np.float32)
+    xpad[:pad_left] = np.float32(0.0)
     xpad[pad_left:pad_left + n] = x
-    xpad[pad_left + n:] = 0.0
-    out = np.zeros(m, dtype=np.float64)
-    valid = np.isfinite(qs) & (qs >= 0.0) & (qs <= n - 1)
+    xpad[pad_left + n:] = np.float32(0.0)
+    out = np.zeros(m, dtype=np.float32)
+    valid = np.isfinite(qs) & (qs >= 0.0) & (qs <= float(n - 1))
     if not np.any(valid):
         return out.reshape(q.shape)
-    qv = np.where(valid, qs, 0.0)
+    qv = np.where(valid, qs, np.float32(0.0)).astype(np.float32, copy=False)
     offs = np.arange(-half + 1, half + 1, dtype=np.int64)
     CH = int(chunk)
     for c0 in range(0, m, CH):
@@ -193,16 +194,17 @@ def interpolate_fractional(x, q, taps=None, phases=None, beta=None,
         vch = valid[c0:c1]
         ib = np.floor(qch).astype(np.int64)
         ib = np.clip(ib, 0, n - 1)
-        pf = (qch - ib) * float(phases)
+        pf = (qch - ib.astype(np.float32)) * np.float32(phases)
         p0 = np.floor(pf).astype(np.int64)
         np.clip(p0, 0, phases - 1, out=p0)
-        tp = pf - p0
-        acc = np.zeros(c1 - c0, dtype=np.float64)
+        tp = (pf - p0.astype(np.float32)).astype(np.float32, copy=False)
+        acc = np.zeros(c1 - c0, dtype=np.float32)
         base = ib + pad_left
         for j in range(taps):
-            w = tab[p0, j] * (1.0 - tp) + tab[p0 + 1, j] * tp
+            w = (tab[p0, j] * (np.float32(1.0) - tp)
+                 + tab[p0 + 1, j] * tp)
             acc += w * xpad[base + int(offs[j])]
-        acc[~vch] = 0.0
+        acc[~vch] = np.float32(0.0)
         out[c0:c1] = acc
     return out.reshape(q.shape)
 
@@ -497,7 +499,7 @@ def _build_mapping(plan, fade_enabled=None):
         events.append((float(gap_starts[gi]), 0, 0.0, int(gap_zero[gi])))
     events.sort(key=lambda e: (e[0], e[1]))
 
-    q = np.full(T, np.nan, dtype=np.float64)
+    q = np.full(T, np.nan, dtype=np.float32)
     out_pos = 0.0
     src_pos = 0.0
     fades = []
@@ -508,8 +510,8 @@ def _build_mapping(plan, fade_enabled=None):
         n0 = int(math.ceil(o0))
         n1 = min(T, int(math.ceil(o1)))
         if n1 > n0:
-            n = np.arange(n0, n1, dtype=np.float64)
-            q[n0:n1] = n - (o0 - s0)
+            n = np.arange(n0, n1, dtype=np.float32)
+            q[n0:n1] = (n - np.float32(o0 - s0)).astype(np.float32, copy=False)
         return o1
 
     for idx, (pos, kind, p, count) in enumerate(events):
@@ -526,8 +528,9 @@ def _build_mapping(plan, fade_enabled=None):
             n0 = int(math.ceil(o0))
             n1 = min(T, int(math.ceil(o1)))
             if n1 > n0:
-                n = np.arange(n0, n1, dtype=np.float64)
-                q[n0:n1] = pos + (n - o0)
+                n = np.arange(n0, n1, dtype=np.float32)
+                q[n0:n1] = (np.float32(pos) + (n - np.float32(o0))
+                            ).astype(np.float32, copy=False)
             out_pos = o1
             if fade_enabled:
                 F = max(1, int(round(p / 4.0)))
@@ -575,7 +578,7 @@ def _build_delete_mapping(plan, fade_enabled):
         else:
             merged.append((float(z), float(e)))
 
-    q = np.full(T, np.nan, dtype=np.float64)
+    q = np.full(T, np.nan, dtype=np.float32)
     fades = []
     out_pos = 0.0
     src_pos = 0.0
@@ -585,8 +588,9 @@ def _build_delete_mapping(plan, fade_enabled):
         n0 = int(math.ceil(o0))
         n1 = min(T, int(math.ceil(o1)))
         if n1 > n0:
-            n = np.arange(n0, n1, dtype=np.float64)
-            q[n0:n1] = s0 + (n - o0)
+            n = np.arange(n0, n1, dtype=np.float32)
+            q[n0:n1] = (np.float32(s0) + (n - np.float32(o0))
+                        ).astype(np.float32, copy=False)
         return o1
 
     for idx, (z, e) in enumerate(merged):
@@ -610,13 +614,13 @@ def _render_channels(channels, q, fades, taps=None, phases=None, beta=None):
     """同一份 q 读取各声道；按 fades 做（always-on）互补升余弦淡化。"""
     ys = []
     valid = np.isfinite(q)
-    q_safe = np.where(valid, q, 0.0)
+    q_safe = np.where(valid, q, np.float32(0.0)).astype(np.float32, copy=False)
     n = len(channels[0])
     for ch in channels:
         y = interpolate_fractional(ch, q_safe, taps=taps, phases=phases,
                                    beta=beta)
         if not valid.all():
-            y = np.where(valid, y, 0.0)
+            y = np.where(valid, y, np.float32(0.0)).astype(np.float32, copy=False)
         ys.append(y)
     stats = {"fades_applied": 0, "fade_frames": 0, "fades_skipped": 0}
     if fades:
@@ -647,10 +651,11 @@ def _render_channels(channels, q, fades, taps=None, phases=None, beta=None):
                 stats["fades_skipped"] += 1
                 continue
             seg = seg[:F_eff]
-            qcs.append(seg + delta)
-            wins.append(0.5 * (1.0 - np.cos(
+            qcs.append((seg + np.float32(delta)).astype(np.float32, copy=False))
+            w_in = 0.5 * (1.0 - np.cos(
                 math.pi * np.arange(F_eff, dtype=np.float64)
-                / float(F_eff - 1))))
+                / float(F_eff - 1)))
+            wins.append(w_in.astype(np.float32))
             meta.append((n0, F_eff))
             stats["fades_applied"] += 1
             stats["fade_frames"] += F_eff
@@ -664,7 +669,8 @@ def _render_channels(channels, q, fades, taps=None, phases=None, beta=None):
                 y = ys[ci]
                 pos = 0
                 for (n0, F_eff), w_in in zip(meta, wins):
-                    y[n0:n0 + F_eff] = ((1.0 - w_in) * cont[pos:pos + F_eff]
+                    y[n0:n0 + F_eff] = ((np.float32(1.0) - w_in)
+                                        * cont[pos:pos + F_eff]
                                         + w_in * y[n0:n0 + F_eff].copy())
                     pos += F_eff
     return ys, stats
@@ -688,7 +694,7 @@ def stretch_band_v2_frac_joint(x, fs, target_frames, lo_hz, hi_hz,
     左声道整段静音而右声道有声时仍回退原 V2（V1 逐声道 fallback）。
     """
     # fs/lo_hz/hi_hz 只为签名兼容（事件计划只用样点与累计时长；回退 V2 时需要 fs）。
-    x = np.asarray(x, dtype=np.float64)
+    x = np.asarray(x, dtype=np.float32)
     if x.ndim == 1:
         x = x[:, None]
     if x.ndim != 2:
@@ -700,15 +706,16 @@ def stretch_band_v2_frac_joint(x, fs, target_frames, lo_hz, hi_hz,
     if T == N:
         _add_stats(bands_total=1, bands_identity=1)
         return x.copy()
-    L = np.ascontiguousarray(x[:, 0], dtype=np.float64)
-    R = (np.ascontiguousarray(x[:, 1], dtype=np.float64) if nc == 2 else None)
+    L = np.ascontiguousarray(x[:, 0], dtype=np.float32)
+    R = (np.ascontiguousarray(x[:, 1], dtype=np.float32) if nc == 2 else None)
     if not np.any(L != 0.0):
         if nc == 1 or not np.any(R != 0.0):
             _add_stats(bands_total=1, bands_all_zero=1)
-            return np.zeros((T, nc), dtype=np.float64)
+            return np.zeros((T, nc), dtype=np.float32)
         # 左全静音、右有声：回退原 V2 的 V1 逐声道 fallback
         _add_stats(bands_total=1, bands_fallback_v2=1)
-        return v2.stretch_band_v2_joint(x, fs, T, lo_hz, hi_hz)
+        return v2.stretch_band_v2_joint(x, fs, T, lo_hz, hi_hz).astype(
+            np.float32, copy=False)
     quiet_mask = None
     if nc == 2:
         quiet_mask = _quiet_mask(L) & _quiet_mask(R)
@@ -725,7 +732,8 @@ def stretch_band_v2_frac_joint(x, fs, target_frames, lo_hz, hi_hz,
         return np.stack([v1._endpoint_fit(L, T), v1._endpoint_fit(R, T)], axis=1)
     if kind not in ("insert", "delete"):
         _add_stats(bands_total=1, bands_fallback_v2=1)
-        return v2.stretch_band_v2_joint(x, fs, T, lo_hz, hi_hz)
+        return v2.stretch_band_v2_joint(x, fs, T, lo_hz, hi_hz).astype(
+            np.float32, copy=False)
 
     q, fades = _build_mapping(plan, fade_enabled=fade)
     channels = [L] if nc == 1 else [L, R]
@@ -800,6 +808,7 @@ def stretch_signal_v2_frac_components(data, fs, target_frames, verbose=False,
     if workers is None:
         workers = v1.V1_WORKERS
     v1._profile_settings(profile)
+    data = np.ascontiguousarray(data, dtype=np.float32)
     with _collect_stats():
         with _frac_core(profile, fs=fs):
             hi, lo = v20.stretch_signal_v20_components(
@@ -851,5 +860,7 @@ def process_wav(input_path, output_path, ratio=1.2, pitch_semitones=0.0,
     info["seam_closure_check"] = "not_implemented"
     info["delete_frac_supported"] = True
     info["fractional_scope"] = "float_insert_and_delete"
+    info["audio_dtype"] = "float32"
+    info["dtype_scope"] = ("audio_path_float32; period_plan/event_scalars_float64")
     info["v2_frac_stats"] = dict(stats)
     return info

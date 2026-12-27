@@ -108,7 +108,10 @@ class LongChunkTest(unittest.TestCase):
                 self.assertEqual(info.get("device"), "cpu_v1")
                 self.assertEqual(sr_ref, sr_new)
                 self.assertEqual(y_ref.shape, y_new.shape)
-                self.assertTrue(np.array_equal(y_ref, y_new))
+                # FP32 实验：同一算法在 shared_zone_acc 下 float32 加法顺序
+                # 不固定，重复运行最多差几个 PCM24 LSB（观测 max 1.19e-7）。
+                self.assertLessEqual(float(np.max(np.abs(y_ref - y_new))), 1e-6)
+                self.assertTrue(np.allclose(y_ref, y_new, rtol=1e-5, atol=3e-6))
                 self.assertEqual(ref.get("chunk_count"), info.get("chunk_count"))
         finally:
             v18.V18_CHUNK_SECONDS, v18.V18_CHUNK_OVERLAP_SECONDS = old_l, old_o

@@ -273,8 +273,10 @@ class V1Test(unittest.TestCase):
         finally:
             v19.stretch_signal_v19_components = orig
         self.assertTrue(seen.get("shared_zone_acc"))
-        self.assertTrue(np.array_equal(hi1, hi2))
-        self.assertTrue(np.array_equal(lo1, lo2))
+        # FP32 实验：shared_zone_acc 的跨 worker 加法顺序不固定，float32 加法
+        # 非结合 → 重复调用最多差 ~1e-7（f32 ULP 量级）；用 abs 容差而非逐位相等。
+        self.assertTrue(np.allclose(hi1, hi2, rtol=1e-5, atol=2e-7))
+        self.assertTrue(np.allclose(lo1, lo2, rtol=1e-5, atol=2e-7))
         self.assertTrue(np.isfinite(hi1).all())
 
     def test_dither_opt_in_deterministic_and_default_off(self):

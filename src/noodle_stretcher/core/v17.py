@@ -253,17 +253,20 @@ def band_transition_widths(edges, df):
 def _resample_linear(seg, out_len):
     """线性插值把seg变成长度out_len；等长时直接复制。"""
     out_len = int(out_len)
+    seg = np.asarray(seg)
+    dt = np.float32 if seg.dtype == np.float32 else np.float64
     if out_len <= 0:
-        return np.empty(0, dtype=np.float64)
+        return np.empty(0, dtype=dt)
     if out_len == seg.size:
         return seg.copy()
     if seg.size == 0:
-        return np.zeros(out_len, dtype=np.float64)
+        return np.zeros(out_len, dtype=dt)
     if seg.size == 1:
-        return np.full(out_len, seg[0], dtype=np.float64)
+        return np.full(out_len, seg[0], dtype=dt)
     old_x = np.arange(seg.size, dtype=np.float64)
     new_x = np.linspace(0.0, seg.size - 1.0, out_len)
-    return np.interp(new_x, old_x, seg)
+    y = np.interp(new_x, old_x, seg)
+    return y.astype(dt, copy=False)
 
 
 def _dup_counts(count, ratio):
@@ -356,7 +359,9 @@ def _resample_bandlimited_to_frames(x, target, axis=0):
     比率用分母不超过 2048 的有理数逼近（音高误差远小于 0.01 音分），
     多相 FIR 负责小变调时的防混叠/防镜像；末尾只裁/补不超过极少数样点。
     """
-    x = np.asarray(x, dtype=np.float64)
+    x = np.asarray(x)
+    if x.dtype != np.float32:
+        x = np.asarray(x, dtype=np.float64)
     n = x.shape[axis]
     target = int(target)
     if target < 1:
@@ -383,7 +388,9 @@ def _upsample_input_to_48000(data, fs):
     仅由 process_wav 在 should_upsample_input(fs,pitch) 为真时调用。
     返回 (48000Hz samples, 各声道 RMS 复原增益)。之后的核心、末端变调都用 48000。
     """
-    data = np.asarray(data, dtype=np.float64)
+    data = np.asarray(data)
+    if data.dtype != np.float32:
+        data = np.asarray(data, dtype=np.float64)
     if data.ndim != 2:
         raise ValueError("输入上采样需要二维(帧,声道)数组")
     n, nch = data.shape
@@ -406,7 +413,8 @@ def _upsample_input_to_48000(data, fs):
         y = _resample_bandlimited_to_frames(data, target, axis=0)
     rms_in = np.sqrt(np.mean(data * data, axis=0))
     rms_up = np.sqrt(np.mean(y * y, axis=0))
-    gains = np.divide(rms_in, rms_up, out=np.ones(nch), where=rms_up > 0)
+    gains = np.divide(rms_in, rms_up, out=np.ones(nch, dtype=data.dtype),
+                      where=rms_up > 0)
     y *= gains
     return y, gains
 
