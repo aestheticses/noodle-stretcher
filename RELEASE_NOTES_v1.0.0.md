@@ -7,8 +7,8 @@
 ## 下载与校验
 
 - **CPU-only Windows x64 包**：`noodle-stretcher_v1.0.0_CPU_win-x64.zip`
-- 大小：**123,007,051 B（117.31 MiB）**
-- SHA256：`dc9f9e4c98aa2e719a8b59bffc45afdf106ee2c25b0eac98c0e3ec51036a4b2a`
+- 大小：**123,007,055 B（117.31 MiB）**
+- SHA256：`4e10f9e776db3af6f29d1c150e31cfac4098d463eac4ed6243c5be172c0184e0`
 - 解压后 437 个文件（含 README、文档、许可与试听）。
 - 解压后运行 `音乐拉面师傅_CPU.exe`：**双击/无参数 = 桌面界面；带参数 = 命令行**。
 - 包内主 exe：10,907,928 B，SHA256
