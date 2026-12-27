@@ -22,10 +22,10 @@
      R>1 仅 `err_num>0` 插，R<1仅 `err_num<0` 删。
    阈值用了当前周期的半长，短周期会比长周期更容易触发（这是本规则的代价，
    实测对比见交接文档）。没有固定每5周期规则、无最大余数分配。
-   默认再给**归一化帧误差**加确定性均匀抖动 d∈(-0.1,+0.1)帧：比较用
-   `err_num + N*d`（不是给整数分子直接加±1）；每声道固定种子独立流
-   （base seed+ch）。`V1_DITHER_MODE=off`可关；种子/幅度可经
-   `V1_DITHER_SEED`/`V1_DITHER_AMPLITUDE`覆盖。
+   时间误差抖动**默认关闭**（2026-12-27 起；小数周期/1-16采样点网格后，
+   用户听感确认关掉无问题）。仍可显式设 `V1_DITHER_MODE=uniform` +
+   `V1_DITHER_AMPLITUDE=0.1` 复现旧实验路径：比较用 `err_num + N*d`，
+   每声道固定种子独立流（base seed+ch），种子可经 `V1_DITHER_SEED` 覆盖。
    没有 V17 的固定“每5周期/每组”、没有“按块补齐总长”的最大余数分配。
 5. **整数取整余量只在末端处理**：事件全做完后的自然长度若与 T 差少量帧，
    只允许在输出末尾裁剪或补零；绝不重采样相邻周期/整带。
@@ -39,7 +39,7 @@
 周期只升采样一次的六区累加、固定逐带增益、cleanup、逐声道 RMS 恢复、后EQ、
 低通互补支路（0–首边界仍是 V20 的线性时间插值）以及末端条件升调/输入升采样。
 **V1 的分档配置**：standard 与 fast 的默认六区核心准入系数均为0.16；
-standard 默认抖动±0.1帧，fast 按产品定义**关闭时间误差抖动**、活动带仍为44带。
+standard 默认**关闭时间误差抖动**，fast 活动带仍为44带。
 六档目标采样率不再写死为 48k 的绝对值，而是沿用 48k 时的比例
 8000/9600/12000/16000/24000/48000 = fs×[1/6,1/5,1/4,1/3,1/2,1]，随实际
 进入 stretch 的输入采样率联动（44.1k→7350/8820/11025/14700/22050/44100，
@@ -67,13 +67,13 @@ V1_SILENCE_REL = 1e-8  # 同 V18：相对带峰值低于 -160 dB 视为静音
 V1_TRIGGER_RULE = os.environ.get("V1_TRIGGER_RULE", "half_period")
 if V1_TRIGGER_RULE not in ("half_period", "zero_sign"):
     raise ValueError("V1_TRIGGER_RULE must be half_period or zero_sign")
-# 归一化误差（帧）上的确定性均匀抖动：默认 d∈(-0.1,+0.1) 帧，比较 err_num + N*d。
-# 每个声道用固定种子的独立流；关掉用 V1_DITHER_MODE=off。
-V1_DITHER_MODE = os.environ.get("V1_DITHER_MODE", "uniform")
+# 时间误差抖动默认关闭；如显式设 V1_DITHER_MODE=uniform 且
+# V1_DITHER_AMPLITUDE=0.1，可恢复旧的 err_num + N*d 实验路径。
+V1_DITHER_MODE = os.environ.get("V1_DITHER_MODE", "off")
 if V1_DITHER_MODE not in ("uniform", "off"):
     raise ValueError("V1_DITHER_MODE must be uniform or off")
 V1_DITHER_SEED = int(os.environ.get("V1_DITHER_SEED", "20261227"))
-V1_DITHER_AMPLITUDE = float(os.environ.get("V1_DITHER_AMPLITUDE", "0.1"))
+V1_DITHER_AMPLITUDE = float(os.environ.get("V1_DITHER_AMPLITUDE", "0.0"))
 # 六区核心的大区准入：带的上界 <= ratio × 目标核心采样率才准入该低rate区。
 # 目标采样率不再写死为 48k 的绝对值：六档比例 [1/6,1/5,1/4,1/3,1/2,1]
 # 随实际输入采样率联动（48k 时仍是 8000..48000，44.1k 时为

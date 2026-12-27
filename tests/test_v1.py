@@ -192,7 +192,7 @@ class V1Test(unittest.TestCase):
             self.assertFalse(info.get("inserted_cycle_scaled"))
             self.assertIs(v19.stretch_band_v19_joint, orig)
             self.assertIs(v20.V20_CORE_BAND_TARGET_FS, orig_std_targets)
-            # fast 是单独定义的档位：关闭抖动、准入0.16；standard不被它污染。
+            # fast 关闭抖动、准入0.16；standard不被 fast 上下文污染。
             self.assertEqual(info.get("profile"), "fast")
             self.assertEqual(info.get("core_admission_ratio"), 0.16)
             self.assertEqual(info.get("trigger_rule"), "half_period")
@@ -204,20 +204,20 @@ class V1Test(unittest.TestCase):
             self.assertIsNone(info.get("dither_per_channel_seed"))
             # 调用结束后，standard 默认和环境可调常量必须原样恢复。
             self.assertEqual(v1.V1_CORE_ADMISSION_RATIO, 0.16)
-            self.assertEqual(v1.V1_DITHER_MODE, "uniform")
-            self.assertEqual(v1.V1_DITHER_AMPLITUDE, 0.1)
+            self.assertEqual(v1.V1_DITHER_MODE, "off")
+            self.assertEqual(v1.V1_DITHER_AMPLITUDE, 0.0)
 
-    def test_profile_locks_and_fast_plan_disables_time_error_dither(self):
+    def test_profile_locks_and_default_plan_has_no_time_error_dither(self):
         fs = 48000
         n = 24000
         t = np.arange(n) / fs
         x = 0.2 * np.sin(2 * np.pi * 440.0 * t + 0.1) + 0.01 * np.sin(2 * np.pi * 1234 * t)
         T = int(round(1.2 * n))
-        # standard 默认值锁定：准入0.16、±0.1抖动、全部过零候选。
+        # standard 默认值锁定：准入0.16、默认关闭时间误差抖动、全部过零候选。
         self.assertEqual(v1._profile_settings("standard"),
                          {"profile": "standard", "core_admission_ratio": 0.16,
-                          "dither_mode": "uniform",
-                          "dither_amplitude_frames": 0.1})
+                          "dither_mode": "off",
+                          "dither_amplitude_frames": 0.0})
         self.assertEqual(v1._profile_settings("fast"),
                          {"profile": "fast", "core_admission_ratio": 0.16,
                           "dither_mode": "off",
@@ -226,11 +226,12 @@ class V1Test(unittest.TestCase):
                                                    admission_ratio=0.16)
         self.assertTrue(np.array_equal(v1.V1_FAST_TARGET_FS, expected_fast_fs))
         self.assertEqual(int(v1.V1_STD_TARGET_FS[54]), 24000)
-        # 同一个信号：fast 不生成抖动，且事件确实按无抖动的原始误差计划。
+        # 同一个信号：standard / fast 默认都不生成抖动。
         p_std = v1.plan_events_v1(x, T, profile="standard")
         p_fast = v1.plan_events_v1(x, T, profile="fast")
-        self.assertEqual(p_std["dither_mode"], "uniform")
-        self.assertEqual(p_std["dither_amplitude_frames"], 0.1)
+        self.assertEqual(p_std["dither_mode"], "off")
+        self.assertEqual(p_std["dither_amplitude_frames"], 0.0)
+        self.assertTrue(np.all(p_std["dither_frames"] == 0.0))
         self.assertEqual(p_fast["dither_mode"], "off")
         self.assertEqual(p_fast["dither_amplitude_frames"], 0.0)
         self.assertTrue(np.all(p_fast["dither_frames"] == 0.0))
@@ -246,8 +247,8 @@ class V1Test(unittest.TestCase):
             self.assertTrue(np.array_equal(v1.v20.V20_FAST_BAND_TARGET_FS,
                                            v1.V1_FAST_TARGET_FS))
         self.assertEqual(v1.V1_CORE_ADMISSION_RATIO, 0.16)
-        self.assertEqual(v1.V1_DITHER_MODE, "uniform")
-        self.assertEqual(v1.V1_DITHER_AMPLITUDE, 0.1)
+        self.assertEqual(v1.V1_DITHER_MODE, "off")
+        self.assertEqual(v1.V1_DITHER_AMPLITUDE, 0.0)
 
     def test_shared_zone_accumulators_are_wired_and_repeatable(self):
         fs = 48000
@@ -276,30 +277,33 @@ class V1Test(unittest.TestCase):
         self.assertTrue(np.array_equal(lo1, lo2))
         self.assertTrue(np.isfinite(hi1).all())
 
-    def test_dither_deterministic_per_seed_and_can_disable(self):
+    def test_dither_opt_in_deterministic_and_default_off(self):
         fs = 48000
         n = 24000
         t = np.arange(n) / fs
         x = 0.2 * np.sin(2 * np.pi * 440.0 * t + 0.1) + 0.01 * np.sin(2 * np.pi * 1234 * t)
         T = int(round(1.2 * n))
-        p1 = v1.plan_events_v1(x, T, dither_seed=12345)
-        p2 = v1.plan_events_v1(x, T, dither_seed=12345)
-        p3 = v1.plan_events_v1(x, T, dither_seed=12346)
+        p0 = v1.plan_events_v1(x, T)
+        self.assertEqual(p0["dither_mode"], "off")
+        self.assertEqual(p0["dither_amplitude_frames"], 0.0)
+        self.assertTrue(np.all(p0["dither_frames"] == 0.0))
+        old_mode = v1.V1_DITHER_MODE
+        old_amp = v1.V1_DITHER_AMPLITUDE
+        v1.V1_DITHER_MODE = "uniform"
+        v1.V1_DITHER_AMPLITUDE = 0.1
+        try:
+            p1 = v1.plan_events_v1(x, T, dither_seed=12345)
+            p2 = v1.plan_events_v1(x, T, dither_seed=12345)
+            p3 = v1.plan_events_v1(x, T, dither_seed=12346)
+        finally:
+            v1.V1_DITHER_MODE = old_mode
+            v1.V1_DITHER_AMPLITUDE = old_amp
         self.assertTrue(np.array_equal(p1["counts"], p2["counts"]))
         self.assertTrue(np.array_equal(p1["dither_frames"], p2["dither_frames"]))
         self.assertFalse(np.array_equal(p1["dither_frames"], p3["dither_frames"]))
         self.assertEqual(len(p1["dither_frames"]), len(p1["anchors"]))
-        self.assertTrue(np.all(p1["dither_frames"] > -1.0))
-        self.assertTrue(np.all(p1["dither_frames"] < 1.0))
         self.assertLessEqual(np.max(np.abs(p1["dither_frames"])), 0.1)
         self.assertFalse(np.array_equal(p1["counts"], p3["counts"]))
-        old_mode = v1.V1_DITHER_MODE
-        v1.V1_DITHER_MODE = "off"
-        try:
-            p0 = v1.plan_events_v1(x, T)
-        finally:
-            v1.V1_DITHER_MODE = old_mode
-        self.assertTrue(np.all(p0["dither_frames"] == 0.0))
         self.assertFalse(np.array_equal(p1["counts"], p0["counts"]))
 
     def test_long_silent_plateau_uses_raw_zero_fallback(self):

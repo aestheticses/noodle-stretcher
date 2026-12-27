@@ -68,8 +68,8 @@ class V1PublicEntryTest(unittest.TestCase):
 
     def test_v1_module_public_names(self):
         import noodle_stretcher.core.v1 as v1
-        self.assertEqual(v1.V1_DITHER_AMPLITUDE, 0.1)
-        self.assertEqual(v1.V1_DITHER_MODE, "uniform")
+        self.assertEqual(v1.V1_DITHER_AMPLITUDE, 0.0)
+        self.assertEqual(v1.V1_DITHER_MODE, "off")
         self.assertEqual(v1.V1_TRIGGER_RULE, "half_period")
         self.assertEqual(v1.V1_CORE_ADMISSION_RATIO, 0.16)
         self.assertTrue(hasattr(v1, "plan_events_v1"))

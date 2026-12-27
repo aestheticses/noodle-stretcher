@@ -30,6 +30,13 @@ class V2SmokeTest(unittest.TestCase):
 
     # ---- 插入：右声道不闭合 -> 淡化；R=-L -> 完全共享左计划 ----
     def test_insert_right_nonclosing_fades_and_shared_plan(self):
+        # 本用例专门测 V2 的右声道不闭合淡化路径；默认 dither 已关闭，这里
+        # 显式启用旧的 uniform 抖动，使触发锚点错开右声道的闭合相位。
+        old_mode, old_amp = v1.V1_DITHER_MODE, v1.V1_DITHER_AMPLITUDE
+        self.addCleanup(setattr, v1, "V1_DITHER_MODE", old_mode)
+        self.addCleanup(setattr, v1, "V1_DITHER_AMPLITUDE", old_amp)
+        v1.V1_DITHER_MODE = "uniform"
+        v1.V1_DITHER_AMPLITUDE = 0.1
         fs = 8000
         n = 8000
         t = np.arange(n) / fs
