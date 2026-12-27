@@ -51,4 +51,4 @@ usage: 音乐拉面师傅_CPU.exe [-h] [--ratio RATIO] [--pitch PITCH]
 - 源码里的 `python -m noodle_stretcher.cli_v1 ...` 是纯命令行入口，等价于带参数的统一入口；
   `pyproject.toml` 也提供源码安装用的 `noodle-stretcher-cli` 命令。
 - 兼容入口 `音乐拉面师傅_CPU.exe --backend-v1 ...` 仍可用；旧 `--backend*` 标志已移除。
-- V1 环境变量（`V1_WORKERS` 等）同样生效，见 [README](../README.md#环境变量)。
+- V1 环境变量（`V1_WORKERS` 等）同样生效，见 [V1 算法与 API](ALGORITHM.md#环境变量)。

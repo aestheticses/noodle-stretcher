@@ -44,6 +44,8 @@
 - 输出目录默认占位改为“（默认）原始文件夹”。
 
 ### 仓库与文档
+- 重写 README 为面向使用者的入口（统一 exe、GUI/命令行、格式、签名提示），详细算法/API
+  移到 `docs/ALGORITHM.md`，并加入 `docs/ui.png` 界面截图。
 - 旧 V20 试听 demo 的 `docs/audio`、`docs/listening.html`、`docs/images`（21 个 git 文件，
   ~9.6 MiB）移出当前树并归档到仓库外历史目录，释放工作树占用。
 - 删除旧 GPU 打包模板与无用 runtime hook；补齐 `docs/PERFORMANCE.md`、本 changelog、
