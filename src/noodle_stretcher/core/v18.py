@@ -651,7 +651,48 @@ def _v18_cleanup_gain_cos(sos, nfft):
     return out
 
 
-def _fft_cleanup_cpu_cached(x, lo, hi, fs, cache):
+def _v18_cleanup_sos_and_edge(lo, hi, fs, order=4):
+    """cleanup 的 Butterworth 高低通设计；order=4 与原式完全一致。
+
+    fast 档可用较低的 order（如 2）减少二阶节数与补零/FFT 长度；标准档
+    继续走原 gpu2pipe._cleanup_sos_and_edge。"""
+    order = int(order)
+    if order == 4:
+        return gpu2pipe._cleanup_sos_and_edge(lo, hi, fs)
+    if order < 1:
+        raise ValueError("cleanup order must be >= 1")
+    nyq = float(fs) / 2.0
+    if not math.isfinite(hi):
+        nominal_hi = v17.band_edges(gpu2pipe.STANDARD_BAND_FS)[-1]
+        hp = max(0.0, float(lo) - v17.CLEANUP_MARGIN_RATIO
+                 * (nominal_hi - float(lo)))
+        if hp <= 0.0 or hp >= nyq:
+            return None, 0
+        sos = _sp_signal.butter(order, hp, btype="highpass", fs=fs,
+                                output="sos")
+    else:
+        hp, lp = v17.cleanup_bounds(lo, hi, fs)
+        if hp > 0.0 and lp < nyq:
+            sos = _sp_signal.butter(order, [hp, lp], btype="bandpass",
+                                    fs=fs, output="sos")
+        elif hp > 0.0:
+            sos = _sp_signal.butter(order, hp, btype="highpass", fs=fs,
+                                    output="sos")
+        elif lp < nyq:
+            sos = _sp_signal.butter(order, lp, btype="lowpass", fs=fs,
+                                    output="sos")
+        else:
+            sos = None
+    if sos is None:
+        return None, 0
+    nsec = int(sos.shape[0])
+    ntaps = (2 * nsec + 1
+             - min(int(np.sum(sos[:, 2] == 0)),
+                   int(np.sum(sos[:, 5] == 0))))
+    return sos, int(3 * ntaps)
+
+
+def _fft_cleanup_cpu_cached(x, lo, hi, fs, cache, order=4):
     """与 gpu2pipe._fft_cleanup_cpu 同式，但按 (lo,hi,nfft) 复用 float32 增益。
 
     V18 两个声道会处理同一个频带，cleanup 的增益只依赖频带边界、fs 和补零长度；
@@ -661,7 +702,8 @@ def _fft_cleanup_cpu_cached(x, lo, hi, fs, cache):
     is16 = x_in.dtype == np.float16
     x = np.asarray(x_in, dtype=np.float32)   # f16 存储 → f32/complex64 计算
     total = int(x.size)
-    sos, edge = gpu2pipe._cleanup_sos_and_edge(lo, hi, fs)
+    order = int(order)
+    sos, edge = _v18_cleanup_sos_and_edge(lo, hi, fs, order=order)
     if sos is None or edge == 0 or total < 64:
         return (x_in if is16 else x), {"filtered": False, "edge": int(edge),
                                        "fft_len": total}
@@ -672,7 +714,7 @@ def _fft_cleanup_cpu_cached(x, lo, hi, fs, cache):
     # 不再强制下一个2次幂：scipy.fft.next_fast_len(real=True) 对
     # 1,401,242点给出1,406,250（而非2,097,152），明显省FFT和增益构造。
     nfft = int(_sfft.next_fast_len(int(padded.size), real=True))
-    key = (float(lo), float(hi), float(fs), int(nfft))
+    key = (float(lo), float(hi), float(fs), int(nfft), int(order))
     gain = cache.get(key) if cache is not None else None
     if gain is None:
         gain = _v18_cleanup_gain_cos(sos, nfft)

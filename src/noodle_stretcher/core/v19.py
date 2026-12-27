@@ -253,7 +253,8 @@ def stretch_signal_v19_components(data, fs, target_frames, verbose=False, edges=
                                     fixed_gains=None, gain_out=None,
                                     apply_posteq=True, posteq_table=None,
                                     downsample_core=False,
-                                    shared_zone_acc=False):
+                                    shared_zone_acc=False,
+                                    cleanup_order=4):
     """双声道联合的 H46 分带→V19→cleanup/逐带能量→整声道 EQ。"""
     # Hybrid: input and FFT stay float32; each split band is stored in
     # float16 below before entering its downsampled / event / cleanup path.
@@ -271,7 +272,7 @@ def stretch_signal_v19_components(data, fs, target_frames, verbose=False, edges=
             fixed_gains=fixed_gains, gain_out=gain_out,
             apply_posteq=apply_posteq, posteq_table=posteq_table,
             downsample_core=downsample_core,
-            shared_zone_acc=shared_zone_acc)
+            shared_zone_acc=shared_zone_acc, cleanup_order=cleanup_order)
     if band_target_fs is not None or fixed_gains is not None or gain_out is not None:
         raise ValueError("band_target_fs 多速率路径需要 workers>1")
     last = len(edges) - 1
@@ -314,9 +315,14 @@ def stretch_signal_v19_components(data, fs, target_frames, verbose=False, edges=
             for ch in range(nc):
                 in_power = float(np.sum(np.square(bands[:, ch], dtype=np.float32),
                                         dtype=np.float64) / max(1, N))
-                cleaned, _ = v18._fft_cleanup_cpu_cached(
-                    y[:, ch], edges[k], edges[k + 1],
-                    fs, cleanup_cache)
+                if int(cleanup_order) == 4:
+                    cleaned, _ = v18._fft_cleanup_cpu_cached(
+                        y[:, ch], edges[k], edges[k + 1],
+                        fs, cleanup_cache)
+                else:
+                    cleaned, _ = v18._fft_cleanup_cpu_cached(
+                        y[:, ch], edges[k], edges[k + 1],
+                        fs, cleanup_cache, order=int(cleanup_order))
                 yclean = cleaned.astype(np.float32, copy=False)
                 out_power = float(np.sum(
                     np.square(yclean, dtype=np.float32),
@@ -355,7 +361,8 @@ def _stretch_signal_v19_components_parallel(data, fs, target_frames, verbose,
                                               apply_posteq=True,
                                               posteq_table=None,
                                               downsample_core=False,
-                                              shared_zone_acc=False):
+                                              shared_zone_acc=False,
+                                              cleanup_order=4):
     """V20用的线程并行外层。
 
     每个worker处理一组交错的活动带（k = 1+w, 1+w+workers,...），各自按
@@ -409,6 +416,12 @@ def _stretch_signal_v19_components_parallel(data, fs, target_frames, verbose,
                 Tds = max(1, int(round(T * (tf / float(fs)))))
             shared_accs[tf] = np.zeros((Tds, nc), dtype=np.float32)
             acc_locks[tf] = threading.Lock()
+
+    def _cleanup_cached(x, lo, hi, fs_use, cache):
+        if int(cleanup_order) == 4:
+            return v18._fft_cleanup_cpu_cached(x, lo, hi, fs_use, cache)
+        return v18._fft_cleanup_cpu_cached(
+            x, lo, hi, fs_use, cache, order=int(cleanup_order))
 
     def worker(w):
         # 每个worker按目标采样率分组累计低rate输出；最后每个大区只升采样1次
@@ -494,7 +507,7 @@ def _stretch_signal_v19_components_parallel(data, fs, target_frames, verbose,
                         bands_ds, tf, Tds, edges[k], edges[k + 1])
                     del bands_ds
                     for ch in range(nc):
-                        cleaned_ds, _ = v18._fft_cleanup_cpu_cached(
+                        cleaned_ds, _ = _cleanup_cached(
                             y_ds[:, ch], edges[k], edges[k + 1],
                             tf, local_cleanup_cache)
                         _accumulate_channel(ch, cleaned_ds)
@@ -510,14 +523,14 @@ def _stretch_signal_v19_components_parallel(data, fs, target_frames, verbose,
                             else:
                                 y_ds = v18._v18_resample_bandlimited_cached(
                                     y[:, ch], Tds)
-                            cleaned_ds, _ = v18._fft_cleanup_cpu_cached(
+                            cleaned_ds, _ = _cleanup_cached(
                                 y_ds, edges[k], edges[k + 1],
                                 tf, local_cleanup_cache)
                             _accumulate_channel(ch, cleaned_ds)
                             del cleaned_ds, y_ds
                     else:
                         for ch in range(nc):
-                            cleaned, _ = v18._fft_cleanup_cpu_cached(
+                            cleaned, _ = _cleanup_cached(
                                 y[:, ch], edges[k], edges[k + 1],
                                 fs, local_cleanup_cache)
                             _accumulate_channel(ch, cleaned)

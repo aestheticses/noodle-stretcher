@@ -388,6 +388,161 @@ class V2FracSmokeTest(unittest.TestCase):
             self.assertGreater(info["v2_frac_stats"]["bands_frac_delete"], 0)
             self.assertIs(v19.stretch_band_v19_joint, orig_joint)
 
+    def test_fast_q4_mapping_and_render_equivalence(self):
+        """fast 的 4 相位/q4 路径与通用浮点参考在同一 1/4 网格上逐位一致。"""
+        fs = 8000
+        n = 6000
+        t = np.arange(n, dtype=np.float64)
+        P = 13.5
+        L = (0.2 * np.sin(2 * np.pi * t / P + 0.3)
+             + 0.05 * np.sin(2 * np.pi * t / 7.3 + 0.1)).astype(np.float16)
+        R = (0.6 * L + 0.02 * np.sin(2 * np.pi * t / 9.7)).astype(np.float16)
+        beta = vf.V2_FRAC_FAST_BETA
+        self.assertEqual(vf._phase_table(16, 4, beta).shape, (5, 16))
+        for ratio in (1.2, 0.8):
+            T = int(round(ratio * n))
+            plan = vf.plan_events_frac_v2(
+                L.astype(np.float64), T, period_denom=4, profile="fast")
+            self.assertEqual(plan["period_denom"], 4)
+            self.assertIn(plan["kind"], ("insert", "delete"))
+            for fade in (False, True):
+                for div in (4, 8):
+                    q4_ref, f_ref = vf._build_mapping_q4_ref(
+                        plan, fade_enabled=fade, fade_divisor=div)
+                    q4_vec, f_vec = vf._build_mapping_q4(
+                        plan, fade_enabled=fade, fade_divisor=div)
+                    self.assertTrue(np.array_equal(q4_ref, q4_vec))
+                    self.assertEqual(f_ref, f_vec)
+                q_float, f_float = vf._build_mapping(
+                    plan, fade_enabled=fade)
+                q4_vec, f_vec = vf._build_mapping_q4(
+                    plan, fade_enabled=fade, fade_divisor=4)
+                valid = np.isfinite(q_float)
+                self.assertTrue(np.array_equal(
+                    q4_vec[valid],
+                    np.rint(q_float[valid] * 4.0).astype(np.int64)))
+                self.assertTrue(np.all(q4_vec[~valid] == -1))
+                self.assertEqual(len(f_float), len(f_vec))
+                for a, b in zip(f_float, f_vec):
+                    self.assertEqual(a[0], b[0])
+                    self.assertEqual(a[1], b[1])
+                    self.assertAlmostEqual(a[2] * 4.0, b[2], places=9)
+                    self.assertAlmostEqual(a[3] * 4.0, b[3], places=9)
+                y_float, sf = vf._render_channels(
+                    [L, R], q_float, f_float, taps=16, phases=4, beta=beta)
+                y_q4, sq = vf._render_channels_q4(
+                    [L, R], q4_vec, f_vec, taps=16, phases=4, beta=beta)
+                self.assertEqual(sf, sq)
+                for a, b in zip(y_float, y_q4):
+                    self.assertEqual(a.dtype, np.float16)
+                    self.assertTrue(np.array_equal(a, b))
+            # fast 单带入口走同一 q4 路径且输出有限。
+            y = vf.stretch_band_v2_frac_joint(
+                np.stack([L, R], axis=1), fs, T, 300, 700, profile="fast")
+            self.assertEqual(y.dtype, np.float16)
+            self.assertEqual(y.shape, (T, 2))
+            self.assertTrue(np.isfinite(y).all())
+
+    def test_fast_profile_metadata_and_isolation(self):
+        """fast 的 44带/0.20/16tap/4相位/q4/fade off 生效，且不污染标准与旧V1 fast。"""
+        fs = 48000
+        n = 4800
+        t = np.arange(n, dtype=np.float64) / fs
+        L = 0.2 * np.sin(2 * np.pi * 440.0 * t + 0.1)
+        R = (0.15 * np.sin(2 * np.pi * 440.0 * t + 0.6)
+             + 0.05 * np.sin(2 * np.pi * 330.0 * t))
+        x = np.stack([L, R], axis=1)
+        T = int(round(1.2 * n))
+        orig_joint = v19.stretch_band_v19_joint
+        orig_ratio = v1.V1_CORE_ADMISSION_RATIO
+        orig_legacy_fast = v1.V1_FAST_CORE_ADMISSION_RATIO
+        with tempfile.TemporaryDirectory() as td:
+            inp = os.path.join(td, "fast_in.wav")
+            out_fast = os.path.join(td, "fast_out.flac")
+            out_std = os.path.join(td, "std_out.flac")
+            sf.write(inp, x, fs, subtype="PCM_24")
+            info = vf.process_wav(inp, out_fast, ratio=1.2,
+                                  verbose=False, output_format="flac",
+                                  profile="fast")
+            self.assertEqual(info["profile"], "fast")
+            self.assertEqual(info["core_admission_ratio"], 0.20)
+            self.assertEqual(info["interpolation_taps"], 16)
+            self.assertEqual(info["phase_count"], 4)
+            self.assertEqual(info["period_denom"], 4)
+            self.assertEqual(info["period_fractional_bits"], 2)
+            self.assertEqual(info["coordinate_mode"], "q4_int_shift_mask")
+            self.assertEqual(info["fade_mode"], "off")
+            self.assertFalse(info["fade_enabled"])
+            self.assertGreater(info["v2_frac_stats"]["bands_total"], 0)
+            self.assertLessEqual(info["v2_frac_stats"]["bands_total"], 44)
+            self.assertEqual(info["v2_frac_stats"]["fades_applied"], 0)
+            self.assertEqual(info["v2_frac_fast"]["admission_ratio"], 0.20)
+            y, sr = sf.read(out_fast, dtype="float64", always_2d=True)
+            self.assertEqual(sr, fs)
+            self.assertEqual(y.shape, (T, 2))
+            self.assertTrue(np.isfinite(y).all())
+
+            # 旧 V1 fast 的 0.16 定义不能被 V2-frac fast 改掉。
+            self.assertEqual(v1.V1_FAST_CORE_ADMISSION_RATIO, 0.16)
+            self.assertEqual(v1._profile_settings("fast")
+                             ["core_admission_ratio"], 0.16)
+            with vf._frac_core("fast", fs=44100):
+                exp_fast = v1.make_core_target_fs(
+                    v20.V20_FAST_BAND_EDGES, admission_ratio=0.20,
+                    fs=44100)
+                self.assertTrue(np.array_equal(
+                    v20.V20_FAST_BAND_TARGET_FS, exp_fast))
+                self.assertEqual(v1.V1_CORE_ADMISSION_RATIO, 0.20)
+            self.assertIs(v19.stretch_band_v19_joint, orig_joint)
+            self.assertEqual(v1.V1_CORE_ADMISSION_RATIO, orig_ratio)
+
+            # 接着跑 standard：仍为 0.16/32tap/16相位/1/16网格/float q/always fade。
+            info_s = vf.process_wav(inp, out_std, ratio=1.2,
+                                    verbose=False, output_format="flac",
+                                    profile="standard")
+            self.assertEqual(info_s["profile"], "standard")
+            self.assertEqual(info_s["core_admission_ratio"], 0.16)
+            self.assertEqual(info_s["interpolation_taps"], 32)
+            self.assertEqual(info_s["phase_count"], 16)
+            self.assertEqual(info_s["period_denom"], 16)
+            self.assertEqual(info_s["period_fractional_bits"], 4)
+            self.assertEqual(info_s["coordinate_mode"], "float32_q")
+            self.assertEqual(info_s["fade_mode"],
+                             "always_cosine_round_p_over_4")
+            self.assertTrue(info_s["fade_enabled"])
+            self.assertGreater(
+                info_s["v2_frac_stats"]["fades_applied"], 0)
+            ys, sr2 = sf.read(out_std, dtype="float64", always_2d=True)
+            self.assertEqual(sr2, fs)
+            self.assertEqual(ys.shape, (T, 2))
+            self.assertTrue(np.isfinite(ys).all())
+            self.assertIs(v19.stretch_band_v19_joint, orig_joint)
+            self.assertEqual(v1.V1_CORE_ADMISSION_RATIO, orig_ratio)
+            self.assertEqual(v1.V1_FAST_CORE_ADMISSION_RATIO,
+                             orig_legacy_fast)
+
+    def test_fast_cleanup_order_option(self):
+        """fast cleanup 阶数选项：4 阶与原式一致；2 阶可用且更短；默认仍是4。"""
+        from noodle_stretcher.gpu import gpu2pipe
+        fs = 48000
+        lo, hi = 500.0, 1500.0
+        sos0, edge0 = gpu2pipe._cleanup_sos_and_edge(lo, hi, fs)
+        sos4, edge4 = v18._v18_cleanup_sos_and_edge(lo, hi, fs, order=4)
+        self.assertEqual(edge4, edge0)
+        self.assertTrue(np.array_equal(sos4, sos0))
+        sos2, edge2 = v18._v18_cleanup_sos_and_edge(lo, hi, fs, order=2)
+        self.assertLess(edge2, edge4)
+        self.assertLess(sos2.shape[0], sos4.shape[0])
+        x = (0.1 * np.sin(2 * np.pi * 300.0 * np.arange(3000) / fs)
+             ).astype(np.float16)
+        y4, _ = v18._fft_cleanup_cpu_cached(x, lo, hi, fs, {}, order=4)
+        y2, _ = v18._fft_cleanup_cpu_cached(x, lo, hi, fs, {}, order=2)
+        self.assertEqual(y4.dtype, np.float16)
+        self.assertEqual(y2.dtype, np.float16)
+        self.assertEqual(y4.shape, x.shape)
+        self.assertEqual(y2.shape, x.shape)
+        self.assertTrue(np.isfinite(y2).all())
+
     def test_components_and_process_wav_and_defaults_untouched(self):
         fs = 48000
         n = 4800
@@ -451,9 +606,15 @@ class V2FracSmokeTest(unittest.TestCase):
             self.assertTrue(info["delete_frac_supported"])
             self.assertEqual(info["fractional_scope"], "float_insert_and_delete")
             self.assertEqual(info["frames"], T)
-            self.assertEqual(info["fade_mode"], "always_cosine_round_p_over_4")
+            # fast 是独立产品档：关闭接缝 fade、q4 整数坐标、1/4 周期网格。
+            self.assertEqual(info["fade_mode"], "off")
+            self.assertFalse(info["fade_enabled"])
+            self.assertEqual(info["coordinate_mode"], "q4_int_shift_mask")
+            self.assertEqual(info["period_denom"], 4)
+            self.assertEqual(info["phase_count"], 4)
+            self.assertEqual(info["interpolation_taps"], 16)
             self.assertGreater(info["v2_frac_stats"]["bands_total"], 0)
-            self.assertGreater(info["v2_frac_stats"]["fades_applied"], 0)
+            self.assertEqual(info["v2_frac_stats"]["fades_applied"], 0)
             self.assertIs(v19.stretch_band_v19_joint, orig_joint)
             self.assertIs(v20.V20_CORE_BAND_TARGET_FS, orig_std)
             self.assertIs(v20.V20_FAST_BAND_TARGET_FS, orig_fast)

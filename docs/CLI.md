@@ -54,6 +54,11 @@ usage: 音乐拉面师傅_CPU.exe [-h] [--ratio RATIO] [--pitch PITCH]
 命令行不会自动推导输出文件名，`output` 必须显式给出。参数错误返回 2；处理失败返回非 0。
 进度日志由 V2-frac 核心写到标准错误。
 
+`--profile fast` 走 V2-frac fast 档：44 活动带、准入 0.20、周期 1/4 样本
+（2 位小数/4 相位）、16-tap Kaiser（β=5.50）、q4 整数坐标、关闭接缝 fade；
+标准档仍为 87 带、0.16 准入、1/16 样本、32 tap、16 相位与 always fade。
+旧 `--stereo-mode v1/v2/v3` 的 fast 参数保持原样。
+
 ## 相关说明
 
 - 命令行与桌面界面共用同一个标准 V2-frac 核心、同一档位定义与输出格式；桌面界面额外支持 M4A 输入、

@@ -6,6 +6,12 @@
 
 当前版本：**v1.0.0** · 项目源码许可证：**MPL-2.0** · [下载预编译包](https://github.com/aestheticses/noodle-stretcher/releases)
 
+> **2026-12-28 更新说明**
+> - **V2-frac `fast` 档升级**：`--profile fast` 沿用 44 条活动带，准入提高到 **0.20**；周期改为 **1/4 样本网格（2 位小数、4 相位）**，fast 路径用整数 **q4** 坐标（`q4>>2` / `q4&3`），不再做浮点 floor/相位乘法；插值改为 **16-tap Kaiser（β=5.50）**；关闭接缝 fade；fast 的 insert 映射向量化；保留双向过零锚点与 `T<N` 浮点 delete。标准档的 0.16 / 1/16 网格 / 32 tap / 16 相位 / always fade 全部不变。
+> - 同机 40 s 标准测例（44.1 kHz、双声道、ratio 1.2）：旧 fast 31.21 s / 1.265 GB，新 fast **13.27 s / 1.279 GB**（wall −57.5%）；RMS 差 <0.00001 dB。旧 V1/V2/V3 的 fast 档仍是 0.16，不受此改动影响。
+> - 长文件外层分段改为 **标称 40 s、在 ±5 s 内按 10 ms hop 搜索 0.2 s 最低 RMS 细窗剪口、重叠 0.2 s**；搜索仍受 `V18_CHUNK_WORK_FRAMES` 工作帧预算约束。
+> - fast 的可调实验环境变量：`V2_FRAC_FAST_TAPS`、`V2_FRAC_FAST_BETA`、`V2_FRAC_FAST_FADE`、`V2_FRAC_FAST_FADE_DIVISOR`、`V2_FRAC_FAST_CLEANUP_ORDER`、`V20_FAST_WORKERS`；默认值即产品定义。
+
 > **2026-12-27 更新说明**
 > - **V2-frac 成为标准线路**：默认 `--stereo-mode v2frac`（CLI/UI 通过 `v1.main` 分派）走 V2-frac；左声道浮点零交叉/周期（1/16 采样点网格），左右共享同一浮点源时间映射 + 32-tap Kaiser-windowed-sinc 分数延迟；T>N 插入与 T<N 删除走同一套浮点算法；默认关闭时间误差抖动。
 > - 桌面界面、命令行与打包统一入口：两者合并为同一个 exe，无参数/双击打开界面，带参数走命令行。旧 V1 可显式用 `--stereo-mode v1`。
@@ -238,7 +244,7 @@ V1 的入口在 [`src/noodle_stretcher/core/v1.py`](src/noodle_stretcher/core/v1
 | 活动带数 | standard `87` / fast `44` | 各自再加 1 条极低频线性插值支路；左右声道各自分带 |
 | 候选锚点 | 全部上升/下降过零点 | `cz[i]` 的周期到下一个同方向零点 `cz[i+2]`；不固定奇偶 |
 | 拉长/缩短触发 | `half_period` | `2*err_num > N*period` 插，`2*err_num < −N*period` 删；可设 `V1_TRIGGER_RULE=zero_sign` |
-| 六区核心准入 | standard `0.16` / fast `0.16` | 带的上界 `≤ 系数×目标核心采样率` 才进低 rate 区，否则升到高 rate；六档核心目标采样率按输入 fs 联动 |
+| 六区核心准入 | V1/V2/V3：standard `0.16` / fast `0.16`；**V2-frac fast `0.20`** | 带的上界 `≤ 系数×目标核心采样率` 才进低 rate 区，否则升到高 rate；六档核心目标采样率按输入 fs 联动 |
 | 时间误差抖动 | **默认关闭**（standard / fast） | 旧实验路径可显式设 `V1_DITHER_MODE=uniform` + `V1_DITHER_AMPLITUDE=0.1`；种子 `20261227`，每声道独立流 |
 | 整周期缩放 | **关闭** | 插入的周期原样复制；删除不重采样邻周期；仅输出末端裁/补 |
 | cleanup | 4阶 Butterworth 幅频平方，零相位 | 活动带逐带；极低频线性支路不做 |

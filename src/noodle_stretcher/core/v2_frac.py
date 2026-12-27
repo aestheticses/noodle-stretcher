@@ -32,6 +32,9 @@
 - 相位表阶段数/抽头数/β 可用环境变量或参数覆盖：V2_FRAC_TAPS（默认32）、
   V2_FRAC_PHASES（默认16，与 1/16 样本周期网格对应）、
   V2_FRAC_KAISER_BETA（默认8.6）。
+- fast 档为独立产品参数：44 带、准入 0.20、1/4 样本网格（2 位小数/4 相位）、
+  16 tap（重新标定 β）、整数 q4 坐标（q4>>2 与 q4&3）、fast 专属 fade 与
+  cleanup。标准档的以上默认全部不变。
 - 需要整数输出长度 T：natural_len 是浮点，超出部分按 T 截断、不足部分补零。
 """
 from __future__ import annotations
@@ -58,6 +61,50 @@ V2_FRAC_PERIOD_DENOM = 16
 # 线程同时持有整带数百万个 Python 标量；base 项在块内预先算好，循环里
 # 不再重复做 T_over_N*a - a。
 V2_FRAC_PLAN_CHUNK = 4096
+
+# ---- V2-frac fast：独立产品参数（不改 V1/V2/V3 旧 fast 的 0.16 准入） ----
+# 44 活动带沿用 v20.V20_FAST_BAND_EDGES；准入只在本模块 fast 档生效。
+V2_FRAC_FAST_ADMISSION_RATIO = 0.20
+V2_FRAC_FAST_TAPS = int(os.environ.get("V2_FRAC_FAST_TAPS", "16"))
+V2_FRAC_FAST_PHASES = 4
+# 16-tap 最优区间比 32-tap 的 8.6 低很多；按 0.02–0.40fs 加权通带 RMS 取 5.50
+# （见 _work/v2frac_fast_20261228/params/README.md）。
+V2_FRAC_FAST_BETA = float(os.environ.get("V2_FRAC_FAST_BETA", "5.5"))
+# 自然周期/零交叉量化到 1/4 个原采样：2 位小数、4 相位。
+V2_FRAC_FAST_PERIOD_DENOM = 4
+# fast 默认关闭副本/删除接缝 fade；可用环境变量做 A/B（1=开）。
+V2_FRAC_FAST_FADE = os.environ.get("V2_FRAC_FAST_FADE", "0") == "1"
+V2_FRAC_FAST_FADE_DIVISOR = int(
+    os.environ.get("V2_FRAC_FAST_FADE_DIVISOR", "4"))
+# fast cleanup 阶数由 v20.V20_FAST_CLEANUP_ORDER 管理（默认4=原式；
+# 2=简化，环境变量 V2_FRAC_FAST_CLEANUP_ORDER 可覆盖）。
+
+
+def _frac_params(profile=None):
+    """返回当前档位的 V2-frac 参数；None 等同于 standard 当前默认。"""
+    if profile in (None, "standard"):
+        return {
+            "profile": "standard",
+            "taps": int(V2_FRAC_TAPS),
+            "phases": int(V2_FRAC_PHASES),
+            "beta": float(V2_FRAC_KAISER_BETA),
+            "period_denom": int(V2_FRAC_PERIOD_DENOM),
+            "fade": bool(V2_FRAC_FADE),
+            "fade_divisor": 4,
+            "q4": False,
+        }
+    if profile == "fast":
+        return {
+            "profile": "fast",
+            "taps": int(V2_FRAC_FAST_TAPS),
+            "phases": int(V2_FRAC_FAST_PHASES),
+            "beta": float(V2_FRAC_FAST_BETA),
+            "period_denom": int(V2_FRAC_FAST_PERIOD_DENOM),
+            "fade": bool(V2_FRAC_FAST_FADE),
+            "fade_divisor": int(V2_FRAC_FAST_FADE_DIVISOR),
+            "q4": True,
+        }
+    raise ValueError("unknown V2-frac profile: %r" % (profile,))
 
 
 # ---------------------------------------------------------------------------
@@ -141,8 +188,8 @@ def _phase_table(taps, phases, beta):
     phases = int(phases)
     if taps < 4 or taps % 2 != 0:
         raise ValueError("taps must be an even integer >= 4")
-    if phases < 16:
-        raise ValueError("phases must be >= 16")
+    if phases < 4:
+        raise ValueError("phases must be >= 4")
     half = taps // 2
     p = np.arange(phases + 1, dtype=np.float64) / float(phases)
     k = np.arange(-half + 1, half + 1, dtype=np.float64)
@@ -284,6 +331,99 @@ def interpolate_fractional(x, q, taps=None, phases=None, beta=None,
         [x], q, taps=taps, phases=phases, beta=beta, chunk=chunk)[0]
 
 
+def _interpolate_fractional_channels_q4(channels, q4, taps=None,
+                                        phases=4, beta=None, chunk=1 << 18):
+    """fast 专用：q4 为 1/4 样本整数源坐标，右移取整数样本、按位与取相位。
+
+    q4 < 0 或超过 (N-1)*4 的位置输出 0；内部只支持 4 相位（2 位小数）。
+    与通用浮点路径在同一个 1/4 网格上的结果逐位一致（同一相位表、
+    同一 f32 累加顺序）。
+    """
+    if phases is None:
+        phases = 4
+    phases = int(phases)
+    if phases != 4:
+        raise ValueError("q4 interpolation requires phases == 4")
+    if taps is None:
+        taps = V2_FRAC_TAPS
+    if beta is None:
+        beta = V2_FRAC_KAISER_BETA
+    xs = [np.asarray(ch, dtype=np.float16) for ch in channels]
+    if not xs:
+        raise ValueError("at least one channel is required")
+    if any(x.ndim != 1 for x in xs):
+        raise ValueError("_interpolate_fractional_channels_q4 expects 1-D channels")
+    n = int(xs[0].size)
+    if any(int(x.size) != n for x in xs):
+        raise ValueError("channels must have the same length")
+    nc = len(xs)
+    q4 = np.asarray(q4)
+    if not np.issubdtype(q4.dtype, np.integer):
+        raise ValueError("q4 must be an integer array")
+    qs = q4.reshape(-1)
+    m = int(qs.size)
+    tab = _phase_table(int(taps), 4, float(beta))
+    taps = int(taps)
+    half = taps // 2
+    pad_left = half - 1
+    pad_right = half
+    xpads = []
+    for x in xs:
+        xpad = np.empty(n + pad_left + pad_right, dtype=np.float16)
+        xpad[:pad_left] = np.float16(0.0)
+        xpad[pad_left:pad_left + n] = x
+        xpad[pad_left + n:] = np.float16(0.0)
+        xpads.append(xpad)
+    outs = [np.zeros(m, dtype=np.float16) for _ in range(nc)]
+    max_q4 = 4 * (n - 1)
+    valid = (qs >= 0) & (qs <= max_q4)
+    if not np.any(valid):
+        return [o.reshape(q4.shape) for o in outs]
+    q4v = np.where(valid, qs, np.zeros((), dtype=qs.dtype))
+    tab32 = np.ascontiguousarray(tab.astype(np.float32))
+    offs = [int(v) for v in range(-half + 1, half + 1)]
+    CH = int(chunk)
+    for c0 in range(0, m, CH):
+        c1 = min(m, c0 + CH)
+        qch = q4v[c0:c1]
+        vch = valid[c0:c1]
+        ib = qch >> 2
+        p0 = qch & 3
+        base = ib + pad_left
+        if nc == 1:
+            acc = np.zeros(c1 - c0, dtype=np.float32)
+            xp0 = xpads[0]
+            for j, off in enumerate(offs):
+                acc += tab32[p0, j] * xp0[base + off]
+            acc[~vch] = np.float32(0.0)
+            outs[0][c0:c1] = acc
+        elif nc == 2:
+            acc0 = np.zeros(c1 - c0, dtype=np.float32)
+            acc1 = np.zeros(c1 - c0, dtype=np.float32)
+            xp0 = xpads[0]
+            xp1 = xpads[1]
+            for j, off in enumerate(offs):
+                w = tab32[p0, j]
+                idx = base + off
+                acc0 += w * xp0[idx]
+                acc1 += w * xp1[idx]
+            acc0[~vch] = np.float32(0.0)
+            acc1[~vch] = np.float32(0.0)
+            outs[0][c0:c1] = acc0
+            outs[1][c0:c1] = acc1
+        else:
+            accs = [np.zeros(c1 - c0, dtype=np.float32) for _ in range(nc)]
+            for j, off in enumerate(offs):
+                w = tab32[p0, j]
+                idx = base + off
+                for ci in range(nc):
+                    accs[ci] += w * xpads[ci][idx]
+            for ci in range(nc):
+                accs[ci][~vch] = np.float32(0.0)
+                outs[ci][c0:c1] = accs[ci]
+    return [o.reshape(q4.shape) for o in outs]
+
+
 # ---------------------------------------------------------------------------
 # 浮点零交叉 / 浮点周期 / 浮点 insert 计划
 # ---------------------------------------------------------------------------
@@ -317,7 +457,7 @@ def fractional_zero_crossings(x, scale=None):
 
 
 def plan_events_frac_v2(x, target_frames, dither_seed=None, profile=None,
-                        quiet_mask=None):
+                        quiet_mask=None, period_denom=None):
     """V2-frac：左声道浮点零交叉/浮点周期/浮点累计误差的 insert/delete 计划。
 
     T==N identity；T>N insert（counts + gap_zero_insert）；T<N delete
@@ -341,10 +481,15 @@ def plan_events_frac_v2(x, target_frames, dither_seed=None, profile=None,
         cfg = v1._profile_settings(profile)
         dither_mode = cfg["dither_mode"]
         dither_amplitude = cfg["dither_amplitude_frames"]
+    denom = (V2_FRAC_PERIOD_DENOM if period_denom is None
+             else int(period_denom))
+    if denom < 1:
+        raise ValueError("period_denom must be >= 1")
     plan = {
         "N": N, "T": T, "ratio": T / float(N),
         "trigger_rule": rule, "dither_mode": dither_mode, "dither_seed": seed,
         "dither_amplitude_frames": dither_amplitude,
+        "period_denom": denom,
         "zero_crossing": "linear_subsample_interp",
         "periods_are_float": True,
         "silence_gap_count": 0,
@@ -363,9 +508,9 @@ def plan_events_frac_v2(x, target_frames, dither_seed=None, profile=None,
             raise ValueError("quiet_mask must be a 1-D bool array matching x")
     x_clean = np.where(quiet, 0.0, x)
     z, upfull, near1 = fractional_zero_crossings(x_clean, scale)
-    # 用户口径：周期 p 改为 n + k/16（4 位小数采样点）。把零交叉位置也
-    # 量化到同一 1/16 网格，这样 z[i+2]-z[i] 与之后的 q[n] 都严格是 1/16 的倍数。
-    z = np.round(z * V2_FRAC_PERIOD_DENOM) / V2_FRAC_PERIOD_DENOM
+    # 把零交叉位置量化到周期网格（标准 1/16，fast 1/4），这样 z[i+2]-z[i]
+    # 与之后的 q[n] 都严格是该网格的倍数。
+    z = np.round(z * denom) / denom
     if z.size < 4:
         plan.update(kind="fallback_endpoint", natural_len=float(N))
         return plan
@@ -396,7 +541,7 @@ def plan_events_frac_v2(x, target_frames, dither_seed=None, profile=None,
             if sc == 0.0:
                 continue
             zl, upl, _ = fractional_zero_crossings(seg, sc)
-            zl = np.round(zl * V2_FRAC_PERIOD_DENOM) / V2_FRAC_PERIOD_DENOM
+            zl = np.round(zl * denom) / denom
             if zl.size < 4:
                 continue
             al = rs + zl[:-2]
@@ -705,6 +850,276 @@ def _build_delete_mapping(plan, fade_enabled):
     return q, fades
 
 
+def _build_mapping_q4_ref(plan, fade_enabled=None, fade_divisor=4):
+    """fast 专用：把 insert/delete 计划展开为 1/4 样本整数坐标 q4。
+
+    q4[n] = 4*q[n]；q4=-1 表示补零。整数边界、相位都在这个网格上，
+    插值时只需要 q4>>2 与 q4&3。fades 为 (n0, F, delta_q4, next_pos_q4)。
+    """
+    if fade_enabled is None:
+        fade_enabled = V2_FRAC_FADE
+    if plan["kind"] == "delete":
+        return _build_delete_mapping_q4(plan, fade_enabled, fade_divisor)
+    N = int(plan["N"])
+    T = int(plan["T"])
+    anchors = np.asarray(plan["anchors"], dtype=np.float64)
+    periods = np.asarray(plan["periods"], dtype=np.float64)
+    counts = np.asarray(plan["counts"], dtype=np.int64)
+    gap_zero = np.asarray(plan["gap_zero_insert"], dtype=np.int64)
+    gap_starts = np.asarray(plan["gap_starts"], dtype=np.int64)
+    anchors4 = np.rint(anchors * 4.0).astype(np.int64)
+    periods4 = np.rint(periods * 4.0).astype(np.int64)
+    if not np.allclose(anchors * 4.0, anchors4, atol=0.0):
+        raise ValueError("fast q4 plan anchors are not on a 1/4-sample grid")
+    if not np.allclose(periods * 4.0, periods4, atol=0.0):
+        raise ValueError("fast q4 plan periods are not on a 1/4-sample grid")
+    events = []
+    for i in np.flatnonzero(counts).tolist():
+        events.append((int(anchors4[i]), 1, int(periods4[i]),
+                       int(counts[i])))
+    for gi in np.flatnonzero(gap_zero).tolist():
+        events.append((int(gap_starts[gi]) * 4, 0, 0, int(gap_zero[gi])))
+    events.sort(key=lambda e: (e[0], e[1]))
+
+    q4 = np.full(T, -1, dtype=np.int64)
+    n4_all = np.arange(T, dtype=np.int64) * 4
+    out_pos4 = 0
+    src_pos4 = 0
+    fades = []
+    ne = len(events)
+    N4 = N * 4
+
+    def fill_linear(o0_4, offset4, length4):
+        o1_4 = o0_4 + length4
+        n0 = (o0_4 + 3) // 4
+        n1 = min(T, (o1_4 + 3) // 4)
+        if n1 > n0:
+            np.add(n4_all[n0:n1], offset4, out=q4[n0:n1])
+        return o1_4
+
+    for idx, (pos4, kind, p4, count) in enumerate(events):
+        if pos4 > src_pos4:
+            out_pos4 = fill_linear(out_pos4, src_pos4 - out_pos4,
+                                   pos4 - src_pos4)
+        src_pos4 = pos4
+        if kind == 0:
+            out_pos4 += int(count) * 4
+            continue
+        next_pos4 = (events[idx + 1][0] if idx + 1 < ne else N4)
+        for j in range(count):
+            o0_4 = out_pos4
+            o1_4 = fill_linear(o0_4, pos4 - o0_4, p4)
+            if fade_enabled:
+                F = max(1, int(round(p4 / (4.0 * int(fade_divisor)))))
+                if F >= 2:
+                    fn4 = (pos4 + p4 if j < count - 1 else next_pos4)
+                    fades.append((int((o0_4 + 3) // 4), F, int(p4),
+                                  int(fn4)))
+            out_pos4 = o1_4
+    if src_pos4 < N4:
+        out_pos4 = fill_linear(out_pos4, src_pos4 - out_pos4,
+                               N4 - src_pos4)
+    return q4, fades
+
+
+def _build_delete_mapping_q4(plan, fade_enabled, fade_divisor=4):
+    """fast 专用 delete 计划的 q4 整数映射。"""
+    N = int(plan["N"])
+    T = int(plan["T"])
+    anchors = np.asarray(plan["anchors"], dtype=np.float64)
+    ends = np.asarray(plan["ends"], dtype=np.float64)
+    skip = np.asarray(plan["skip"], dtype=bool)
+    anchors4 = np.rint(anchors * 4.0).astype(np.int64)
+    ends4 = np.rint(ends * 4.0).astype(np.int64)
+    if not (np.allclose(anchors * 4.0, anchors4, atol=0.0)
+            and np.allclose(ends * 4.0, ends4, atol=0.0)):
+        raise ValueError("fast q4 delete plan is not on a 1/4-sample grid")
+    spans = []
+    if np.any(skip):
+        spans.extend(zip(anchors4[skip].tolist(), ends4[skip].tolist()))
+    gd = np.asarray(plan["gap_delete_len"]) > 0
+    if np.any(gd):
+        gs = (np.asarray(plan["gap_delete_start"])[gd] * 4).tolist()
+        gl = (np.asarray(plan["gap_delete_len"])[gd] * 4).tolist()
+        for s0, ln in zip(gs, gl):
+            spans.append((int(s0), int(s0 + ln)))
+    spans.sort(key=lambda se: se[0])
+    merged = []
+    for z, e in spans:
+        if e <= z:
+            continue
+        if merged and z <= merged[-1][1]:
+            if e > merged[-1][1]:
+                merged[-1] = (merged[-1][0], e)
+        else:
+            merged.append((z, e))
+
+    q4 = np.full(T, -1, dtype=np.int64)
+    n4_all = np.arange(T, dtype=np.int64) * 4
+    fades = []
+    out_pos4 = 0
+    src_pos4 = 0
+    N4 = N * 4
+
+    def fill_linear(o0_4, offset4, length4):
+        o1_4 = o0_4 + length4
+        n0 = (o0_4 + 3) // 4
+        n1 = min(T, (o1_4 + 3) // 4)
+        if n1 > n0:
+            np.add(n4_all[n0:n1], offset4, out=q4[n0:n1])
+        return o1_4
+
+    for idx, (z4, e4) in enumerate(merged):
+        if z4 > src_pos4:
+            out_pos4 = fill_linear(out_pos4, src_pos4 - out_pos4,
+                                   z4 - src_pos4)
+        del_len4 = e4 - z4
+        if fade_enabled and e4 < N4:
+            F = max(1, int(round(del_len4 / (4.0 * int(fade_divisor)))))
+            if F >= 2:
+                next_bound4 = (merged[idx + 1][0] if idx + 1 < len(merged)
+                               else N4)
+                fades.append((int((out_pos4 + 3) // 4), F, -int(del_len4),
+                              int(next_bound4)))
+        src_pos4 = e4
+    if src_pos4 < N4:
+        out_pos4 = fill_linear(out_pos4, src_pos4 - out_pos4,
+                               N4 - src_pos4)
+    return q4, fades
+
+
+@functools.lru_cache(maxsize=8)
+def _q4_index_ramp(T, dtype_name="int64"):
+    """4*n 只读缓存：同一个 T 的各频带共用，避免每个 worker 反复分配。"""
+    a = (np.arange(int(T), dtype=np.int64) * 4).astype(dtype_name)
+    a.flags.writeable = False
+    return a
+
+
+def _q4_dtype_for(N, T):
+    """典型曲目用 int32 存 q4（每帧 4 字节，约为 int64 的一半内存）。"""
+    if max(int(N), int(T)) * 4 <= np.iinfo(np.int32).max:
+        return np.dtype(np.int32)
+    return np.dtype(np.int64)
+
+
+def _build_mapping_q4(plan, fade_enabled=None, fade_divisor=4):
+    """fast 专用向量化 q4 映射（insert 走段表 + np.repeat，delete 走参考实现）。"""
+    if fade_enabled is None:
+        fade_enabled = V2_FRAC_FADE
+    if plan["kind"] == "delete":
+        return _build_delete_mapping_q4(plan, fade_enabled, fade_divisor)
+    N = int(plan["N"])
+    T = int(plan["T"])
+    anchors = np.asarray(plan["anchors"], dtype=np.float64)
+    periods = np.asarray(plan["periods"], dtype=np.float64)
+    counts = np.asarray(plan["counts"], dtype=np.int64)
+    gap_zero = np.asarray(plan["gap_zero_insert"], dtype=np.int64)
+    gap_starts = np.asarray(plan["gap_starts"], dtype=np.int64)
+    anchors4 = np.rint(anchors * 4.0).astype(np.int64)
+    periods4 = np.rint(periods * 4.0).astype(np.int64)
+    if not np.allclose(anchors * 4.0, anchors4, atol=0.0):
+        raise ValueError("fast q4 plan anchors are not on a 1/4-sample grid")
+    if not np.allclose(periods * 4.0, periods4, atol=0.0):
+        raise ValueError("fast q4 plan periods are not on a 1/4-sample grid")
+    events = []
+    for i in np.flatnonzero(counts).tolist():
+        events.append((int(anchors4[i]), 1, int(periods4[i]),
+                       int(counts[i])))
+    for gi in np.flatnonzero(gap_zero).tolist():
+        events.append((int(gap_starts[gi]) * 4, 0, 0, int(gap_zero[gi])))
+    events.sort(key=lambda e: (e[0], e[1]))
+    seglens = []
+    segoffs = []
+    seggaps = []
+    fades = []
+    out_pos4 = 0
+    src_pos4 = 0
+    offset4 = 0
+    N4 = N * 4
+    ne = len(events)
+    div = float(int(fade_divisor))
+    qdtype = _q4_dtype_for(N, T)
+    for idx, (pos4, kind, p4, count) in enumerate(events):
+        if pos4 > src_pos4:
+            n0 = (out_pos4 + 3) // 4
+            out_pos4 += pos4 - src_pos4
+            n1 = (out_pos4 + 3) // 4
+            if n1 > n0:
+                seglens.append(n1 - n0)
+                segoffs.append(offset4)
+                seggaps.append(False)
+            src_pos4 = pos4
+        if kind == 0:
+            n0 = (out_pos4 + 3) // 4
+            out_pos4 += int(count) * 4
+            n1 = (out_pos4 + 3) // 4
+            if n1 > n0:
+                seglens.append(n1 - n0)
+                segoffs.append(0)
+                seggaps.append(True)
+            offset4 = pos4 - out_pos4
+            continue
+        next_pos4 = events[idx + 1][0] if idx + 1 < ne else N4
+        if fade_enabled:
+            for j in range(count):
+                o0_4 = out_pos4
+                out_pos4 += p4
+                n0 = (o0_4 + 3) // 4
+                n1 = (out_pos4 + 3) // 4
+                if n1 > n0:
+                    seglens.append(n1 - n0)
+                    segoffs.append(pos4 - o0_4)
+                    seggaps.append(False)
+                F = max(1, int(round(p4 / (4.0 * div))))
+                if F >= 2:
+                    fn4 = (pos4 + p4 if j < count - 1 else next_pos4)
+                    fades.append((int(n0), F, int(p4), int(fn4)))
+        else:
+            for j in range(count):
+                o0_4 = out_pos4
+                out_pos4 += p4
+                n0 = (o0_4 + 3) // 4
+                n1 = (out_pos4 + 3) // 4
+                if n1 > n0:
+                    seglens.append(n1 - n0)
+                    segoffs.append(pos4 - o0_4)
+                    seggaps.append(False)
+        offset4 = pos4 - out_pos4
+    if src_pos4 < N4:
+        n0 = (out_pos4 + 3) // 4
+        out_pos4 += N4 - src_pos4
+        n1 = (out_pos4 + 3) // 4
+        if n1 > n0:
+            seglens.append(n1 - n0)
+            segoffs.append(offset4)
+            seggaps.append(False)
+    total = sum(seglens)
+    if total > T:
+        excess = total - T
+        while excess > 0 and seglens:
+            last = seglens[-1]
+            if last <= excess:
+                excess -= last
+                seglens.pop()
+                segoffs.pop()
+                seggaps.pop()
+            else:
+                seglens[-1] = last - excess
+                excess = 0
+    elif total < T:
+        seglens.append(T - total)
+        segoffs.append(0)
+        seggaps.append(True)
+    lens_arr = np.asarray(seglens, dtype=np.int64)
+    q4 = np.repeat(np.asarray(segoffs, dtype=qdtype), lens_arr)
+    gaps = np.repeat(np.asarray(seggaps, dtype=bool), lens_arr)
+    np.add(q4, _q4_index_ramp(T, qdtype.name), out=q4)
+    if gaps.any():
+        q4[gaps] = -1
+    return q4, fades
+
+
 def _render_channels(channels, q, fades, taps=None, phases=None, beta=None):
     """同一份 q 读取各声道；按 fades 做（always-on）互补升余弦淡化。"""
     ys = []
@@ -770,6 +1185,69 @@ def _render_channels(channels, q, fades, taps=None, phases=None, beta=None):
     return ys, stats
 
 
+def _render_channels_q4(channels, q4, fades, taps=None, phases=4, beta=None):
+    """fast 专用：整数 q4 读取 + 可选（关闭/缩短）互补升余弦接缝淡化。"""
+    q4 = np.asarray(q4)
+    if not np.issubdtype(q4.dtype, np.integer):
+        raise ValueError("q4 must be an integer array")
+    valid = q4 >= 0
+    q4_safe = np.where(valid, q4, np.zeros((), dtype=q4.dtype))
+    n = len(channels[0])
+    max_q4 = 4 * (n - 1)
+    ys = _interpolate_fractional_channels_q4(
+        channels, q4_safe, taps=taps, phases=phases, beta=beta)
+    if not valid.all():
+        ys = [np.where(valid, y, np.float16(0.0)).astype(np.float16, copy=False)
+              for y in ys]
+    stats = {"fades_applied": 0, "fade_frames": 0, "fades_skipped": 0}
+    if fades:
+        T = int(q4.size)
+        qcs = []
+        wins = []
+        meta = []
+        for (n0, F, delta4, next_pos4) in fades:
+            if n0 >= T or n0 < 0:
+                stats["fades_skipped"] += 1
+                continue
+            F_eff = min(int(F), T - n0)
+            if F_eff < 2:
+                stats["fades_skipped"] += 1
+                continue
+            seg = q4[n0:n0 + F_eff]
+            qc = seg + np.asarray(delta4, dtype=np.int32
+                                  if seg.dtype.itemsize < 8 else np.int64)
+            qa_ok = ((seg >= 0) & (seg < next_pos4)
+                     & (qc >= 0) & (qc <= max_q4))
+            bad = np.flatnonzero(~qa_ok)
+            if bad.size:
+                F_eff = int(bad[0])
+            if F_eff < 2:
+                stats["fades_skipped"] += 1
+                continue
+            qcs.append(qc[:F_eff].astype(np.int64, copy=False))
+            w_in = 0.5 * (1.0 - np.cos(
+                math.pi * np.arange(F_eff, dtype=np.float64)
+                / float(F_eff - 1)))
+            wins.append(w_in.astype(np.float32))
+            meta.append((n0, F_eff))
+            stats["fades_applied"] += 1
+            stats["fade_frames"] += F_eff
+        if qcs:
+            qc_all = np.concatenate(qcs)
+            conts = _interpolate_fractional_channels_q4(
+                channels, qc_all, taps=taps, phases=4, beta=beta)
+            for ci in range(len(channels)):
+                cont = conts[ci]
+                y = ys[ci]
+                pos = 0
+                for (n0, F_eff), w_in in zip(meta, wins):
+                    y[n0:n0 + F_eff] = ((np.float32(1.0) - w_in)
+                                        * cont[pos:pos + F_eff]
+                                        + w_in * y[n0:n0 + F_eff].copy())
+                    pos += F_eff
+    return ys, stats
+
+
 # ---------------------------------------------------------------------------
 # 单带入口与 V20 管线
 # ---------------------------------------------------------------------------
@@ -781,13 +1259,25 @@ def _quiet_mask(x):
 
 
 def stretch_band_v2_frac_joint(x, fs, target_frames, lo_hz, hi_hz,
-                               fade=None, taps=None, phases=None, beta=None):
+                               fade=None, taps=None, phases=None, beta=None,
+                               profile=None):
     """V2-frac 单带入口（v19.stretch_band_v19_joint 的替代）。
 
     nc=1/2；T>N 走浮点 insert；T<N 走浮点 delete（均为同一份浮点 q 供 L/R 共享）；
     左声道整段静音而右声道有声时仍回退原 V2（V1 逐声道 fallback）。
     """
     # fs/lo_hz/hi_hz 只为签名兼容（事件计划只用样点与累计时长；回退 V2 时需要 fs）。
+    params = _frac_params(profile)
+    if fade is None:
+        fade = params["fade"]
+    if taps is None:
+        taps = params["taps"]
+    if phases is None:
+        phases = params["phases"]
+    if beta is None:
+        beta = params["beta"]
+    if params["q4"] and int(phases) != 4:
+        raise ValueError("fast q4 path requires phases == 4")
     x = np.asarray(x, dtype=np.float16)
     if x.ndim == 1:
         x = x[:, None]
@@ -814,7 +1304,8 @@ def stretch_band_v2_frac_joint(x, fs, target_frames, lo_hz, hi_hz,
     if nc == 2:
         quiet_mask = _quiet_mask(L) & _quiet_mask(R)
     plan = plan_events_frac_v2(L, T, dither_seed=v1.V1_DITHER_SEED,
-                               profile=None, quiet_mask=quiet_mask)
+                               profile=profile, quiet_mask=quiet_mask,
+                               period_denom=params["period_denom"])
     kind = plan["kind"]
     if kind == "identity":
         _add_stats(bands_total=1, bands_identity=1)
@@ -829,10 +1320,17 @@ def stretch_band_v2_frac_joint(x, fs, target_frames, lo_hz, hi_hz,
         return v2.stretch_band_v2_joint(x, fs, T, lo_hz, hi_hz).astype(
             np.float16, copy=False)
 
-    q, fades = _build_mapping(plan, fade_enabled=fade)
     channels = [L] if nc == 1 else [L, R]
-    ys, fst = _render_channels(channels, q, fades, taps=taps, phases=phases,
-                               beta=beta)
+    if params["q4"]:
+        q4, fades = _build_mapping_q4(
+            plan, fade_enabled=fade,
+            fade_divisor=params["fade_divisor"])
+        ys, fst = _render_channels_q4(
+            channels, q4, fades, taps=taps, phases=4, beta=beta)
+    else:
+        q, fades = _build_mapping(plan, fade_enabled=fade)
+        ys, fst = _render_channels(channels, q, fades, taps=taps,
+                                   phases=phases, beta=beta)
     if kind == "insert":
         _add_stats(
             bands_total=1, bands_frac_insert=1,
@@ -876,12 +1374,18 @@ def _frac_core(profile="standard", fs=v1.V1_REFERENCE_FS):
         v20.V20_BAND_EDGES, admission_ratio=v1.V1_CORE_ADMISSION_RATIO, fs=fs)
     fast_targets = v1.make_core_target_fs(
         v20.V20_FAST_BAND_EDGES,
-        admission_ratio=v1.V1_FAST_CORE_ADMISSION_RATIO, fs=fs)
-    v19.stretch_band_v19_joint = stretch_band_v2_frac_joint
+        admission_ratio=V2_FRAC_FAST_ADMISSION_RATIO, fs=fs)
+
+    def _profile_joint(x, fs_, target_frames, lo_hz, hi_hz):
+        # 动态解析模块名：测试里 monkeypatch stretch_band_v2_frac_joint 仍生效。
+        return stretch_band_v2_frac_joint(
+            x, fs_, target_frames, lo_hz, hi_hz, profile=profile)
+
+    v19.stretch_band_v19_joint = _profile_joint
     v20.V20_CORE_BAND_TARGET_FS = std_targets
     v20.V20_FAST_BAND_TARGET_FS = fast_targets
     if profile == "fast":
-        v1.V1_CORE_ADMISSION_RATIO = v1.V1_FAST_CORE_ADMISSION_RATIO
+        v1.V1_CORE_ADMISSION_RATIO = V2_FRAC_FAST_ADMISSION_RATIO
         v1.V1_DITHER_MODE = v1.V1_FAST_DITHER_MODE
         v1.V1_DITHER_AMPLITUDE = v1.V1_FAST_DITHER_AMPLITUDE
     try:
@@ -917,6 +1421,7 @@ def process_wav(input_path, output_path, ratio=1.2, pitch_semitones=0.0,
                 verbose=True, output_format="flac", profile="standard"):
     """V2-frac 整文件入口（标准线路）：每带事件核心用浮点周期 + 分数延迟。"""
     effective = v1._profile_settings(profile)
+    params = _frac_params(profile)
     fs = v1._input_working_fs(input_path, pitch_semitones)
     with _collect_stats():
         with _frac_core(profile, fs=fs):
@@ -928,7 +1433,11 @@ def process_wav(input_path, output_path, ratio=1.2, pitch_semitones=0.0,
         stats = get_stats()
     info = dict(info)
     info["version"] = "V2-frac"
-    info["algorithm_label"] = "V2-frac standard (float period + fractional delay)"
+    if profile == "fast":
+        info["algorithm_label"] = (
+            "V2-frac fast (44 bands, 1/4 period, q4 integer coords)")
+    else:
+        info["algorithm_label"] = "V2-frac standard (float period + fractional delay)"
     info["device"] = "cpu_v2_frac"
     info["event_core"] = "v2_frac"
     info["stereo_mode"] = "per_band_left_fractional_plan_shared_by_right"
@@ -937,7 +1446,9 @@ def process_wav(input_path, output_path, ratio=1.2, pitch_semitones=0.0,
     info["post_delete_neighbor_resampled"] = False
     info["trigger_rule"] = v1.V1_TRIGGER_RULE
     info["profile"] = profile
-    info["core_admission_ratio"] = effective["core_admission_ratio"]
+    info["core_admission_ratio"] = (
+        V2_FRAC_FAST_ADMISSION_RATIO if profile == "fast"
+        else effective["core_admission_ratio"])
     info["dither_mode"] = effective["dither_mode"]
     info["dither_seed"] = v1.V1_DITHER_SEED
     info["dither_amplitude_frames"] = effective["dither_amplitude_frames"]
@@ -946,9 +1457,22 @@ def process_wav(input_path, output_path, ratio=1.2, pitch_semitones=0.0,
     info["periods_are_float"] = True
     info["fractional_delay"] = (
         "kaiser_windowed_sinc_polyphase taps=%d phases=%d beta=%.3f"
-        % (V2_FRAC_TAPS, V2_FRAC_PHASES, V2_FRAC_KAISER_BETA))
-    info["fade_mode"] = ("always_cosine_round_p_over_4"
-                         if V2_FRAC_FADE else "off")
+        % (params["taps"], params["phases"], params["beta"]))
+    info["interpolation_taps"] = int(params["taps"])
+    info["phase_count"] = int(params["phases"])
+    info["period_denom"] = int(params["period_denom"])
+    info["period_fractional_bits"] = int(
+        round(math.log2(float(params["period_denom"]))))
+    info["coordinate_mode"] = (
+        "q4_int_shift_mask" if params["q4"] else "float32_q")
+    if params["fade"]:
+        fd = int(params["fade_divisor"])
+        info["fade_mode"] = (
+            "always_cosine_round_p_over_4" if fd == 4
+            else "always_cosine_round_p_over_%d" % fd)
+    else:
+        info["fade_mode"] = "off"
+    info["fade_enabled"] = bool(params["fade"])
     info["fade_scope"] = "insert_copy_end_and_delete_resume"
     info["delete_seam_fade"] = "q_minus_deleted_len_to_q"
     info["seam_closure_check"] = "not_implemented"
@@ -957,7 +1481,23 @@ def process_wav(input_path, output_path, ratio=1.2, pitch_semitones=0.0,
     info["audio_dtype"] = "hybrid_f32_fft_f16_band_f32_accum"
     info["dtype_scope"] = ("input_fft_f32; band_after_irfft_to_f16; "
                            "downsample_band_interp_cleanup_f16; "
-                           "accum_f32; low_branch_f32; q_f32; "
+                           "accum_f32; low_branch_f32; %s; "
                            "period_plan_float64")
+    info["dtype_scope"] = info["dtype_scope"] % (
+        "q4_int64" if params["q4"] else "q_f32")
+    if profile == "fast":
+        info["v2_frac_fast"] = {
+            "bands": "44_H46_merged",
+            "admission_ratio": V2_FRAC_FAST_ADMISSION_RATIO,
+            "taps": int(params["taps"]),
+            "phases": int(params["phases"]),
+            "beta": float(params["beta"]),
+            "period_denom": int(params["period_denom"]),
+            "coordinate_mode": info["coordinate_mode"],
+            "fade": bool(params["fade"]),
+            "fade_divisor": int(params["fade_divisor"]),
+            "cleanup_order": int(v20.V20_FAST_CLEANUP_ORDER),
+            "workers": int(v20.V20_FAST_WORKERS),
+        }
     info["v2_frac_stats"] = dict(stats)
     return info

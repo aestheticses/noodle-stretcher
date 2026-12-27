@@ -42,6 +42,8 @@ def _make_band_edges():
 
 V20_BAND_EDGES = _make_band_edges()
 V20_WORKERS = int(os.environ.get("V20_WORKERS", "8"))
+V20_FAST_WORKERS = int(os.environ.get("V20_FAST_WORKERS", "8"))
+V20_FAST_CLEANUP_ORDER = int(os.environ.get("V2_FRAC_FAST_CLEANUP_ORDER", "4"))
 
 # 静态校准表：4个校准信号(test.wav、最终测试.wav、testau.wav、固定种子白噪声)
 # 在R1.038/pitch+1下测得的逐带增益(log平均)和中位响应反算的后EQ。
@@ -132,7 +134,7 @@ def stretch_signal_v20_components(data, fs, target_frames, verbose=False,
                                   workers=None, profile="standard",
                                   shared_zone_acc=False):
     if workers is None:
-        workers = V20_WORKERS
+        workers = V20_FAST_WORKERS if profile == "fast" else V20_WORKERS
     if profile == "fast":
         return v19.stretch_signal_v19_components(
             data, fs, target_frames, verbose=verbose,
@@ -140,7 +142,8 @@ def stretch_signal_v20_components(data, fs, target_frames, verbose=False,
             workers=int(workers), band_target_fs=V20_FAST_BAND_TARGET_FS,
             fixed_gains=V20_FAST_FIXED_GAINS,
             posteq_table=V20_FAST_POSTEQ_TABLE,
-            downsample_core=True, shared_zone_acc=bool(shared_zone_acc))
+            downsample_core=True, shared_zone_acc=bool(shared_zone_acc),
+            cleanup_order=int(V20_FAST_CLEANUP_ORDER))
     if profile != "standard":
         raise ValueError("unknown V20 profile: %r" % (profile,))
     if V20_CORE_DOWN:
