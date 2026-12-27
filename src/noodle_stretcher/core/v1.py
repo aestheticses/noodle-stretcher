@@ -55,6 +55,7 @@ import os
 
 import numpy as np
 
+from .. import __version__
 from . import v17, v18, v19, v20
 
 
@@ -677,16 +678,24 @@ def process_wav(input_path, output_path, ratio=1.2, pitch_semitones=0.0,
 
 def main(argv=None):
     ap = argparse.ArgumentParser(
-        description="V1：左右独立事件、整自然周期原样插入/删除、零重采样")
-    ap.add_argument("input")
-    ap.add_argument("output")
-    ap.add_argument("--ratio", type=float, default=1.2)
-    ap.add_argument("--pitch", type=float, default=0.0)
-    ap.add_argument("--output-format", choices=("flac", "opus", "aac"), default="flac")
-    ap.add_argument("--profile", choices=("standard", "fast"), default="standard")
+        description="音乐拉面师傅 — V1 时间伸缩命令行",
+        epilog="示例: noodle-stretcher-cli.exe input.wav output.flac --ratio 1.2 --profile standard")
+    ap.add_argument("input", help="输入音频文件")
+    ap.add_argument("output", help="输出音频文件（由 --output-format 决定编码；FLAC 为无损）")
+    ap.add_argument("--ratio", type=float, default=1.2,
+                    help="时长倍率：输出时长 / 输入时长（默认 1.2）")
+    ap.add_argument("--pitch", type=float, default=0.0,
+                    help="音高偏移，单位半音（默认 0）")
+    ap.add_argument("--output-format", choices=("flac", "opus", "aac"), default="flac",
+                    help="输出编码（默认 flac）")
+    ap.add_argument("--profile", choices=("standard", "fast"), default="standard",
+                    help="质量档：standard=质量优先（默认），fast=速度优先")
+    ap.add_argument("--version", action="version",
+                    version=f"NOODLE STRETCHER CLI {__version__}")
     a = ap.parse_args(argv)
     process_wav(a.input, a.output, ratio=a.ratio, pitch_semitones=a.pitch,
                 verbose=True, output_format=a.output_format, profile=a.profile)
+    return 0
 
 
 if __name__ == "__main__":

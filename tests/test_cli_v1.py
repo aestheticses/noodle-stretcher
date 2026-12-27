@@ -1,0 +1,46 @@
+"""独立命令行版入口：参数解析、帮助/版本、与 V1 核心的参数传递。"""
+from __future__ import annotations
+
+import io
+import unittest
+from contextlib import redirect_stdout
+from unittest import mock
+
+from noodle_stretcher import __version__, cli_v1
+from noodle_stretcher.core import v1
+
+
+class V1CliTest(unittest.TestCase):
+    def test_direct_entry_forwards_to_v1_core(self):
+        with mock.patch("noodle_stretcher.core.v1.main", return_value=0) as m:
+            rc = cli_v1.main(["in.wav", "out.flac", "--profile", "fast"])
+        self.assertEqual(rc, 0)
+        m.assert_called_once_with(["in.wav", "out.flac", "--profile", "fast"])
+
+    def test_help_and_version(self):
+        out = io.StringIO()
+        with redirect_stdout(out), self.assertRaises(SystemExit) as cm:
+            v1.main(["--help"])
+        self.assertEqual(cm.exception.code, 0)
+        help_text = out.getvalue()
+        for word in ("usage:", "--ratio", "--pitch", "--output-format", "--profile"):
+            self.assertIn(word, help_text)
+        out = io.StringIO()
+        with redirect_stdout(out), self.assertRaises(SystemExit) as cm:
+            v1.main(["--version"])
+        self.assertEqual(cm.exception.code, 0)
+        self.assertIn(__version__, out.getvalue())
+
+    def test_defaults_and_option_values_reach_process_wav(self):
+        with mock.patch("noodle_stretcher.core.v1.process_wav") as m:
+            rc = v1.main(["in.wav", "out.flac", "--ratio", "0.8",
+                          "--pitch", "-2.5", "--output-format", "aac",
+                          "--profile", "fast"])
+        self.assertEqual(rc, 0)
+        m.assert_called_once_with("in.wav", "out.flac", ratio=0.8,
+                                  pitch_semitones=-2.5, verbose=True,
+                                  output_format="aac", profile="fast")
+
+
+if __name__ == "__main__":
+    unittest.main()

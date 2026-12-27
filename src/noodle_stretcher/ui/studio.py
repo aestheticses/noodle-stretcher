@@ -109,7 +109,6 @@ from ..export.audio import OUTPUT_FORMAT_SPECS, opus_input_rate_allowed
 APP_NAME_CN = "音乐拉面师傅"
 APP_NAME_EN = "NOODLE STRETCHER"
 APP_VERSION = "v1.0.0"
-ALGORITHM_NAME = "V1 左右独立自然周期时间伸缩算法"
 SUPPORTED_EXT = {".wav", ".mp3", ".ogg", ".flac", ".m4a"}
 # 启动后的果冻晃动：截图整窗，顶边宽度在 0.74x~1.26x 之间往复，底边固定。
 # 关闭方式：NOODLE_STRETCHER_JELLY=0（自动化/诊断时可临时禁用）。
@@ -953,17 +952,14 @@ class QueueHint(QWidget):
         paint_wave_bars(p, cx, cy, [10, 17, 26, 32, 20, 12], QColor(C_ACCENT), unit=1.1)
         p.setPen(QColor(C_TEXT if self._hover else C_TEXT_SOFT))
         p.setFont(font("Microsoft YaHei UI", 14.0, QFont.Weight.DemiBold))
-        p.drawText(QRectF(0, top + 56, w, 24),
-                   int(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter), "把音频拖到这里")
-        p.setPen(QColor("#a99b8d" if self._hover else C_DIM))
-        p.setFont(mono_font(6.8, QFont.Weight.Medium))
-        p.drawText(QRectF(0, top + 78, w, 14),
-                   int(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter), "DROP AUDIO HERE")
+        p.drawText(QRectF(0, top + 62, w, 24),
+                   int(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter),
+                   "拖入音频，或点击选择文件")
         p.setPen(QColor(C_MUTED if self._hover else C_DIM))
         p.setFont(font("Microsoft YaHei UI", 9.8))
-        p.drawText(QRectF(0, top + 95, w, 20),
+        p.drawText(QRectF(0, top + 88, w, 20),
                    int(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter),
-                   "或点击添加文件   ·   支持 WAV / MP3 / OGG / FLAC / M4A   ·   可一次拖入多个")
+                   "支持 WAV / MP3 / OGG / FLAC / M4A")
         p.end()
 
 
@@ -1016,9 +1012,6 @@ class QueuePanel(QFrame):
             "color:#8fddca; background:rgba(123,232,198,18); border-radius:9px; padding:2px 9px;"
         )
         head.addWidget(self.count_pill)
-        self.drag_tip = BiLabel("拖入音频即可添加", "DROP TO ADD", 9.0, 5.1,
-                                C_DIM, "#6f6156")
-        head.addWidget(self.drag_tip)
         head.addStretch(1)
 
         self.add_btn = BiButton("＋  添加文件", "ADD FILES")
@@ -1341,7 +1334,7 @@ class StretchStudioWindow(QWidget):
         self._apply_qss()
         self._center_on_screen()
         self._refresh_target_text()
-        self._set_status("就绪  ·  V1 CPU  ·  添加音频后即可开始", "muted")
+        self._set_status("就绪  ·  添加音频后开始", "muted")
         self._ensure_output_dir(announce=False)
         self._refresh_disk_estimate()
 
@@ -1398,7 +1391,6 @@ class StretchStudioWindow(QWidget):
         self.disk_label.setFixedHeight(18)
         root.addWidget(self.disk_label)
         root.addStretch(1)
-        root.addWidget(self._build_footer())
 
     def _build_titlebar(self) -> QWidget:
         bar = QWidget()
@@ -1417,7 +1409,9 @@ class StretchStudioWindow(QWidget):
         )
         lay.addWidget(ver)
         lay.addStretch(1)
-        local = BiLabel("●  本地离线处理", "LOCAL ONLY", 9.0, 5.3, "#a49586", "#7a6c60")
+        local = QLabel("●  本地处理")
+        local.setFont(font("Microsoft YaHei UI", 9.0))
+        local.setStyleSheet("color:#a49586;")
         lay.addWidget(local)
         lay.addSpacing(8)
         self.min_btn = WindowButton("—")
@@ -1527,15 +1521,12 @@ class StretchStudioWindow(QWidget):
         self.quality_combo = QComboBox()
         self.quality_combo.setObjectName("formatCombo")
         self.quality_combo.setFont(font("Microsoft YaHei UI", 9.8))
-        self.quality_combo.setFixedWidth(166)
+        self.quality_combo.setFixedWidth(120)
         self.quality_combo.setFixedHeight(34)
         self.quality_combo.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.quality_combo.addItem("standard 高质量", "standard")
-        self.quality_combo.addItem("fast 更快略低", "fast")
-        self.quality_combo.setToolTip(
-            "V1 CPU质量档：standard=87活动带、核心准入0.11、时间误差抖动±0.1帧（默认高质量）；"
-            "fast=44活动带、准入0.16、关闭时间误差抖动（更快、质量稍低）。"
-            "两档各有独立的固定逐带增益与后EQ校准。")
+        self.quality_combo.addItem("标准", "standard")
+        self.quality_combo.addItem("快速", "fast")
+        self.quality_combo.setToolTip("标准：质量优先。快速：速度优先。")
         self.quality_combo.currentIndexChanged.connect(self._on_quality_changed)
         head.addWidget(self.quality_combo)
         head.addSpacing(6)
@@ -1553,10 +1544,7 @@ class StretchStudioWindow(QWidget):
             short_label = {"flac": "FLAC 无损", "opus": "Opus 220k",
                            "aac": "AAC VBR"}.get(fmt_id, spec["label"])
             self.format_combo.addItem(short_label, fmt_id)
-        self.format_combo.setToolTip(
-            "输出格式：FLAC 无损 PCM24；Opus 220kbps VBR、复杂度9（.opus，仅输入采样率<88.2kHz可选，"
-            "输出标准48k并加24bit级轻微TPDF dither）；AAC纯质量VBR q3（.m4a，保持V1最终采样率，"
-            "没有固定码率目标、平均码率随内容变）。后两者由V1的最终PCM直接编码，不改变时长/音高。")
+        self.format_combo.setToolTip("FLAC 无损；Opus、AAC 有损。")
         self.format_combo.currentIndexChanged.connect(self._on_format_changed)
         head.addWidget(self.format_combo)
         lay.addLayout(head)
@@ -1585,9 +1573,7 @@ class StretchStudioWindow(QWidget):
         self.pitch_spin.setSingleStep(0.1)
         self.pitch_spin.setValue(0.0)
         self.pitch_spin.setFixedWidth(94)
-        self.pitch_spin.setToolTip(
-            "音高偏移：半音，正升负降；两位小数即音分（0.01 半音=1 cent）。"
-            "可直接输入 ±12 以外的值，滑块只显示 −12…+12")
+        self.pitch_spin.setToolTip("单位：半音。正数升调，负数降调。")
         self.pitch_slider.valueChanged.connect(self._on_pitch_slider)
         self.pitch_spin.valueChanged.connect(self._on_pitch_spin)
         row.addWidget(self.pitch_spin)
@@ -1613,9 +1599,7 @@ class StretchStudioWindow(QWidget):
         self.zoom_spin.setSingleStep(0.05)
         self.zoom_spin.setValue(1.2)
         self.zoom_spin.setFixedWidth(94)
-        self.zoom_spin.setToolTip(
-            "时长倍率=输出时长÷输入时长（>1 变长，<1 变短）；"
-            "可直接输入 0.2…4 以外的正数，滑块只显示 0.2…4")
+        self.zoom_spin.setToolTip("大于 1 变长，小于 1 变短。")
         self.zoom_slider.valueChanged.connect(self._on_zoom_slider)
         self.zoom_spin.valueChanged.connect(self._on_zoom_spin)
         row.addWidget(self.zoom_spin)
@@ -1636,7 +1620,7 @@ class StretchStudioWindow(QWidget):
         self.target_edit.setFixedHeight(36)
         self.target_edit.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         self.target_edit.setPlaceholderText("—")
-        self.target_edit.setToolTip("可编辑：输入 mm:ss.mmm 或秒数；目标长度 = 时长倍率 × 当前参照文件时长，会反算时长倍率")
+        self.target_edit.setToolTip("可输入 mm:ss.mmm 或秒数。")
         self.target_edit.editingFinished.connect(self._on_target_edited)
         row.addWidget(self.target_edit)
         self.ref_label = ElidedLabel("与时长倍率联动")
@@ -1682,10 +1666,9 @@ class StretchStudioWindow(QWidget):
         self.output_edit.setObjectName("outputEdit")
         self.output_edit.setFont(font("Microsoft YaHei UI", 10.5))
         self.output_edit.setFixedHeight(36)
-        self.output_edit.setPlaceholderText("默认：源文件旁边；已添加的第一个源目录不可写时回退到工作区 output")
+        self.output_edit.setPlaceholderText("默认：源文件旁边")
         self.output_edit.setToolTip(
-            "默认写入源文件所在目录；源目录不可写时自动回退到 "
-            f"{V1_FALLBACK_OUTPUT_DIR}。也可输入或点“浏览…”指定其他可写目录。")
+            f"默认写入源文件所在目录；源目录不可写时改用 {V1_FALLBACK_OUTPUT_DIR}。")
         self.output_edit.editingFinished.connect(self._on_output_edited)
         lay.addWidget(self.output_edit, 1)
         self.browse_btn = BiButton("浏览…", "BROWSE")
@@ -1693,31 +1676,6 @@ class StretchStudioWindow(QWidget):
         self.browse_btn.clicked.connect(self.choose_output_dir)
         lay.addWidget(self.browse_btn)
         return bar
-
-    def _build_footer(self) -> QWidget:
-        w = QWidget()
-        lay = QHBoxLayout(w)
-        lay.setContentsMargins(2, 4, 2, 0)
-        lay.setSpacing(10)
-        left = BiLabel("只在你的电脑上处理  ·  音频不上传", "LOCAL ONLY   ·   NO UPLOAD",
-                       8.8, 5.0, "#8e8072", "#6f6156")
-        lay.addWidget(left)
-        lay.addStretch(1)
-        right = QVBoxLayout()
-        right.setContentsMargins(0, 0, 0, 0)
-        right.setSpacing(1)
-        l1 = QLabel(f"{APP_NAME_CN}  ·  {APP_NAME_EN}   {APP_VERSION}")
-        l1.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        l1.setFont(font("Microsoft YaHei UI", 8.8, QFont.Weight.DemiBold, 0.3))
-        l1.setStyleSheet("color:#c3b3a2;")
-        l2 = QLabel(f"算法  {ALGORITHM_NAME}    ·    由 DeepSeek 代写")
-        l2.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        l2.setFont(font("Microsoft YaHei UI", 8.2))
-        l2.setStyleSheet("color:#8a7a6c;")
-        right.addWidget(l1)
-        right.addWidget(l2)
-        lay.addLayout(right)
-        return w
 
     # ------------------------------------------------------------------ QSS
     def _apply_qss(self):
@@ -2406,10 +2364,7 @@ class StretchStudioWindow(QWidget):
             item = self.format_combo.model().item(1)
             if item is not None:
                 item.setEnabled(bool(allow))
-                item.setToolTip(
-                    "Opus：输入采样率<88.2kHz可选；输出标准48k，220kbps VBR、复杂度9。"
-                    if allow else
-                    "不可选：队列中至少一个输入采样率≥88.2kHz（或未知）；请选FLAC或AAC。")
+                item.setToolTip("Opus 有损编码。" if allow else "当前输入不支持 Opus。")
         except Exception:
             pass
         if not allow and (self.format_combo.currentData() == "opus"):
@@ -2420,7 +2375,7 @@ class StretchStudioWindow(QWidget):
             finally:
                 self.format_combo.blockSignals(False)
             if not self._running:
-                self._set_status("输入采样率≥88.2kHz：Opus不可选，已切回 FLAC 无损", "warn")
+                self._set_status("当前输入不支持 Opus，已改用 FLAC。", "warn")
 
     def _refresh_disk_estimate(self):
         """显示预计成品/峰值需求/目标目录可用空间；不足时禁用开始。"""
@@ -2441,12 +2396,7 @@ class StretchStudioWindow(QWidget):
             self._disk_info = None
             self._disk_guard_ok = True
             self._disk_guard_message = ""
-            if free is not None:
-                msg = f"预估文件大小：添加音频后计算  ·  目标文件夹可用空间 {human_size(free)}"
-            elif not out_text:
-                msg = "预估文件大小：添加音频后计算  ·  默认输出到源文件旁边（不可写时回退）"
-            else:
-                msg = "预估文件大小：添加音频后计算  ·  目标文件夹不可用"
+            msg = f"可用空间 {human_size(free)}" if free is not None else ""
             self.disk_label.setStyleSheet(f"color:{C_MUTED}; padding-left:22px;")
             self.disk_label.setFullText(msg)
             self._update_buttons()
@@ -2454,7 +2404,7 @@ class StretchStudioWindow(QWidget):
         if free is None:
             self._disk_info = None
             self._disk_guard_ok = False
-            self._disk_guard_message = "⚠ 目标输出文件夹不可用，无法检查磁盘空间；禁止启动。"
+            self._disk_guard_message = "输出目录不可用，已禁止启动。"
             self.disk_label.setStyleSheet(f"color:{C_ERROR}; font-weight:600; padding-left:22px;")
             self.disk_label.setFullText(self._disk_guard_message)
             self._update_buttons()
@@ -2483,7 +2433,7 @@ class StretchStudioWindow(QWidget):
         if unknown:
             self._disk_info = None
             self._disk_guard_ok = False
-            self._disk_guard_message = "⚠ 无法读取部分文件的时长/采样率，不能预估所需空间；禁止启动。"
+            self._disk_guard_message = "无法读取部分文件时长，已禁止启动。"
             self.disk_label.setStyleSheet(f"color:{C_ERROR}; font-weight:600; padding-left:22px;")
             self.disk_label.setFullText(self._disk_guard_message)
             self._update_buttons()
@@ -2502,19 +2452,14 @@ class StretchStudioWindow(QWidget):
         self._disk_info = detail
         self._disk_guard_ok = bool(ok)
         if ok:
-            msg = (f"预估成品 {human_size(total_final)}  ·  预计峰值占用 {human_size(peak)}"
-                   f"  ·  目标文件夹可用 {human_size(free)}（需 > {human_size(required)}，已含10%余量）")
+            msg = (f"预估成品 {human_size(total_final)}  ·  预计占用 {human_size(required)}"
+                   f"  ·  可用 {human_size(free)}")
             self._disk_guard_message = ""
             self.disk_label.setStyleSheet(f"color:{C_MUTED}; padding-left:22px;")
         else:
-            msg = (f"⚠ 磁盘空间不足：预计峰值占用 {human_size(peak)}，需 > {human_size(required)}"
-                   f"（含10%余量），目标文件夹仅 {human_size(free)}；请更换输出目录或释放空间，已禁止启动。")
+            msg = f"磁盘空间不足：需要 {human_size(required)}，可用 {human_size(free)}。"
             self._disk_guard_message = msg
             self.disk_label.setStyleSheet(f"color:{C_ERROR}; font-weight:600; padding-left:22px;")
-        if not self._opus_available:
-            msg += "  ·  Opus不可选（输入含≥88.2kHz）"
-        if chunk_jobs:
-            msg += "  ·  长音频自动分块，spool 临时已计入峰值"
         self.disk_label.setFullText(msg)
         self._update_buttons()
 
@@ -2572,11 +2517,6 @@ class StretchStudioWindow(QWidget):
     def _on_quality_changed(self, index: int = 0):
         if getattr(self, "_running", False):
             return
-        prof = self.quality_combo.currentData() or "standard"
-        if prof == "fast":
-            self._set_status("CPU质量档：fast（44带，准入0.16，关闭时间误差抖动）", "muted")
-        else:
-            self._set_status("CPU质量档：standard（87带，准入0.11，±0.1帧抖动）", "muted")
         self._refresh_disk_estimate()
 
     def _on_format_changed(self, index: int = 0):

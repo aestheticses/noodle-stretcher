@@ -153,15 +153,17 @@ class UiV1IntegrationTest(unittest.TestCase):
                 [w.quality_combo.itemData(i) for i in range(w.quality_combo.count())],
                 ["standard", "fast"])
             self.assertEqual(
+                [w.quality_combo.itemText(i) for i in range(w.quality_combo.count())],
+                ["标准", "快速"])
+            self.assertEqual(
                 [w.format_combo.itemData(i) for i in range(w.format_combo.count())],
                 ["flac", "opus", "aac"])
-            qt = w.quality_combo.toolTip()
-            self.assertIn("87活动带", qt)
-            self.assertIn("0.11", qt)
-            self.assertIn("±0.1帧", qt)
-            self.assertIn("44活动带", qt)
-            self.assertIn("0.16", qt)
-            self.assertIn("关闭时间误差抖动", qt)
+            all_text = blob + " " + " ".join(
+                w.quality_combo.itemText(i) for i in range(w.quality_combo.count()))
+            for bad in ("准入", "活动带", "0.11", "0.16", "±0.1", "时间误差", "抖动"):
+                self.assertNotIn(bad, all_text)
+            self.assertEqual(
+                sum(1 for l in w.findChildren(QLabel) if "本地处理" in l.text()), 1)
             self.assertIn("v1.0.0", w.windowTitle())
             self.assertEqual(w._run_engine, "v1")
         finally:

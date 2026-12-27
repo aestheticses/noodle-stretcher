@@ -26,6 +26,7 @@ ui = ["PySide6-Essentials>=6.9", "av>=15"]
 
 [project.scripts]
 noodle-stretcher = "noodle_stretcher.cli:main"
+noodle-stretcher-cli = "noodle_stretcher.cli_v1:main"
 
 [project.urls]
 Homepage = "https://github.com/aestheticses/noodle-stretcher"
