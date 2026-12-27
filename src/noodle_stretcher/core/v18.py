@@ -1501,8 +1501,14 @@ def stretch_signal_v18_components(data, fs, target_frames, verbose=False):
     return high, low
 
 
-V18_CHUNK_SECONDS = 45.0
-V18_CHUNK_OVERLAP_SECONDS = 2.0
+V18_CHUNK_SECONDS = 40.0
+V18_CHUNK_OVERLAP_SECONDS = 0.2
+# 长文件外层分段：不再固定落在标称时间点，而是在标称点 ±5 s 内找最低响度
+# 的短窗作为剪口（1 s 粗窗 → 0.2 s 细窗 → 最近过零点）。实际搜索半宽还会被
+# V18_CHUNK_WORK_FRAMES 的工作帧预算夹紧（例如 48k/1.2 时约 ±1.5 s）。
+V18_CHUNK_SEARCH_SECONDS = 5.0
+V18_CHUNK_LOUDNESS_COARSE_SECONDS = 1.0
+V18_CHUNK_LOUDNESS_FINE_SECONDS = 0.2
 # 峰值内存实测：test.wav 26s(R1.038,pitch+1,8线程)约1.39GB；按工作帧数线性估计。
 # 每块核心/输出工作帧上限2.4M，留出完整输入(1.1GB)和临时输出memmap后仍<6GB。
 V18_CHUNK_WORK_FRAMES = 2_400_000
@@ -1521,6 +1527,119 @@ def _v18_chunk_plan(fs, ratio, pitch_semitones):
     overlap = int(min(round(V18_CHUNK_OVERLAP_SECONDS * float(fs)),
                       max(1, length // 4)))
     return length, overlap
+
+
+def _v18_low_loudness_cut(data, lo, hi, fs):
+    """在 data[lo:hi] 内找一个低响度剪口。
+
+    双声道合并平均功率的 RMS（非 LUFS）：
+      1. 1 s 滑动粗窗里找最低功率；
+      2. 粗窗内用 0.2 s 细窗找最低功率；
+      3. 在细窗里取离中心最近的跨零边界（双声道中点），找不到就取 |mid| 最小处。
+    返回 (cut, fine_db, fine_lo, fine_hi, is_zero_cross)。
+    """
+    lo = max(0, int(lo))
+    hi = min(int(data.shape[0]), int(hi))
+    m = hi - lo
+    if m < 2:
+        c = max(0, min(int(data.shape[0]) - 1, lo + m // 2))
+        return c, -300.0, c, min(int(data.shape[0]), c + 1), False
+    seg = np.asarray(data[lo:hi], dtype=np.float64)
+    power = np.mean(seg * seg, axis=1)
+    cs = np.empty(m + 1, dtype=np.float64)
+    cs[0] = 0.0
+    np.cumsum(power, out=cs[1:])
+    wc = max(1, min(int(round(V18_CHUNK_LOUDNESS_COARSE_SECONDS * float(fs))), m))
+    if m > wc:
+        sums = cs[wc:] - cs[:-wc]
+        jc = int(np.argmin(sums))
+        c0, c1 = jc, jc + wc
+    else:
+        c0, c1 = 0, m
+    wf = max(1, min(int(round(V18_CHUNK_LOUDNESS_FINE_SECONDS * float(fs))), c1 - c0))
+    if c1 - c0 > wf:
+        fsums = cs[c0 + wf:c1 + 1] - cs[c0:c1 + 1 - wf]
+        jf = c0 + int(np.argmin(fsums))
+    else:
+        jf = c0
+    fine_lo = lo + jf
+    fine_hi = fine_lo + wf
+    fine_db = 10.0 * math.log10(max((cs[jf + wf] - cs[jf]) / float(wf), 1e-30))
+    mid = (seg[jf:jf + wf, 0]
+           + (seg[jf:jf + wf, 1] if seg.shape[1] == 2 else 0.0)) * 0.5
+    a0 = mid[:-1]
+    a1 = mid[1:]
+    cross = ((a0 == 0.0) | (a1 == 0.0)
+             | ((a0 < 0.0) & (a1 > 0.0))
+             | ((a0 > 0.0) & (a1 < 0.0)))
+    idx = np.flatnonzero(cross) + 1
+    if idx.size:
+        center = (fine_lo + fine_hi) // 2
+        cand = fine_lo + idx
+        cut = int(cand[int(np.argmin(np.abs(cand - center)))])
+        zero_ok = True
+    else:
+        cut = int(fine_lo + int(np.argmin(np.abs(mid))))
+        zero_ok = False
+    return cut, float(fine_db), int(fine_lo), int(fine_hi), bool(zero_ok)
+
+
+def _v18_chunk_spans(data, fs_int, ratio, pitch_semitones):
+    """长文件外层分段：返回 (spans, cut_records, length, overlap)。
+
+    每一刀在 nominal=上一刀+length（首刀=length）的 ±search 内选最低响度窗。
+    相邻块在 cut 两侧共享 overlap 帧，等功率交叉淡化。若找不到合法剪口则退回
+    原来的均匀起点方案。
+    """
+    n = int(data.shape[0])
+    length, overlap = _v18_chunk_plan(fs_int, ratio, pitch_semitones)
+    if n <= length + overlap:
+        return [(0, n)], [], int(length), int(overlap)
+    factor = max(1.0, float(ratio),
+                 float(ratio) * 2.0 ** (float(pitch_semitones) / 12.0))
+    budget = float(V18_CHUNK_WORK_FRAMES) / factor
+    headroom = max(0, int(budget - length - overlap))
+    half = min(int(round(V18_CHUNK_SEARCH_SECONDS * float(fs_int))),
+               int(length // 2), headroom)
+    left = overlap // 2
+    right = overlap - left
+    cuts = []
+    records = []
+    nominal = float(length)
+    while nominal < float(n):
+        center = int(round(nominal))
+        lo = max(0, center - half)
+        hi = min(n - right, center + half)
+        if hi - lo < 2:
+            break
+        cut, fine_db, flo, fhi, zero_ok = _v18_low_loudness_cut(
+            data, lo, hi, fs_int)
+        if cut <= left or cut + right >= n:
+            break
+        cuts.append(int(cut))
+        records.append({"cut": int(cut), "cut_s": cut / float(fs_int),
+                        "fine_window": [int(flo), int(fhi)],
+                        "fine_window_s": [flo / float(fs_int), fhi / float(fs_int)],
+                        "fine_db": round(fine_db, 3),
+                        "zero_cross": bool(zero_ok)})
+        nominal = float(cut + length)
+    if cuts:
+        spans = [(0, min(n, cuts[0] + right))]
+        for c0, c1 in zip(cuts, cuts[1:]):
+            spans.append((c0 - left, c1 + right))
+        spans.append((cuts[-1] - left, n))
+    else:
+        # 退化兜底：与旧逻辑相同的均匀起点（保持长度上限）。
+        step = max(1, length - overlap)
+        n_chunks = int(math.ceil(max(0, n - length) / float(step))) + 1
+        if n_chunks <= 1:
+            spans = [(0, n)]
+        else:
+            d = (n - length) / float(n_chunks - 1)
+            starts = [int(round(i * d)) for i in range(n_chunks)]
+            starts[-1] = max(0, n - length)
+            spans = [(s, min(n, s + length)) for s in starts]
+    return spans, records, int(length), int(overlap)
 
 
 def _render_full_array(data, fs_int, ratio, pitch_semitones, verbose=False):
@@ -1568,25 +1687,18 @@ def _render_full_array(data, fs_int, ratio, pitch_semitones, verbose=False):
 def _process_wav_chunked(data, fs_int, input_fs, n_input, up,
                          output_path, ratio, pitch_semitones,
                          verbose, output_format):
-    """长音频按45s/工作帧预算分块，重叠2s等功率交叉淡化，memmap流式写。"""
+    """长音频按≈40s低响度剪口/工作帧预算分块，0.2s等功率交叉淡化，memmap流式写。"""
     N, nch = data.shape
     plan = v17.plan_controls(N, fs_int, ratio, pitch_semitones)
     M = int(plan.frames_out)
-    length, overlap = _v18_chunk_plan(fs_int, ratio, pitch_semitones)
-    step = max(1, length - overlap)
-    # 均匀分布块起点：相邻块重叠>=overlap且不超过太多；最后一块恰好在N结束。
-    n_chunks = int(math.ceil(max(0, N - length) / float(step))) + 1
-    if n_chunks <= 1:
-        starts = [0]
-    else:
-        d = (N - length) / float(n_chunks - 1)
-        starts = [int(round(i * d)) for i in range(n_chunks)]
-        starts[-1] = max(0, N - length)
+    spans, cut_records, length, overlap = _v18_chunk_spans(
+        data, fs_int, ratio, pitch_semitones)
+    starts = [s for s, _e in spans]
     if verbose:
         print("[v18] chunked plan fs=%d frames=%d channels=%d ratio=%.12g "
               "pitch=%+.12g target=%d core=%d chunk_frames=%d overlap=%d chunks=%d" %
               (fs_int, N, nch, ratio, pitch_semitones, M, plan.frames_core,
-               length, overlap, len(starts)), file=sys.stderr, flush=True)
+               length, overlap, len(spans)), file=sys.stderr, flush=True)
     fd, tmp_path = tempfile.mkstemp(prefix=".noodle_v20_", suffix=".f32",
                                     dir=str(Path(output_path).parent) if Path(output_path).parent.exists() else None)
     os.close(fd)
@@ -1594,8 +1706,7 @@ def _process_wav_chunked(data, fs_int, input_fs, n_input, up,
         mm = np.memmap(tmp_path, dtype=np.float32, mode="w+", shape=(M, nch))
         prev_end = 0
         t_all = time.perf_counter()
-        for i, start in enumerate(starts):
-            end = min(N, start + length)
+        for i, (start, end) in enumerate(spans):
             a = int(round(ratio * start))
             b = int(round(ratio * end))
             m = b - a
@@ -1628,7 +1739,7 @@ def _process_wav_chunked(data, fs_int, input_fs, n_input, up,
             del y
             if verbose:
                 print("[v18] chunk %d/%d done %.1fs total %.1fs" %
-                      (i + 1, len(starts), time.perf_counter() - t0,
+                      (i + 1, len(spans), time.perf_counter() - t0,
                        time.perf_counter() - t_all), file=sys.stderr, flush=True)
         mm.flush()
         # 全局峰值扫描（分块，不把整首读入内存）。
@@ -1672,10 +1783,15 @@ def _process_wav_chunked(data, fs_int, input_fs, n_input, up,
             "audio_dtype": "float32",
             "long_file_chunked": True, "chunk_input_frames": int(length),
             "chunk_overlap_frames": int(overlap), "chunk_count": int(len(starts)),
+            "chunk_cut_mode": "low_loudness" if cut_records else "uniform_fallback",
+            "chunk_cut_positions": [r["cut"] for r in cut_records],
+            "chunk_cut_records": cut_records,
+            "chunk_search_seconds": float(V18_CHUNK_SEARCH_SECONDS),
+            "chunk_min_loudness_window_seconds": float(V18_CHUNK_LOUDNESS_FINE_SECONDS),
             "chunk_work_frame_budget": int(V18_CHUNK_WORK_FRAMES)}
     if verbose:
         print("[v18] written %s frames=%d fs=%d peak=%.9f chunks=%d" %
-              (output_path, plan.frames_out, fs_int, post, len(starts)),
+              (output_path, plan.frames_out, fs_int, post, len(spans)),
               file=sys.stderr, flush=True)
     return info
 
@@ -1683,7 +1799,7 @@ def _process_wav_chunked(data, fs_int, input_fs, n_input, up,
 def _process_wav_chunked_stream(data, fs_int, input_fs, n_input, up,
                                 output_path, ratio, pitch_semitones,
                                 verbose, output_format):
-    """V21第一阶段：与chunked相同的45s/2s交叠，输出写固定块 zstd spool（待办 #2）。
+    """V21第一阶段：与chunked相同的≈40s低响度剪口/0.2s交叠，输出写固定块 zstd spool。
 
     访问模式不变：按偏移回写重叠区、顺序读取扫描/编码；zstd spool 只做无损字节
     容器，块大小/级别见 ZSTD_SPOOL_BLOCK_BYTES / ZSTD_SPOOL_LEVEL。zstd 不可用或
@@ -1692,20 +1808,14 @@ def _process_wav_chunked_stream(data, fs_int, input_fs, n_input, up,
     N, nch = data.shape
     plan = v17.plan_controls(N, fs_int, ratio, pitch_semitones)
     M = int(plan.frames_out)
-    length, overlap = _v18_chunk_plan(fs_int, ratio, pitch_semitones)
-    step = max(1, length - overlap)
-    n_chunks = int(math.ceil(max(0, N - length) / float(step))) + 1
-    if n_chunks <= 1:
-        starts = [0]
-    else:
-        d = (N - length) / float(n_chunks - 1)
-        starts = [int(round(i * d)) for i in range(n_chunks)]
-        starts[-1] = max(0, N - length)
+    spans, cut_records, length, overlap = _v18_chunk_spans(
+        data, fs_int, ratio, pitch_semitones)
+    starts = [s for s, _e in spans]
     if verbose:
         print("[v18] chunked plan fs=%d frames=%d channels=%d ratio=%.12g "
               "pitch=%+.12g target=%d core=%d chunk_frames=%d overlap=%d chunks=%d streaming=1" %
               (fs_int, N, nch, ratio, pitch_semitones, M, plan.frames_core,
-               length, overlap, len(starts)), file=sys.stderr, flush=True)
+               length, overlap, len(spans)), file=sys.stderr, flush=True)
     fd, tmp_path = tempfile.mkstemp(prefix=".noodle_v21_stream_", suffix=".zst",
                                     dir=str(Path(output_path).parent) if Path(output_path).parent.exists() else None)
     os.close(fd)
@@ -1717,8 +1827,7 @@ def _process_wav_chunked_stream(data, fs_int, input_fs, n_input, up,
             level=int(ZSTD_SPOOL_LEVEL))
         prev_end = 0
         t_all = time.perf_counter()
-        for i, start in enumerate(starts):
-            end = min(N, start + length)
+        for i, (start, end) in enumerate(spans):
             a = int(round(ratio * start))
             b = int(round(ratio * end))
             m = b - a
@@ -1754,7 +1863,7 @@ def _process_wav_chunked_stream(data, fs_int, input_fs, n_input, up,
             del y
             if verbose:
                 print("[v18] chunk %d/%d done %.1fs total %.1fs" %
-                      (i + 1, len(starts), time.perf_counter() - t0,
+                      (i + 1, len(spans), time.perf_counter() - t0,
                        time.perf_counter() - t_all), file=sys.stderr, flush=True)
         spool.flush()
         expect = M * row_bytes
@@ -1815,6 +1924,11 @@ def _process_wav_chunked_stream(data, fs_int, input_fs, n_input, up,
             "long_file_chunked": True, "streaming_output": True,
             "chunk_input_frames": int(length), "chunk_overlap_frames": int(overlap),
             "chunk_count": int(len(starts)),
+            "chunk_cut_mode": "low_loudness" if cut_records else "uniform_fallback",
+            "chunk_cut_positions": [r["cut"] for r in cut_records],
+            "chunk_cut_records": cut_records,
+            "chunk_search_seconds": float(V18_CHUNK_SEARCH_SECONDS),
+            "chunk_min_loudness_window_seconds": float(V18_CHUNK_LOUDNESS_FINE_SECONDS),
             "chunk_work_frame_budget": int(V18_CHUNK_WORK_FRAMES),
             "spool_codec": spool_stats["codec"],
             "spool_block_bytes": spool_stats["block_bytes"],
@@ -1829,7 +1943,7 @@ def _process_wav_chunked_stream(data, fs_int, input_fs, n_input, up,
             "spool_peak_disk_bytes": spool_stats["peak_disk_bytes"]}
     if verbose:
         print("[v18] written %s frames=%d fs=%d peak=%.9f chunks=%d streaming=1" %
-              (output_path, plan.frames_out, fs_int, post, len(starts)),
+              (output_path, plan.frames_out, fs_int, post, len(spans)),
               file=sys.stderr, flush=True)
     return info
 

@@ -217,7 +217,10 @@ class ZstdStreamSmokeTest(unittest.TestCase):
             verbose=False, profile="fast")
         self.assertEqual(info_v1.get("device"), "cpu_v1")
         self.assertTrue(info_v1.get("streaming_output"))
-        self.assertEqual(info_v1.get("spool_codec"), "zstd")
+        # 低响度剪口让块边界的样本与旧固定分块不同，个别块可能判定为
+        # “不压缩”（mixed）；默认 V1 入口仍走 zstd spool，不是 raw 回退。
+        self.assertIn(info_v1.get("spool_codec"), ("zstd", "mixed"))
+        self.assertNotEqual(info_v1.get("spool_codec"), "raw")
         self.assertGreaterEqual(info_v1.get("spool_zstd_blocks", 0), 2)
         # 同一 V1 fast 算法在未压缩回退下必须逐字节一致。
         out_v1_raw = os.path.join(self.td, "v1_raw.flac")
