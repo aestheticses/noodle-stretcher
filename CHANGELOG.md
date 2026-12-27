@@ -3,7 +3,7 @@
 ## 未发布 — 2026-12-28
 
 ### 档位改名与新增 ultrafast
-- 默认质量档 `standard` 更名为 **`meticulous`**（一丝不苟、精工细作，暗含最慢）。参数与输出不变（87 带 / 0.16 准入 / 32-tap / 16 相位 / always fade）；CLI 与 Python API 继续接受旧名 `standard` 并归一为 `meticulous`；桌面界面标签“标准”→“精工”。
+- 默认质量档 `standard` 更名为 **`meticulous`**（一丝不苟、精工细作，暗含最慢）。参数与输出不变（87 带 / 0.16 准入 / 32-tap / 16 相位 / always fade）；CLI 与 Python API 继续接受旧名 `standard` 并归一为 `meticulous`；桌面界面不改（仍显示“标准 / 快速”，并传旧别名 `standard`，由 CLI 归一为 `meticulous`）。
 - 新增 `--profile ultrafast`（仅 `v2frac`）：32 条活动带（U32 表）、准入 0.24、七区（新增 2/3×fs 大区）、输入解码即转 FP16 且后续音频缓冲保持 FP16；cleanup 保持 4 阶，其余继承 fast。meticulous/fast 不变。
 
 ## 1.0.0 — 2026-12-27

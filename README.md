@@ -7,7 +7,7 @@
 当前版本：**v1.0.0** · 项目源码许可证：**MPL-2.0** · [下载预编译包](https://github.com/aestheticses/noodle-stretcher/releases)
 
 > **2026-12-28 更新说明**
-> - **档位改名**：默认质量档 `standard` 更名为 **`meticulous`**（一丝不苟、精工细作，暗含最慢）。`meticulous` 仍是原来的 87 带 / 0.16 准入 / 32-tap / 16 相位 / always fade，算法与输出不变；旧名 `standard` 仍作为兼容别名（CLI 与 Python API）接受，输出元数据统一写 `profile="meticulous"`；界面标签“标准”改为“精工”。
+> - **档位改名**：默认质量档 `standard` 更名为 **`meticulous`**（一丝不苟、精工细作，暗含最慢）。`meticulous` 仍是原来的 87 带 / 0.16 准入 / 32-tap / 16 相位 / always fade，算法与输出不变；旧名 `standard` 仍作为兼容别名（CLI 与 Python API）接受，输出元数据统一写 `profile="meticulous"`；桌面界面不改（仍显示“标准 / 快速”，底层继续传旧别名 `standard`，由 CLI 归一为 `meticulous`）。
 > - **V2-frac `fast` 档升级**：`--profile fast` 沿用 44 条活动带，准入提高到 **0.20**；周期改为 **1/4 样本网格（2 位小数、4 相位）**，fast 路径用整数 **q4** 坐标（`q4>>2` / `q4&3`），不再做浮点 floor/相位乘法；插值改为 **16-tap Kaiser（β=5.50）**；关闭接缝 fade；fast 的 insert 映射向量化；保留双向过零锚点与 `T<N` 浮点 delete。`meticulous` 档的 0.16 / 1/16 网格 / 32 tap / 16 相位 / always fade 全部不变。
 > - 同机 40 s 标准测例（44.1 kHz、双声道、ratio 1.2）：旧 fast 31.21 s / 1.265 GB，新 fast **13.11 s / 1.242 GB**（wall −58.0%）；RMS 差 <0.00001 dB。旧 V1/V2/V3 的 fast 档仍是 0.16，不受此改动影响。
 > - **新增 `--profile ultrafast`（仅 V2-frac）**：U32 表 32 条活动带；准入 **0.24**，七区采样率增加 **2/3×fs**（48k 参考 32000 Hz）；输入解码后立即转 **FP16**，之后分带/插值/cleanup/累加/后 EQ 音频存储全程保持 FP16（FFT 与乘加内部用 f32/complex64 计算，结果回 f16；仅最终写文件转 f32）。cleanup 仍为 4 阶。test.wav（48 kHz、26.39 s、ratio 1.2）实测 **6.63 s / 0.869 GB**（fast 9.56 s、meticulous 37.69 s）；40 s 标准测例 9.79 s（fast 13.11 s、meticulous 52.97 s）；12 s 测例 2.83 s。
@@ -18,7 +18,7 @@
 > - **V2-frac 成为标准线路**：默认 `--stereo-mode v2frac`（CLI/UI 通过 `v1.main` 分派）走 V2-frac；左声道浮点零交叉/周期（1/16 采样点网格），左右共享同一浮点源时间映射 + 32-tap Kaiser-windowed-sinc 分数延迟；T>N 插入与 T<N 删除走同一套浮点算法；默认关闭时间误差抖动。
 > - 桌面界面、命令行与打包统一入口：两者合并为同一个 exe，无参数/双击打开界面，带参数走命令行。旧 V1 可显式用 `--stereo-mode v1`。
 > - V1 事件算法改为**全过零候选、整自然周期零缩放**；`meticulous`（旧名 `standard`）87 带 / 0.16 准入 / **关闭时间误差抖动**，`fast` 44 带 / 0.16 准入 / 关闭抖动；六档目标采样率随输入采样率联动（48k 参考比例 1/6,1/5,1/4,1/3,1/2,1）。
-> - 界面文案精简（质量只显示“精工 / 快速”，精工即 meticulous），新增 **Opus 输入**，默认输出到原始文件夹。
+> - 界面文案精简（质量只显示“标准 / 快速”），新增 **Opus 输入**，默认输出到原始文件夹。
 > - 试听对照已用 V1 meticulous 重新生成；完整变更见 [CHANGELOG.md](CHANGELOG.md)。
 
 ---
@@ -286,7 +286,7 @@ V1 的入口在 [`src/noodle_stretcher/core/v1.py`](src/noodle_stretcher/core/v1
 - **输出**：FLAC PCM24（默认/无损）；Opus 220kbps VBR（libopus c9，48kHz，仅输入fs<88.2kHz可选）；AAC纯质量VBR q3（FFmpeg原生，实际码率随内容变化）。
 - **本地离线**：音频不上传；默认输出到原始音频所在文件夹，源目录不可写时自动回退到可写目录并显示实际路径。开始前有真实可写探针和磁盘空间预估。
 - **进度与中断**：真实阶段进度、完成/失败恢复界面；长文件状态栏显示“第 i/n 块处理中”（每块约 35–38 秒，长曲不会秒出）。
-- **质量档**：界面下拉只显示“精工 / 快速”（精工对应 meticulous）；界面不展示活动带、准入系数、抖动等内部参数。
+- **质量档**：界面下拉只显示“标准 / 快速”；界面不展示活动带、准入系数、抖动等内部参数。
 - **果冻动效**：保留原界面的果冻动效；`NOODLE_STRETCHER_JELLY=0` 可关闭。
 
 ### 下载预编译包（Windows x64，免安装）
