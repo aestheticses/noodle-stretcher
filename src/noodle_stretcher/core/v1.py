@@ -133,15 +133,12 @@ def _quiet_runs_at_least(quiet, min_len):
     return st[keep], en[keep]
 
 
-def plan_events_v1(x, target_frames, dither_seed=None, profile=None,
-                   quiet_mask=None):
+def plan_events_v1(x, target_frames, dither_seed=None, profile=None):
     """单声道单带的纯时间误差事件计划（不缩放、不重采样）。
 
     返回 dict；insert 时 counts 为每个锚点原样复制的份数，delete 时 skip 为跳过标记。
     dither_seed 只影响确定性抖动数列的起点；默认用模块固定种子。
     anchors/ends/periods 都是该声道自己过零点的自然周期，不读另一声道。
-    quiet_mask 可选：传入 1-D bool 数组时覆盖默认的单声道静音掩膜（V2/V3 用
-    该频带左右声道的共同静音区）；默认 None 时与旧调用完全一致。
     长静音平台不进入 anchors：insert 放 gap_zero_insert（只补零），
     delete 放 gap_delete_start/len（只删静音样本）。
     """
@@ -179,10 +176,6 @@ def plan_events_v1(x, target_frames, dither_seed=None, profile=None,
         plan.update(kind="silence_all", natural_len=N)
         return plan
     quiet = np.abs(x) <= scale * V1_SILENCE_REL
-    if quiet_mask is not None:
-        quiet = np.asarray(quiet_mask, dtype=bool)
-        if quiet.ndim != 1 or quiet.size != x.size:
-            raise ValueError("quiet_mask must be a 1-D bool array matching x")
     x_clean = np.where(quiet, 0.0, x)
     cz, upfull = v18.zero_crossings(x_clean)
     if cz.size < 4:
