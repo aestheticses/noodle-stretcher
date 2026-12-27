@@ -50,10 +50,14 @@
   `RELEASE_NOTES_v1.0.0.md`；README/packaging 说明改为 V1-only 真实入口。
 - 60 项测试通过（含真实 offscreen QProcess 界面测试与统一入口/命令行测试）。
 - 用本地 PyInstaller 6.22.3 重建单一统一 exe（329 文件 / 280.7 MiB；主 exe 10,906,150 B，
-  SHA256 `278e9f5d58464436e30180099b16228a7e1b3422c1a6e90b06d8e344a9690ee0`）。
+  重建后 SHA256 `278e9f5d58464436e30180099b16228a7e1b3422c1a6e90b06d8e344a9690ee0`）。
   命令行 `--help`/`--version`/直达参数以及 `--backend-v1` 的 standard/fast FLAC 与源码
   参考逐字节相同；Opus 输入、Opus/AAC 输出可解码；无参数双击模拟仅出现主窗口、无可见
   控制台窗口；旧标志返回 2。
+- 主 exe 追加**自签开发者 Authenticode 签名**（`CN=NOODLE STRETCHER Developer`，SHA-256，
+  无时间戳；签名后 10,908,064 B，SHA256
+  `887f0196b997c5832550a5e39b6d7fe59c219a225710fc62b6cf86e22598e7b3`）。该证书不受公共
+  CA 信任，已明确标注**不会消除 SmartScreen**；私钥不进仓库，见 `packaging/SIGNING.md`。
 
 ### 已知限制
 - 运行时临时盘峰值未降 25%（长文件仍为单个 float32 spool；52 s 标准档实测 20,726,784 B）。

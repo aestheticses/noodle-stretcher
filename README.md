@@ -132,10 +132,13 @@ fast `9568c896617ef18977472bda3b7de29a106773120f81221c70b55ba4ed8ff558`。
   `±0.1帧`、全部上升/下降过零点及 fast `0.16`/关闭抖动。
 - 已用本机 PyInstaller 6.22.3 按 `packaging/noodle_stretcher_cpu.spec` 重建为**单一统一 exe**
   `dist\音乐拉面师傅_CPU\音乐拉面师傅_CPU.exe`（329 文件、280.7 MiB；SHA256
-  `278e9f5d58464436e30180099b16228a7e1b3422c1a6e90b06d8e344a9690ee0`）。
+  `887f0196b997c5832550a5e39b6d7fe59c219a225710fc62b6cf86e22598e7b3`）。
   无参数（双击模拟）打开 GUI 且不留下可见控制台；带参数 `--help`/`--version` 与直达
   standard/fast FLAC 均通过（与源码参考 SHA256 相同）；Opus 输入、Opus/AAC 输出可解码；
   旧标志返回 2。详见 [docs/CLI.md](docs/CLI.md) 与 `RELEASE_NOTES_v1.0.0.md`。
+- 已附加**自签名开发者 Authenticode 签名**（Subject `CN=NOODLE STRETCHER Developer`，
+  SHA-256，无时间戳；证书不受公共 CA 信任，因此**不消除 SmartScreen**）。证书、备份与
+  重签步骤见 [packaging/SIGNING.md](packaging/SIGNING.md)。
 
 ## 目录
 
@@ -151,6 +154,7 @@ src/noodle_stretcher/cli_v1.py        命令行参数入口（统一 exe 与源�
 src/noodle_stretcher/ui/studio.py       V1-only 桌面界面
 tests/                                 含 test_ui_v1_integration.py 真实 QProcess 测试
 packaging/                             单一统一 exe 的 PyInstaller 模板与说明
+packaging/SIGNING.md                   自签开发者 Authenticode 签名的证书/重签步骤
 docs/PERFORMANCE.md                    性能方法、前后数据、失败尝试与已知限制
 docs/CLI.md                            命令行版参数与用法
 ```
