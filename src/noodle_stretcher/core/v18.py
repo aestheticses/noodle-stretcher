@@ -22,7 +22,7 @@ import scipy.fft as _sfft
 from scipy import signal as _sp_signal
 import soundfile as sf
 
-from . import v17
+from . import v17, zstd_spool
 from ..gpu import gpu2pipe
 
 
@@ -1490,6 +1490,10 @@ V18_CHUNK_OVERLAP_SECONDS = 2.0
 # 峰值内存实测：test.wav 26s(R1.038,pitch+1,8线程)约1.39GB；按工作帧数线性估计。
 # 每块核心/输出工作帧上限2.4M，留出完整输入(1.1GB)和临时输出memmap后仍<6GB。
 V18_CHUNK_WORK_FRAMES = 2_400_000
+# 长文件流式 spool：固定 2 MiB 未压缩块、zstd 2 级（块 1–4 MiB、级别 1–3）。
+# 仅流式路径（stream_output=True，默认 V1）使用；旧 memmap 路径不变。
+ZSTD_SPOOL_BLOCK_BYTES = zstd_spool.DEFAULT_BLOCK_BYTES
+ZSTD_SPOOL_LEVEL = zstd_spool.DEFAULT_LEVEL
 
 
 def _v18_chunk_plan(fs, ratio, pitch_semitones):
@@ -1656,7 +1660,12 @@ def _process_wav_chunked(data, fs_int, input_fs, n_input, up,
 def _process_wav_chunked_stream(data, fs_int, input_fs, n_input, up,
                                 output_path, ratio, pitch_semitones,
                                 verbose, output_format):
-    """V21第一阶段：与chunked相同的45s/2s交叠，但输出写普通临时文件而非整首memmap。"""
+    """V21第一阶段：与chunked相同的45s/2s交叠，输出写固定块 zstd spool（待办 #2）。
+
+    访问模式不变：按偏移回写重叠区、顺序读取扫描/编码；zstd spool 只做无损字节
+    容器，块大小/级别见 ZSTD_SPOOL_BLOCK_BYTES / ZSTD_SPOOL_LEVEL。zstd 不可用或
+    压缩失败时由 spool 在块级回退为未压缩记录，输出不变。
+    """
     N, nch = data.shape
     plan = v17.plan_controls(N, fs_int, ratio, pitch_semitones)
     M = int(plan.frames_out)
@@ -1674,11 +1683,15 @@ def _process_wav_chunked_stream(data, fs_int, input_fs, n_input, up,
               "pitch=%+.12g target=%d core=%d chunk_frames=%d overlap=%d chunks=%d streaming=1" %
               (fs_int, N, nch, ratio, pitch_semitones, M, plan.frames_core,
                length, overlap, len(starts)), file=sys.stderr, flush=True)
-    fd, tmp_path = tempfile.mkstemp(prefix=".noodle_v21_stream_", suffix=".f32",
+    fd, tmp_path = tempfile.mkstemp(prefix=".noodle_v21_stream_", suffix=".zst",
                                     dir=str(Path(output_path).parent) if Path(output_path).parent.exists() else None)
-    f = os.fdopen(fd, "w+b", buffering=1024 * 1024)
+    os.close(fd)
+    spool = None
     row_bytes = nch * 4
     try:
+        spool = zstd_spool.ChunkedZstdSpool(
+            tmp_path, block_bytes=int(ZSTD_SPOOL_BLOCK_BYTES),
+            level=int(ZSTD_SPOOL_LEVEL))
         prev_end = 0
         t_all = time.perf_counter()
         for i, start in enumerate(starts):
@@ -1696,63 +1709,66 @@ def _process_wav_chunked_stream(data, fs_int, input_fs, n_input, up,
                 else:
                     y = np.pad(y, ((0, m - len(y)), (0, 0)))
             if i == 0:
-                f.seek(a * row_bytes)
-                f.write(np.ascontiguousarray(y, dtype="<f4").tobytes())
+                spool.write_at(a * row_bytes,
+                               np.ascontiguousarray(y, dtype="<f4").tobytes())
             else:
                 ov = max(0, min(prev_end - a, m, len(y)))
                 if ov > 0:
-                    f.seek(a * row_bytes)
-                    old = np.frombuffer(f.read(ov * row_bytes), dtype="<f4").reshape(ov, nch).astype(np.float64)
+                    old = np.frombuffer(
+                        spool.read_at(a * row_bytes, ov * row_bytes),
+                        dtype="<f4").reshape(ov, nch).astype(np.float64)
                     u = (np.arange(ov, dtype=np.float64) + 1.0) / (ov + 1.0)
                     w_out = np.cos(0.5 * np.pi * u)[:, None]
                     w_in = np.sin(0.5 * np.pi * u)[:, None]
                     blend = (old * w_out + y[:ov] * w_in).astype("<f4")
-                    f.seek(a * row_bytes)
-                    f.write(blend.tobytes())
+                    spool.write_at(a * row_bytes, blend.tobytes())
                 if ov < m:
-                    f.seek((a + ov) * row_bytes)
-                    f.write(np.ascontiguousarray(y[ov:], dtype="<f4").tobytes())
+                    spool.write_at((a + ov) * row_bytes,
+                                   np.ascontiguousarray(y[ov:], dtype="<f4").tobytes())
             prev_end = b
             del y
             if verbose:
                 print("[v18] chunk %d/%d done %.1fs total %.1fs" %
                       (i + 1, len(starts), time.perf_counter() - t0,
                        time.perf_counter() - t_all), file=sys.stderr, flush=True)
-        f.flush()
-        f.seek(0, os.SEEK_END)
+        spool.flush()
         expect = M * row_bytes
-        if f.tell() != expect:
-            raise RuntimeError("chunk spool size mismatch %d != %d" % (f.tell(), expect))
+        if spool.size != expect:
+            raise RuntimeError("chunk spool size mismatch %d != %d" % (spool.size, expect))
         # 全局峰值扫描（分块读盘，不把整首放进进程内存）。
         pre = 0.0
         step_scan = 262144
-        f.seek(0)
         for pos in range(0, M, step_scan):
             n = min(step_scan, M - pos)
-            buf = np.frombuffer(f.read(n * row_bytes), dtype="<f4")
+            buf = np.frombuffer(spool.read_at(pos * row_bytes, n * row_bytes),
+                                dtype="<f4")
             pre = max(pre, float(np.max(np.abs(buf))))
         norm_gain = 1.0 / pre if pre > 1.0 else 1.0
         post = pre * norm_gain if pre > 1.0 else pre
         if output_format == "flac":
             with sf.SoundFile(str(output_path), "w", samplerate=fs_int,
                               channels=nch, format="FLAC", subtype="PCM_24") as out:
-                f.seek(0)
                 for pos in range(0, M, step_scan):
                     n = min(step_scan, M - pos)
-                    blk = np.frombuffer(f.read(n * row_bytes), dtype="<f4").reshape(n, nch)
+                    blk = np.frombuffer(
+                        spool.read_at(pos * row_bytes, n * row_bytes),
+                        dtype="<f4").reshape(n, nch)
                     out.write(blk.astype(np.float64) * norm_gain)
         else:
             from ..export.audio import PCMStreamEncoder
             with PCMStreamEncoder(output_path, output_format, fs_int, nch) as enc:
-                f.seek(0)
                 for pos in range(0, M, step_scan):
                     n = min(step_scan, M - pos)
-                    blk = np.frombuffer(f.read(n * row_bytes), dtype="<f4").reshape(n, nch)
+                    blk = np.frombuffer(
+                        spool.read_at(pos * row_bytes, n * row_bytes),
+                        dtype="<f4").reshape(n, nch)
                     enc.write(blk.astype(np.float64) * norm_gain)
                 enc.finish()
+        spool_stats = spool.stats()
     finally:
         try:
-            f.close()
+            if spool is not None:
+                spool.close()
         finally:
             try:
                 os.unlink(tmp_path)
@@ -1773,7 +1789,18 @@ def _process_wav_chunked_stream(data, fs_int, input_fs, n_input, up,
             "long_file_chunked": True, "streaming_output": True,
             "chunk_input_frames": int(length), "chunk_overlap_frames": int(overlap),
             "chunk_count": int(len(starts)),
-            "chunk_work_frame_budget": int(V18_CHUNK_WORK_FRAMES)}
+            "chunk_work_frame_budget": int(V18_CHUNK_WORK_FRAMES),
+            "spool_codec": spool_stats["codec"],
+            "spool_block_bytes": spool_stats["block_bytes"],
+            "spool_zstd_level": spool_stats["level"],
+            "spool_block_count": spool_stats["block_count"],
+            "spool_zstd_blocks": spool_stats["zstd_blocks"],
+            "spool_raw_blocks": spool_stats["raw_blocks"],
+            "spool_compress_failures": spool_stats["compress_failures"],
+            "spool_uncompressed_bytes": spool_stats["uncompressed_bytes"],
+            "spool_stored_bytes": spool_stats["stored_bytes"],
+            "spool_disk_bytes": spool_stats["disk_bytes"],
+            "spool_peak_disk_bytes": spool_stats["peak_disk_bytes"]}
     if verbose:
         print("[v18] written %s frames=%d fs=%d peak=%.9f chunks=%d streaming=1" %
               (output_path, plan.frames_out, fs_int, post, len(starts)),

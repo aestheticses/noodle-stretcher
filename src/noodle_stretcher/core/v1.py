@@ -697,9 +697,21 @@ def main(argv=None):
                     help="输出编码（默认 flac）")
     ap.add_argument("--profile", choices=("standard", "fast"), default="standard",
                     help="质量档：standard=质量优先（默认），fast=速度优先")
+    ap.add_argument("--stereo-mode", choices=("v1", "v2", "v3"), default="v1",
+                    help="立体声实验路径：v1=默认逐声道；v2=共享左计划；"
+                         "v3=相位分三组、右声道跟左误差（v2/v3 仅实验）")
     ap.add_argument("--version", action="version",
                     version=f"NOODLE STRETCHER CLI {__version__}")
     a = ap.parse_args(argv)
+    if a.stereo_mode != "v1":
+        if a.stereo_mode == "v2":
+            from . import v2 as _mode
+        else:
+            from . import v3 as _mode
+        _mode.process_wav(a.input, a.output, ratio=a.ratio,
+                          pitch_semitones=a.pitch, verbose=True,
+                          output_format=a.output_format, profile=a.profile)
+        return 0
     process_wav(a.input, a.output, ratio=a.ratio, pitch_semitones=a.pitch,
                 verbose=True, output_format=a.output_format, profile=a.profile)
     return 0

@@ -26,6 +26,12 @@ from ..gpu import gpu2pipe
 
 # 2026-12-26 用户要求：V19 频带数量不变，分频过渡带相对宽度 0.10→0.02。
 V19_TRANSITION_WIDTH_RATIO = 0.02
+# 2026-12-27 WP-D1：整段 FFT 频域滤波是圆周卷积，窗口末尾的后振铃会绕回开头。
+# 开头是低电平静音（如《幽蘭操 1》前 0.34s）时，被逐带独立拉伸破坏带间抵消后
+# 就成为可听见的衰减杂音。rfft 前在末尾补 V19_FFT_PAD_SECONDS 秒零（只吸收
+# 绕回项，irfft 后裁回原长度），中段样本不变。后 EQ 同样处理。
+V19_FFT_PAD_SECONDS = 0.5
+V19_POSTEQ_PAD_SECONDS = 0.5
 
 
 def _v19_transition_widths(edges, df):
@@ -50,10 +56,12 @@ def _apply_posteq_table(y, fs, table):
     if n == 0:
         return y64.copy()
     table = np.asarray(table, dtype=np.float64)
-    freqs = np.fft.rfftfreq(n, 1.0 / float(fs))
+    nfft = n + int(min(n, round(V19_POSTEQ_PAD_SECONDS * float(fs))))
+    freqs = np.fft.rfftfreq(nfft, 1.0 / float(fs))
     gain_db = np.interp(freqs, table[:, 0], table[:, 1], left=0.0, right=0.0)
     gain = (10.0 ** (gain_db / 20.0)).astype(np.float32)
-    out = _sfft.irfft(_sfft.rfft(y64.astype(np.float32)) * gain, n=n).astype(np.float32, copy=False)
+    out = _sfft.irfft(_sfft.rfft(y64.astype(np.float32), n=nfft) * gain,
+                      n=nfft)[:n].astype(np.float32, copy=False)
     rms_before = float(np.linalg.norm(y64) / math.sqrt(n))
     rms_after = float(np.linalg.norm(out.astype(np.float64)) / math.sqrt(n))
     if rms_before > 0.0 and rms_after > 0.0:
@@ -257,7 +265,9 @@ def stretch_signal_v19_components(data, fs, target_frames, verbose=False, edges=
     if band_target_fs is not None or fixed_gains is not None or gain_out is not None:
         raise ValueError("band_target_fs 多速率路径需要 workers>1")
     last = len(edges) - 1
-    freqs = np.fft.rfftfreq(N, 1.0 / float(fs))
+    fft_pad = int(min(N, round(V19_FFT_PAD_SECONDS * float(fs))))
+    nfft = N + fft_pad
+    freqs = np.fft.rfftfreq(nfft, 1.0 / float(fs))
     df = gpu2pipe.STANDARD_BAND_FS / float(N)
     widths = _v19_transition_widths(edges, df)
     nyq = float(fs) / 2.0
@@ -266,9 +276,9 @@ def stretch_signal_v19_components(data, fs, target_frames, verbose=False, edges=
     low_out = np.empty((T, nc), dtype=np.float64)
     for ch in range(nc):
         xch = data[:, ch]
-        X = _sfft.rfft(xch)
+        X = _sfft.rfft(xch, n=nfft)
         h = v17._highpass_mask(freqs, edges[1], df, nyq, widths[1])
-        zp = _sfft.irfft(X * h, n=N)
+        zp = _sfft.irfft(X * h, n=nfft)[:N]
         Xs.append(X)
         zprevs.append(zp)
         low = xch - zp
@@ -282,7 +292,7 @@ def stretch_signal_v19_components(data, fs, target_frames, verbose=False, edges=
             h = v17._highpass_mask(freqs, edges[k + 1], df, nyq, widths[k + 1])
             bands = np.empty((N, nc), dtype=np.float64)
             for ch in range(nc):
-                zn = _sfft.irfft(Xs[ch] * h, n=N)
+                zn = _sfft.irfft(Xs[ch] * h, n=nfft)[:N]
                 bands[:, ch] = zprevs[ch] - zn
                 zprevs[ch] = zn
             del h
@@ -341,7 +351,9 @@ def _stretch_signal_v19_components_parallel(data, fs, target_frames, verbose,
     N, nc = data.shape
     T = int(target_frames)
     last = len(edges) - 1
-    freqs = np.fft.rfftfreq(N, 1.0 / float(fs))
+    fft_pad = int(min(N, round(V19_FFT_PAD_SECONDS * float(fs))))
+    nfft = N + fft_pad
+    freqs = np.fft.rfftfreq(nfft, 1.0 / float(fs))
     df = gpu2pipe.STANDARD_BAND_FS / float(N)
     widths = _v19_transition_widths(edges, df)
     nyq = float(fs) / 2.0
@@ -350,9 +362,9 @@ def _stretch_signal_v19_components_parallel(data, fs, target_frames, verbose,
     low_out = np.empty((T, nc), dtype=np.float64)
     for ch in range(nc):
         xch = data[:, ch]
-        X = _sfft.rfft(xch)
+        X = _sfft.rfft(xch, n=nfft)
         h = v17._highpass_mask(freqs, edges[1], df, nyq, widths[1])
-        zp = _sfft.irfft(X * h, n=N)
+        zp = _sfft.irfft(X * h, n=nfft)[:N]
         Xs.append(X)
         low = xch - zp
         low_out[:, ch] = v17._resample_linear(low, T)
@@ -393,7 +405,7 @@ def _stretch_signal_v19_components_parallel(data, fs, target_frames, verbose,
             del hhi
             bands = np.empty((N, nc), dtype=np.float64)
             for ch in range(nc):
-                bands[:, ch] = _sfft.irfft(Xs[ch] * hlo, n=N)
+                bands[:, ch] = _sfft.irfft(Xs[ch] * hlo, n=nfft)[:N]
             del hlo
             if np.any(bands):
                 tf = int(fs)

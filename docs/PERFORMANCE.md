@@ -118,6 +118,38 @@ V20/V21 的历史优化只当**候选库**，先确认 V1 是否真走到。审�
 - 不采用：降带数、改准入、关抖动（fast 的关闭是产品定义，不是性能投机）、关 cleanup、
   改归一化、改分段边界。
 
+### 3.7 长文件流式 spool 固定块 zstd 无损压缩（待办 #2，2026-12-27 已实现）
+
+- 范围：`v18._process_wav_chunked_stream`（`stream_output=True`，默认 V1 走此路）的临时
+  spool 从裸 float32（`.noodle_v21_stream_*.f32`）改为 `core/zstd_spool.py` 的
+  `ChunkedZstdSpool`（`.noodle_v21_stream_*.zst`）。旧 memmap 路径
+  `_process_wav_chunked` 未改；V1 算法、分块边界、帧数、归一化不变，仅临时字节容器变化。
+- 容器：未压缩块固定 2 MiB（要求区间 1–4 MiB），每块独立 zstd 帧、2 级（要求 1–3 级）；
+  内存索引记录每块记录偏移/压缩长度/raw 长度/flag。重叠区回写走「读块→解压→改→重压」；
+  能复用旧记录槽（含文件尾扩展）就原位覆盖，必要时原地压实（compaction），只重压被触及
+  的块；顺序峰值扫描/编码按块解压读取，不把整首放进内存。
+- 失败回退：zstandard 不可用时所有块存未压缩记录；某次压缩异常时该块及之后的块按未压缩
+  记录存，同一容器按 flag 区分。smoke 验证未压缩回退与 zstd 的 FLAC 输出字节一致。
+- 清理：spool 在 finally 中 close + unlink（完成/异常/取消）；文件名保留
+  `.noodle_v21_stream_` 前缀，UI 的 taskkill 兜底清理按前缀匹配，仍生效。
+- 返回信息新增 `spool_codec`（zstd/mixed/raw）、`spool_block_bytes`、`spool_zstd_level`、
+  `spool_block_count`、`spool_zstd_blocks`、`spool_raw_blocks`、`spool_uncompressed_bytes`、
+  `spool_stored_bytes`、`spool_peak_disk_bytes` 等字段。
+- 跑通 smoke：`tests/test_zstd_spool_smoke.py`，命令
+  `$env:PYTHONPATH='src'; .venv\Scripts\python.exe -m unittest tests.test_zstd_spool_smoke -v`
+  → 7 tests OK（约 1.4 s）。强制 `V18_CHUNK_SECONDS=0.25/overlap=0.05`、block=8192 B：
+  0.5 s/8 kHz 双声道输入走 zstd（`v1.process_wav(profile="fast")`：`spool_codec=zstd`，
+  5 块，累计 11 次 zstd 块写入，目标 4800 帧可读）；spool 峰值 35,448 B < 未压缩
+  38,400 B，目录只剩 `in.wav/out.flac`。`v18.process_wav(stream_output=True)` 同阈值
+  也走 zstd，与未压缩回退的 FLAC SHA256 相同；
+  模拟第二次 chunk 渲染异常后无 `.noodle_v21_stream_*` 残留。
+- 真实样本（可选 smoke，只跑前 12 s）：`幽蘭操 1.mp3` 前 12 s（529,200 帧/44.1 kHz/双声道），
+  V1 fast、ratio=1.2、`V18_CHUNK_SECONDS=4.0/overlap=0.5`、默认 2 MiB/zstd 2：4 块，输出
+  635,040 帧可读；spool 未压缩 5,080,320 B → 峰值 4,702,293 B（92.6%，降 7.4%），无残留。
+  只是无损/清理/峰值抽查，不做全曲与端到端性能 benchmark；float32 PCM 压缩率有限，不承诺
+  FLAC 级压缩比。UI 磁盘预估仍按 float32 上限保守估算（估多不估少，无需同步；若要让文案
+  精确提及 `.zst`/压缩率，由 lead 决定是否另改 UI 文案）。
+
 ## 4. 静态磁盘与界面
 
 - 旧 V20 试听（8 MP3+8 MP4、listening.html、旧 V20 波形图等）已归档到仓库外

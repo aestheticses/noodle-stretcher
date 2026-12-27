@@ -1,8 +1,8 @@
 # V2 / V3 实现与待办收尾计划（仅跑通，无人值守）
 
 日期：2026-12-27。依据：[docs/V2.md](V2.md)、[docs/V3.md](V3.md)、issue #2、#3、#4。
-状态：**用户已确认，开始执行**。无人值守执行的含义：主代理自主拆分任务、指挥子代理、
-审核与提交，不向用户逐步请示；遇到阻塞按本计划的回退方式处理并如实记录，不改变目标。
+状态：**已完成（2026-12-27，仅跑通 smoke）**。无人值守执行：主代理拆分任务、指挥子代理、
+审核与提交；遇到阻塞按本计划的回退方式处理并如实记录。
 子代理使用 `deepseek-account/deepseek-flash`（官方 dpF），`reasoning_effort=low`。
 **测试门槛只有“跑通”：能转换、输出可读、目标帧数正确、关键路径无异常；
 不做全面回归、不做性能测量、不做听感评分、不调 `θ` / 淡化阈值。**
@@ -89,15 +89,22 @@ V1 默认调用不经过 V3。
 4. lead 审核 #2、#3 的差异与证据，运行各自 smoke；若失败退回给原代理（同一代理）修。
 5. 汇总：哪些真正跑通、哪些只是部分、还有哪些阻塞。**不以“测试通过很多”替代事实**。
 
-## 验收记录（待填）
+## 验收记录（已跑通）
 
 | 项 | 命令/入口 | 结果 | 证据 |
 |---|---|---|---|
-| V2 合成跑通 | 待填 | 待填 | 待填 |
-| V3 合成跑通 | 待填 | 待填 | 待填 |
-| V2/V3 幽蘭操前 12 秒跑通 | 待填 | 待填 | 待填 |
-| #2 zstd spool | 待填 | 待填 | 待填 |
-| #3 开头杂音 | 待填 | 待填 | 待填 |
+| V2 合成跑通 | `python -m unittest tests.test_v2_smoke -v` | 6 tests OK | 见 `tests/test_v2_smoke.py`；含右不闭合/多份/删除 case |
+| V3 合成跑通 | `python -m unittest tests.test_v3_smoke -v` | 6 tests OK | 见 `tests/test_v3_smoke.py`；含相位方向/权重和1/右相对左误差/gap delete 时序 |
+| V2/V3 幽蘭操前 12 秒跑通 | CLI `--stereo-mode v2` / `v3`，standard，ratio 1.2，pitch 0，FLAC | 两者各 635040 帧、44.1 kHz、2 声道、有限值；V2 30.3 s，V3 43.2 s | `_work\v2v3_impl_20261227\yulan_12s_v2_std_r1.2.flac`、`yulan_12s_v3_std_r1.2.flac`（输入 `yulan_12s.wav`，529200 帧） |
+| #2 zstd spool | `tests.test_zstd_spool_smoke`（带 `NOODLE_ZSTD_REAL_SAMPLE`） | 8 tests OK；真实 12 s 走 zstd、帧数可读、清理通过 | 固定 2 MiB/level 2；smoke 强制小阈值验证 zstd 路径、FLAC 与未压回退逐字节一致 |
+| #3 开头杂音 | 12 s 切片 standard x1.2 与 x0.86/−1；`tests.test_v19_boundary_smoke` | 修前 0–20 ms RMS 0.02191→修后 5.886e-5；0–300 ms RMS 回到输入底噪 4.307e-4；x0.86/−1 峰 0.09245→1.628e-4 | `_work\bug3_leading_20261227\REPORT.md`、`D1_IMPLEMENTATION.md`、`out_D1_standard.flac`、`out_D1_x086_pm1.flac` |
+
+另：lead 复跑 `tests.test_v2_smoke tests.test_v3_smoke tests.test_zstd_spool_smoke tests.test_v19_boundary_smoke tests.test_v1 tests.test_v19 tests.test_v20` → 38 tests OK（1 skipped 为可选真实样本，另行带环境变量复跑 8 tests OK）；CLI 默认/显式开关烟测通过。未跑全量回归、全曲、听感或性能。
+
+未关闭的已知边界：`v19.stretch_signal_v19_components(workers=1)` 的 sequential 分支仍调用
+`gpu2pipe._apply_power_equalizer_cpu_gpu_style`（该函数也是圆周 FFT，未补零），V1 默认
+standard/fast 均走 workers=8 parallel，不受影响；旧 `_process_wav_chunked` memmap 路径仍用
+未压缩 spool，只有 `stream_output=True` 的长文件路径改用 zstd。
 
 ## 明确不做
 

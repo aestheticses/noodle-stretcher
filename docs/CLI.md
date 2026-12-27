@@ -21,12 +21,20 @@ $env:PYTHONPATH = "$PWD\src"
 .\.venv\Scripts\python.exe -m noodle_stretcher input.wav output.flac --profile fast
 ```
 
+实验性立体声路径（默认仍是 V1；**只做过跑通 smoke，未验证质量**）：
+
+```powershell
+.\.venv\Scripts\python.exe -m noodle_stretcher input.wav output.flac --stereo-mode v2
+.\.venv\Scripts\python.exe -m noodle_stretcher input.wav output.flac --stereo-mode v3
+```
+
 ## 参数
 
 ```text
 usage: 音乐拉面师傅_CPU.exe [-h] [--ratio RATIO] [--pitch PITCH]
                            [--output-format {flac,opus,aac}]
-                           [--profile {standard,fast}] [--version]
+                           [--profile {standard,fast}]
+                           [--stereo-mode {v1,v2,v3}] [--version]
                            input output
 ```
 
@@ -38,6 +46,7 @@ usage: 音乐拉面师傅_CPU.exe [-h] [--ratio RATIO] [--pitch PITCH]
 | `--pitch` | 音高偏移，单位半音，默认 `0`。 |
 | `--output-format` | `flac`（默认，无损）、`opus`、`aac`。 |
 | `--profile` | `standard`（默认，质量优先）或 `fast`（速度优先）。 |
+| `--stereo-mode` | 实验路径：`v1`（默认，逐声道独立）、`v2`（左右共享左计划）、`v3`（相位分三组、右看左误差）。v2/v3 尚未做质量验证。 |
 | `--version` | 显示版本并退出。 |
 | `-h, --help` | 显示帮助。 |
 
