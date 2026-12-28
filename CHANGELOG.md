@@ -43,6 +43,10 @@
 - 新增 `tests/test_ui_i18n.py`（3 项）：单语切换与英文界面中文残留扫描、英文初始构建与
   状态、状态双语对随语言重渲染。README、`docs/CLI.md` 与
   `RELEASE_NOTES_v1.5.0.md` 更新为 V1.5.0。
+- 试听对照（2026-12-28 更新）：`docs/audio` 全部换为 **Opus 180kbps VBR**（libopus
+  complexity 9，输出 48 kHz）；本项目一路由 V1 standard 换为 **V1.5.0 fast**（V2-frac，
+  共享立体声时间映射），原声 / Rubber Band R3 / FFmpeg atempo 三路保留；四版共同 RMS
+  不变（Pop 0.150501、氛围人声 0.164888）。试听页同步改用 `.opus`，不再包含旧 MP3/MP4。
 - v1.5.0 Windows x64 CPU-only 预编译包（`noodle-stretcher_v1.5.0_CPU_win-x64.zip`）已发布：
   单一 exe（GUI+CLI）、自签 Authenticode，含文档/许可/内层逐文件 SHA256SUMS。冻结版
   `--version`、三档 FLAC、Opus/AAC 直出、Opus 输入与中英文 GUI 启动冒烟通过；9 份第三方

@@ -23,6 +23,7 @@ _pyi_work*/
 *.wav
 *.m4a
 *.opus
+!docs/audio/*.opus
 *.raw
 *.raw.zst
 *.log

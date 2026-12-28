@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark">
-<title>V1 试听对照 · 音乐拉面师傅</title>
+<title>V1.5.0 试听对照 · 音乐拉面师傅</title>
 <style>
 :root{--bg:#100d0b;--panel:#1c1613;--panel2:#241c17;--line:#3d2e25;--text:#f5ebdf;--muted:#b9a797;--dim:#89776c;--teal:#62e3c4;--orange:#ffb66b;--purple:#b7a4ff;--blue:#a9bfd0;--r:18px}
 *{box-sizing:border-box}
@@ -45,7 +45,7 @@ footer a{color:var(--muted)}
 </head>
 <body>
 <main>
-  <p class="eyebrow">NOODLE STRETCHER · V1 · LISTENING ROOM</p>
+  <p class="eyebrow">NOODLE STRETCHER · V1.5.0 · LISTENING ROOM</p>
   <h1>试听对照：同一段素材，四个版本</h1>
   <p class="lede">时长拉伸 <strong>×1.2</strong>、保持音高。点版本按钮可在同一播放位置切换，适合来回 A/B；从 README 的「▶ 播放」进入时会自动选中对应版本并尝试开始播放。</p>
   <section class="card" aria-label="试听播放器">
@@ -56,19 +56,18 @@ footer a{color:var(--muted)}
     <div class="track-head"><h2 id="trackName">Pop</h2><span id="trackMeta"></span></div>
     <div class="versions" role="group" aria-label="选择版本">
       <button type="button" data-v="original">原声</button>
-      <button type="button" data-v="slci_tsm">V1（本项目）</button>
+      <button type="button" data-v="slci_tsm">V1.5.0 fast（本项目）</button>
       <button type="button" data-v="rubberband_r3">Rubber Band R3</button>
       <button type="button" data-v="ffmpeg_atempo">FFmpeg atempo</button>
     </div>
     <audio id="player" controls preload="metadata">你的浏览器不支持原生 audio 播放。</audio>
     <p class="now" aria-live="polite"><strong id="versionName"></strong><span id="versionDesc"></span></p>
     <div class="downloads">
-      <a id="mp3Link" download>下载本版本 MP3（V0）</a>
-      <a id="mp4Link" download>下载本版本 MP4（带静态封面）</a>
+      <a id="opusLink" download>下载本版本 Opus（180k VBR）</a>
     </div>
-    <p class="help">切换版本会保留当前播放位置和播放状态；切换素材从开头播放。这里用的是 libmp3lame <code>-q:a 0</code> 有损预览，四版已统一到相同 RMS，不能代替无损母版或客观音质评分。细节与复现命令见仓库 <a href="audio/README.md">docs/audio/README.md</a>。</p>
+    <p class="help">切换版本会保留当前播放位置和播放状态；切换素材从开头播放。这里用的是 libopus <code>180kbps VBR</code>（complexity 9，输出 48 kHz）有损预览，四版已统一到相同 RMS，不能代替无损母版或客观音质评分。细节与复现命令见仓库 <a href="audio/README.md">docs/audio/README.md</a>。</p>
   </section>
-  <footer><span>V1 · 音乐拉面师傅 / NOODLE STRETCHER</span><span><a href="../README.md">README</a> · <a href="images/slci_cycle_insert_delete.svg">V1 算法示意图</a></span></footer>
+  <footer><span>V1.5.0 · 音乐拉面师傅 / NOODLE STRETCHER</span><span><a href="../README.md">README</a> · <a href="images/slci_cycle_insert_delete.svg">V1 算法示意图</a></span></footer>
 </main>
 <script>
 (() => {
@@ -78,7 +77,7 @@ footer a{color:var(--muted)}
   };
   const variants = {
     original: {name: "原声", desc: "未拉伸参考 · 原始时长（仅转成同一监听编码）"},
-    slci_tsm: {name: "V1（本项目）", desc: "V1 standard · CPU · 时长×1.2、音高不变"},
+    slci_tsm: {name: "V1.5.0 fast（本项目）", desc: "V1.5.0 fast · V2-frac 共享时间映射 · CPU · 时长×1.2、音高不变"},
     rubberband_r3: {name: "Rubber Band R3", desc: "Rubber Band Library 4.0.0 · R3 finer 引擎 · 时长×1.2"},
     ffmpeg_atempo: {name: "FFmpeg atempo", desc: "FFmpeg 9.0.2 · atempo=1/1.2 · 时长×1.2"}
   };
@@ -89,7 +88,7 @@ footer a{color:var(--muted)}
     variant: Object.hasOwn(variants, params.get("v")) ? params.get("v") : "original"
   };
   const initialAutoplay = params.get("autoplay") === "1";
-  function srcFor(track, variant) { return `audio/${track}_${variant}.mp3`; }
+  function srcFor(track, variant) { return `audio/${track}_${variant}.opus`; }
   function paint() {
     document.querySelectorAll("[data-track]").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.track === state.track)));
     document.querySelectorAll("[data-v]").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.v === state.variant)));
@@ -97,9 +96,8 @@ footer a{color:var(--muted)}
     document.getElementById("trackMeta").textContent = tracks[state.track].meta;
     document.getElementById("versionName").textContent = variants[state.variant].name;
     document.getElementById("versionDesc").textContent = variants[state.variant].desc;
-    document.getElementById("mp3Link").href = srcFor(state.track, state.variant);
-    document.getElementById("mp4Link").href = srcFor(state.track, state.variant).replace(/\.mp3$/, ".mp4");
-    document.title = `${tracks[state.track].name} · ${variants[state.variant].name} · V1 试听`;
+    document.getElementById("opusLink").href = srcFor(state.track, state.variant);
+    document.title = `${tracks[state.track].name} · ${variants[state.variant].name} · V1.5.0 试听`;
   }
   function load(nextTrack, nextVariant, opts = {}) {
     const sameTrack = nextTrack === state.track;

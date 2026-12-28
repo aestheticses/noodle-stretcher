@@ -62,6 +62,9 @@ Spec 含 `noodle_stretcher.ui.studio`、`cli_v1`、`core.v1` 及 v17–v20 内�
   9 份第三方对应源码归档（PySide6、Qt 三包、FFmpeg、x264、x265、PyAV、pyav-ffmpeg
   构建树）与 v1.0.0 完全相同，已逐份复核 SHA256；随 v1.5.0 Release 一并上传，并附
   总 `SHA256SUMS.txt`（zip + 9 份源码）。
+- 2026-12-28 试听更新后重新打包：`docs/audio` 中 16 个 MP3/MP4 预览换为 8 个
+  **Opus 180kbps VBR**（V1.5.0 fast 一路 + 原声 / Rubber Band R3 / FFmpeg）；exe 未变
+  （哈希同上），zip 重新生成并替换 Release 附件。
 
 ## 历史：V1.0.0 构建与冒烟（2026-12-27）
 

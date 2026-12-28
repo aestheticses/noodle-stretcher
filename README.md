@@ -12,6 +12,7 @@
 > - **桌面界面**：双语界面简化为**单语界面**；窗口右下角新增两个小方块 **“□ 中文　□ ENGLISH”**，点击即时切换整套界面语言（默认中文；`NOODLE_STRETCHER_LANG=en` 可指定启动语言）。质量下拉仍只有两项（中文“标准 / 快速”，英文“Standard / Fast”），既有布局与功能不变；界面“标准”底层仍传旧名 `standard`，由 CLI 归一为默认档 `veryslow`。
 > - **版本号**：GUI 与 CLI 统一 **v1.5.0**（`python -m noodle_stretcher --version` 输出 `NOODLE STRETCHER CLI 1.5.0`）。
 > - **Windows x64 预编译包**：已提供 CPU-only 包 `noodle-stretcher_v1.5.0_CPU_win-x64.zip`（单一 exe，含 GUI 与 CLI、文档与许可），见 [v1.5.0 Release](https://github.com/aestheticses/noodle-stretcher/releases/tag/v1.5.0)。
+> - **试听更新（2026-12-28）**：`docs/audio` 全部换为 **180kbps VBR Opus**（libopus complexity 9，48 kHz）；本项目一路由 V1 standard 换为 **V1.5.0 fast（V2-frac，左右共享时间映射）**，原声 / Rubber Band R3 / FFmpeg atempo 三路保留，四版重新对齐到相同 RMS（Pop 0.150501、氛围人声 0.164888）。
 > - **实测（同机、ratio 1.2、pitch 0、FLAC PCM24，单次 wall）**：`test.wav`（48 kHz、26.39 s）`ultrafast` **6.63 s / 0.869 GB**（fast 9.56 s、veryslow 37.69 s）；第三民族交响乐前 40 s（44.1 kHz）**9.69 s / 1.199 GB**（fast 13.11 s、veryslow 52.98 s）；幽兰操 20–30 s 切片 **2.20 s / 0.392 GB**（fast 3.18 s、veryslow 13.23 s）。`ultrafast` 未做主观听感验收；`test.wav` 上 RMS 比 fast 低约 1.13 dB、比 veryslow 低约 1.68 dB（另两例 RMS 差 <0.001 dB），详见 [CHANGELOG.md](CHANGELOG.md) 与 [RELEASE_NOTES_v1.5.0.md](RELEASE_NOTES_v1.5.0.md)。
 > - **长文件分块**：外层分段改为**标称 40 s、在 ±5 s 内按 10 ms hop 搜索 0.2 s 最低 RMS 细窗剪口、重叠 0.2 s**；搜索仍受 `V18_CHUNK_WORK_FRAMES` 工作帧预算约束。
 > - fast 的可调实验环境变量：`V2_FRAC_FAST_TAPS`、`V2_FRAC_FAST_BETA`、`V2_FRAC_FAST_FADE`、`V2_FRAC_FAST_FADE_DIVISOR`、`V2_FRAC_FAST_CLEANUP_ORDER`、`V20_FAST_WORKERS`；默认值即产品定义。
@@ -21,7 +22,7 @@
 > - 桌面界面、命令行与打包统一入口：两者合并为同一个 exe，无参数/双击打开界面，带参数走命令行。旧 V1 可显式用 `--stereo-mode v1`。
 > - V1 事件算法改为**全过零候选、整自然周期零缩放**；`veryslow`（当时称 `standard`）87 带 / 0.16 准入 / **关闭时间误差抖动**，`fast` 44 带 / 0.16 准入 / 关闭抖动；六档目标采样率随输入采样率联动（48k 参考比例 1/6,1/5,1/4,1/3,1/2,1）。
 > - 界面文案精简（质量只显示“标准 / 快速”），新增 **Opus 输入**，默认输出到原始文件夹。
-> - 试听对照已用 V1 veryslow 重新生成；完整变更见 [CHANGELOG.md](CHANGELOG.md)。
+> - 试听对照当时已用 V1 standard 重新生成；V1.5.0 已更新为 fast + Opus 180k VBR，见上方更新说明。完整变更见 [CHANGELOG.md](CHANGELOG.md)。
 
 ---
 
@@ -46,21 +47,21 @@ V1 先把每个声道通过 **FFT 分成许多细频段**（veryslow 为 87 条�
 
 ### 试听对照：Pop ×1.2 与 氛围人声 ×1.2
 
-两段真实素材，**保持音高地把时长拉长到1.2倍**。下面每格是一个小的「▶ 播放」按钮，点开进入试听页并自动选中该版本；同一素材的四个版本可在相同播放位置切换 A/B。表头的版本名链接是对应MP3。
+两段真实素材，**保持音高地把时长拉长到1.2倍**。下面每格是一个小的「▶ 播放」按钮，点开进入试听页并自动选中该版本；同一素材的四个版本可在相同播放位置切换 A/B。表头的版本名链接是对应 Opus（180kbps VBR）。
 
 #### Pop（22,050 Hz单声道 · 8.632s → 10.359s）
 
-| [原声](docs/audio/pop_original.mp3) | [V1（本项目）](docs/audio/pop_slci_tsm.mp3) | [Rubber Band R3](docs/audio/pop_rubberband_r3.mp3) | [FFmpeg atempo](docs/audio/pop_ffmpeg_atempo.mp3) |
+| [原声](docs/audio/pop_original.opus) | [V1.5.0 fast（本项目）](docs/audio/pop_slci_tsm.opus) | [Rubber Band R3](docs/audio/pop_rubberband_r3.opus) | [FFmpeg atempo](docs/audio/pop_ffmpeg_atempo.opus) |
 |:---:|:---:|:---:|:---:|
 | [▶ 播放](https://aestheticses.github.io/noodle-stretcher/listening.html?track=pop&v=original&autoplay=1) | [▶ 播放](https://aestheticses.github.io/noodle-stretcher/listening.html?track=pop&v=slci_tsm&autoplay=1) | [▶ 播放](https://aestheticses.github.io/noodle-stretcher/listening.html?track=pop&v=rubberband_r3&autoplay=1) | [▶ 播放](https://aestheticses.github.io/noodle-stretcher/listening.html?track=pop&v=ffmpeg_atempo&autoplay=1) |
 
 #### 氛围人声（48,000 Hz双声道 · 26.390s → 31.668s）
 
-| [原声](docs/audio/ambience_vocal_original.mp3) | [V1（本项目）](docs/audio/ambience_vocal_slci_tsm.mp3) | [Rubber Band R3](docs/audio/ambience_vocal_rubberband_r3.mp3) | [FFmpeg atempo](docs/audio/ambience_vocal_ffmpeg_atempo.mp3) |
+| [原声](docs/audio/ambience_vocal_original.opus) | [V1.5.0 fast（本项目）](docs/audio/ambience_vocal_slci_tsm.opus) | [Rubber Band R3](docs/audio/ambience_vocal_rubberband_r3.opus) | [FFmpeg atempo](docs/audio/ambience_vocal_ffmpeg_atempo.opus) |
 |:---:|:---:|:---:|:---:|
 | [▶ 播放](https://aestheticses.github.io/noodle-stretcher/listening.html?track=ambience_vocal&v=original&autoplay=1) | [▶ 播放](https://aestheticses.github.io/noodle-stretcher/listening.html?track=ambience_vocal&v=slci_tsm&autoplay=1) | [▶ 播放](https://aestheticses.github.io/noodle-stretcher/listening.html?track=ambience_vocal&v=rubberband_r3&autoplay=1) | [▶ 播放](https://aestheticses.github.io/noodle-stretcher/listening.html?track=ambience_vocal&v=ffmpeg_atempo&autoplay=1) |
 
-**试听条件**：三个拉伸结果都到同一目标帧数。试听页播放libmp3lame `-q:a 0` V0 MP3预览（另有AAC 256kbps/H.264小MP4供下载）；都是有损编码，所以不应用这些预览做客观打分。完整规格、统一增益、峰值、SHA256与复现命令见 [docs/audio/README.md](docs/audio/README.md)；原始对齐数据在 [previews.json](docs/audio/previews.json)。本项目列是 **V1 veryslow（CPU、87 活动带，旧名 standard / meticulous）** 的 1.2× 输出；其他参照保持同条件。
+**试听条件**：三个拉伸结果都到同一目标帧数。试听页播放 libopus **180kbps VBR**（complexity 9，输出 48 kHz）Opus 预览；有损编码，所以不应用这些预览做客观打分。完整规格、统一增益、峰值、SHA256与复现命令见 [docs/audio/README.md](docs/audio/README.md)；原始对齐数据在 [previews.json](docs/audio/previews.json)。本项目列是 **V1.5.0 fast（V2-frac，CPU，左右共享时间映射）** 的 1.2× 输出；其他参照保持同条件。
 
 **怎么用**：Pop可重点听鼓点/瞬态起音是否清楚、有没有拖尾或机械重复；氛围人声可听长音的稳定、气声/齿音、空间宽度、是否有颤动/水下感。这里只提供同条件对照，**不替耳朵下“我们全面更好”的结论**；欢迎带具体时间点反馈。
 
@@ -373,7 +374,7 @@ src/noodle_stretcher/
   ui/studio.py            PySide6 桌面界面（默认调用标准 V2-frac 线路）
   gpu/gpu2pipe.py         V1 复用的 CPU 数值/带表函数（不是 GPU 后端）
   export/audio.py         Opus/AAC 编码
-docs/audio/               试听 MP3/MP4、试听说明、previews.json
+docs/audio/               试听 Opus（180k VBR）、试听说明、previews.json
 docs/images/              V1 自然周期插删示意图（SVG/PNG）
 docs/CLI.md               命令行用法
 docs/PERFORMANCE.md       性能方法、前后数据、失败尝试与已知限制
@@ -389,9 +390,9 @@ licenses/                 第三方许可全文/SBOM
 - 性能数字来自本机单次合成 8 s 样本的 5 次中位；其他机器、音频和参数需自行实测。长文件按块处理且可能耗很久，请保留原始文件。
 - `veryslow`（旧名 `standard` / `meticulous`）允许通过 `V1_*` 环境变量做对照实验；日常使用保持默认，环境覆盖后的输出不属于 veryslow 档默认结果。
 - `R=1.2、pitch=0` 是测试/试听较充分的路径；通用倍率/变调经数值与流程验证，但不对所有素材/参数承诺同等听感优势。
-- Opus 只允许输入采样率<88.2kHz；AAC 纯质量 VBR q3 为 FFmpeg 实验性模式，实际码率不固定，请试听验收。试听里的 MP3/MP4 是有损预览，不能当作无损母版或客观音质评分。
+- Opus 只允许输入采样率<88.2kHz；AAC 纯质量 VBR q3 为 FFmpeg 实验性模式，实际码率不固定，请试听验收。试听里的 Opus 180kbps VBR 是有损预览，不能当作无损母版或客观音质评分。
 - 试听里的原声与拉伸版本时长不同（原声是输入，拉伸版到同目标帧数）；四版已按共同 RMS 对齐，但原声未拉伸。
-- 这是 v1.5.0 源码版；原始素材请自行备份。**试听反馈请注明素材、算法对比版和具体时间点。**
+- 这是 v1.5.0 正式发布版；原始素材请自行备份。**试听反馈请注明素材、算法对比版和具体时间点。**
 
 ## 许可与第三方
 

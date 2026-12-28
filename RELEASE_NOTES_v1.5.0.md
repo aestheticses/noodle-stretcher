@@ -16,9 +16,9 @@
 ## 下载与校验
 
 - **CPU-only Windows x64 包**：`noodle-stretcher_v1.5.0_CPU_win-x64.zip`
-- 大小：**123,684,756 B（117.95 MiB）**
-- SHA256：`b801274e169bc5968790bb68f37555aa709a026b30e6b194ca62ffbc15a74f9e`
-- 解压后 442 个文件（含 README、文档、试听、许可与内层 `SHA256SUMS.txt`）。
+- 大小：**117,813,246 B（112.36 MiB）**
+- SHA256：`bf0330201724305bf903495a0a839bc19ae03ef370d83481fdae085baee044a4`
+- 解压后 434 个文件（含 README、文档、试听、许可与内层 `SHA256SUMS.txt`）。
 - 解压后运行 `noodle-stretcher_v1.5.0_CPU_win-x64\音乐拉面师傅_CPU.exe`：
   **双击 / 无参数 = 桌面界面；带参数 = 命令行**。
 - 包内主 exe：**11,060,792 B**，SHA256
@@ -66,6 +66,19 @@
 - 长文件外层分段为标称 40 s、在 ±5 s 内按 10 ms hop 搜索 0.2 s 最低 RMS 细窗剪口、
   重叠 0.2 s；搜索仍受 `V18_CHUNK_WORK_FRAMES` 工作帧预算约束。
 
+## 试听对照（2026-12-28 更新）
+
+- `docs/audio` 的 8 个预览全部换为 **Opus 180kbps VBR**（libopus complexity 9，输出
+  48 kHz；Pop 单声道、氛围人声双声道），取代旧 8 个 MP3 + 8 个 MP4；目标 180kbps，
+  实际含容器平均约 **177.7–189.3 kbps**（VBR 随素材/版本浮动）。
+- 本项目一路由 V1 standard 换为 **V1.5.0 fast**（V2-frac 默认共享立体声时间映射，
+  44 带 / 0.20 准入 / q4 1/4 网格 / 16-tap Kaiser β=5.50 / fade off，FLAC PCM24 母版）；
+  原声、Rubber Band R3、FFmpeg atempo 三路保留。共同 RMS 不变（Pop 0.150501、
+  氛围人声 0.164888）；fast raw RMS 为 Pop 0.179404395、氛围人声 0.190592084，
+  对齐增益分别 0.838891、0.865133。
+- `docs/listening.html` 与 README 表头链接同步改用 `.opus`，播放器标签更新为
+  “V1.5.0 fast（本项目）”；所有预览均为有损编码，不能替代无损母版或客观音质评分。
+
 ## 预编译包验证
 
 - 以本机 PyInstaller 6.22.3 重建单一统一 exe；签名后实测 `--version` 为 1.5.0，
@@ -81,6 +94,8 @@
 - 冻结 GUI 无参数启动成功：可见窗口只有 Qt 主窗、无可见控制台；中文标题为
   `音乐拉面师傅  v1.5.0 - 音乐拉面师傅`，以 `NOODLE_STRETCHER_LANG=en` 启动为
   `NOODLE STRETCHER  v1.5.0 - NOODLE STRETCHER`，`WM_CLOSE` 正常退出。
+- 试听更新后已重新生成 zip 并替换 Release 附件：exe 字节未变（SHA256 同上），
+  包内 434 文件，内层逐文件校验 433/433 通过。
 - 源码回归：核心/CLI/UI 静态与 i18n 测试 **95 项通过（1 项跳过）**（含新增的 3 项
   `test_ui_i18n`）。历史遗留的 5 项界面端到端逐位对比失败与 `test_v21_tiled` fast 失败
   在改动前 HEAD 同样存在，不属于本次改动范围，未在本次修复。
@@ -114,3 +129,5 @@ v1.5.0 与 v1.0.0 使用同一组运行时依赖，9 份第三方对应源码归
   下载/源码/命令行用法。
 - [CHANGELOG.md](CHANGELOG.md)、[docs/CLI.md](docs/CLI.md)、
   [packaging/README.md](packaging/README.md)：档位、接口、构建与冒烟记录。
+- [docs/audio/README.md](docs/audio/README.md) 与 [docs/listening.html](docs/listening.html)：
+  V1.5.0 fast 试听说明、180kbps VBR Opus 预览与复现命令。
