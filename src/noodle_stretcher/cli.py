@@ -4,13 +4,14 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-"""统一入口：无参数启动桌面界面；带参数使用标准命令行（V2-frac，旧路径可显式选）。"""
+"""GPU 版统一入口：无参数启动 GPU 桌面界面；带参数使用 GPU 命令行。"""
 from __future__ import annotations
 
 import os
 import sys
 
-_LEGACY_FLAGS = ("--backend", "--backend-v20", "--backend-lab", "--export-audio")
+_LEGACY_FLAGS = ("--backend", "--backend-v1", "--backend-v20", "--backend-lab",
+                 "--export-audio")
 
 
 def _hide_own_console_for_gui() -> None:
@@ -41,15 +42,13 @@ def main(argv=None):
     args = argv[1:]
     _hide_own_console_for_gui()
     if not args:
-        from noodle_stretcher.ui.studio import main as ui_main
+        from noodle_stretcher.ui.studio_gpu import main as ui_main
         return ui_main(argv)
-    if args[0] == "--backend-v1":
-        from noodle_stretcher.core.v1 import main as backend_v1_main
-        return backend_v1_main(args[1:])
     if args[0] in _LEGACY_FLAGS:
-        print(f"未知参数：{args[0]}（用 --help 查看命令行用法；无参数启动桌面界面）", file=sys.stderr)
+        print(f"未知参数：{args[0]}（GPU 版不使用 CPU 专用标志；"
+              "用 --help 查看命令行用法；无参数启动 GPU 桌面界面）", file=sys.stderr)
         return 2
-    from noodle_stretcher.cli_v1 import main as cli_main
+    from noodle_stretcher.cli_gpu import main as cli_main
     try:
         return cli_main(args)
     except SystemExit as exc:

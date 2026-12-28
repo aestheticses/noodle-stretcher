@@ -7,8 +7,8 @@ setlocal
 cd /d "%~dp0"
 set "PYTHONPATH=%~dp0src;%PYTHONPATH%"
 if exist "%~dp0.venv\Scripts\python.exe" (
-  "%~dp0.venv\Scripts\python.exe" -B -m noodle_stretcher.core.v1 %*
+  "%~dp0.venv\Scripts\python.exe" -B -m noodle_stretcher %*
   exit /b %errorlevel%
 )
-python -B -m noodle_stretcher.core.v1 %*
+python -B -m noodle_stretcher %*
 exit /b %errorlevel%

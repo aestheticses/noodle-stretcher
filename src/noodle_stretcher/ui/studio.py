@@ -50,7 +50,6 @@ from PySide6.QtCore import (
     QPoint,
     QPointF,
     QProcess,
-    QProcessEnvironment,
     QPropertyAnimation,
     QRect,
     QRectF,
@@ -1360,6 +1359,24 @@ class CleanDoubleSpinBox(QDoubleSpinBox):
 # 主窗口
 # ---------------------------------------------------------------------------
 class StretchStudioWindow(QWidget):
+    # 版式、队列与导出逻辑共用；CPU 与 GPU 两个入口只覆盖这里的版本身份和运行档位。
+    EDITION_NAME_CN = APP_NAME_CN
+    EDITION_NAME_EN = APP_NAME_EN
+    EDITION_VERSION = APP_VERSION
+    EDITION_BADGE = None
+    EDITION_LOCAL_ZH = "●  本地处理"
+    EDITION_LOCAL_EN = "●  Local processing"
+    QUALITY_LABEL_ZH = "质量"
+    QUALITY_LABEL_EN = "QUALITY"
+    QUALITY_CHOICES = (
+        ("标准", "Standard", "standard"),
+        ("快速", "Fast", "fast"),
+    )
+    QUALITY_TOOLTIP_ZH = "标准：质量优先。快速：速度优先。"
+    QUALITY_TOOLTIP_EN = "Standard: quality first. Fast: speed priority."
+    BACKEND_DEVICE = "cpu"
+    STEREO_MODE = "v2frac"
+
     def __init__(self):
         super().__init__()
         self.setWindowTitle(self._window_title())
@@ -1427,7 +1444,7 @@ class StretchStudioWindow(QWidget):
 
     # ------------------------------------------------------------------ UI
     def _window_title(self) -> str:
-        return f"{tr(APP_NAME_CN, APP_NAME_EN)}  {APP_VERSION}"
+        return f"{tr(self.EDITION_NAME_CN, self.EDITION_NAME_EN)}  {self.EDITION_VERSION}"
 
     def _build_ui(self):
         outer = QVBoxLayout(self)
@@ -1522,10 +1539,10 @@ class StretchStudioWindow(QWidget):
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(8)
         lay.addWidget(LogoMark())
-        brand = BiLabel(APP_NAME_CN, APP_NAME_EN, 15.0, 7.0,
+        brand = BiLabel(self.EDITION_NAME_CN, self.EDITION_NAME_EN, 15.0, 7.0,
                         C_TEXT, C_MUTED, QFont.Weight.DemiBold)
         lay.addWidget(brand)
-        ver = QLabel(APP_VERSION)
+        ver = QLabel(self.EDITION_BADGE or self.EDITION_VERSION)
         ver.setFont(mono_font(7.6, QFont.Weight.Medium))
         ver.setStyleSheet(
             f"color:{C_ACCENT}; background:rgba(123,232,198,22); border:1px solid rgba(123,232,198,62);"
@@ -1533,7 +1550,7 @@ class StretchStudioWindow(QWidget):
         )
         lay.addWidget(ver)
         lay.addStretch(1)
-        local = QLabel(tr("●  本地处理", "●  Local processing"))
+        local = QLabel(tr(self.EDITION_LOCAL_ZH, self.EDITION_LOCAL_EN))
         local.setFont(font("Microsoft YaHei UI", 9.0))
         local.setStyleSheet("color:#a49586;")
         self.local_label = local
@@ -1641,7 +1658,8 @@ class StretchStudioWindow(QWidget):
                           C_TEXT_SOFT, C_DIM, QFont.Weight.DemiBold)
         head.addWidget(section)
         head.addStretch(1)
-        qual_lab = BiLabel("质量", "QUALITY", 10.5, 5.6, C_MUTED, C_DIM)
+        qual_lab = BiLabel(self.QUALITY_LABEL_ZH, self.QUALITY_LABEL_EN,
+                           10.5, 5.6, C_MUTED, C_DIM)
         head.addWidget(qual_lab)
         self.quality_combo = QComboBox()
         self.quality_combo.setObjectName("formatCombo")
@@ -1649,10 +1667,10 @@ class StretchStudioWindow(QWidget):
         self.quality_combo.setFixedWidth(140 if _UI_LANGUAGE == "en" else 120)
         self.quality_combo.setFixedHeight(34)
         self.quality_combo.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.quality_combo.addItem(tr("标准", "Standard"), "standard")
-        self.quality_combo.addItem(tr("快速", "Fast"), "fast")
-        self.quality_combo.setToolTip(tr("标准：质量优先。快速：速度优先。",
-                                         "Standard: quality first. Fast: speed priority."))
+        for zh, en, data in self.QUALITY_CHOICES:
+            self.quality_combo.addItem(tr(zh, en), data)
+        self.quality_combo.setToolTip(tr(self.QUALITY_TOOLTIP_ZH,
+                                         self.QUALITY_TOOLTIP_EN))
         self.quality_combo.currentIndexChanged.connect(self._on_quality_changed)
         head.addWidget(self.quality_combo)
         head.addSpacing(6)
@@ -2008,13 +2026,14 @@ class StretchStudioWindow(QWidget):
         self.setWindowTitle(self._window_title())
         app = QApplication.instance()
         if app is not None:
-            app.setApplicationName(tr(APP_NAME_CN, APP_NAME_EN))
-            app.setApplicationDisplayName(tr(APP_NAME_CN, APP_NAME_EN))
+            app_name = tr(self.EDITION_NAME_CN, self.EDITION_NAME_EN)
+            app.setApplicationName(app_name)
+            app.setApplicationDisplayName(app_name)
         for w in self.findChildren(BiLabel):
             w.refresh_language()
         for w in self.findChildren(BiButton):
             w.refresh_language()
-        self.local_label.setText(tr("●  本地处理", "●  Local processing"))
+        self.local_label.setText(tr(self.EDITION_LOCAL_ZH, self.EDITION_LOCAL_EN))
         self._apply_combo_language()
         self._apply_tooltip_language()
         for row in getattr(self, "_rows", []):
@@ -2027,12 +2046,12 @@ class StretchStudioWindow(QWidget):
 
     def _apply_combo_language(self):
         self.quality_combo.setFixedWidth(140 if _UI_LANGUAGE == "en" else 120)
-        quality = (("标准", "Standard"), ("快速", "Fast"))
+        quality = ((zh, en) for zh, en, _data in self.QUALITY_CHOICES)
         for idx, pair in enumerate(quality):
             if idx < self.quality_combo.count():
                 self.quality_combo.setItemText(idx, tr(*pair))
-        self.quality_combo.setToolTip(tr("标准：质量优先。快速：速度优先。",
-                                         "Standard: quality first. Fast: speed priority."))
+        self.quality_combo.setToolTip(tr(self.QUALITY_TOOLTIP_ZH,
+                                         self.QUALITY_TOOLTIP_EN))
         fmt_labels = {"flac": ("FLAC 无损", "FLAC lossless"),
                       "opus": ("Opus 220k", "Opus 220k"),
                       "aac": ("AAC VBR", "AAC VBR")}
@@ -2982,15 +3001,15 @@ class StretchStudioWindow(QWidget):
             "--profile", self._run_profile,
             "--output-format", self._run_format,
         ]
-        if getattr(sys, "frozen", False):
-            # PyInstaller 应用：同一个 exe 用 --backend-v1 进入命令行后端。
-            env = QProcessEnvironment.systemEnvironment()
-            env.insert("NOODLE_STRETCHER_HIDDEN_CHILD", "1")
-            proc.setProcessEnvironment(env)
-            child = [sys.executable, "--backend-v1"] + run_args
-        else:
-            child = [sys.executable, "-B", "-m", "noodle_stretcher.core.v1"] + run_args
+        if self.BACKEND_DEVICE != "cpu":
+            run_args += ["--device", self.BACKEND_DEVICE,
+                         "--stereo-mode", self.STEREO_MODE]
+        # GPU 源码版不提供 exe；子进程直接运行源码命令行核心。
+        child = [sys.executable, "-B", "-m", "noodle_stretcher.core.v1"] + run_args
         proc.start(sys.executable, child[1:])
+
+    def _output_algo_tag(self) -> str:
+        return "V1fast" if getattr(self, "_run_profile", "standard") == "fast" else "V1"
 
     def _unique_output_path(self, src: Path) -> Path:
         stem = src.stem
@@ -2999,7 +3018,7 @@ class StretchStudioWindow(QWidget):
         if abs(self._run_pitch) > 1e-12:
             pitch = f"_p{self._run_pitch:+g}st"
         spec = OUTPUT_FORMAT_SPECS.get(self._run_format) or OUTPUT_FORMAT_SPECS["flac"]
-        algo_tag = "V1fast" if getattr(self, "_run_profile", "standard") == "fast" else "V1"
+        algo_tag = self._output_algo_tag()
         base = self._output_dir / f"{stem}_{algo_tag}_x{ratio}{pitch}{spec['tag']}{spec['suffix']}"
         candidate = base
         n = 2
@@ -3257,11 +3276,13 @@ APP_DIR = Path(__file__).resolve().parents[2]
 # ---------------------------------------------------------------------------
 # Entrypoint
 # ---------------------------------------------------------------------------
-def main(argv=None):
+def main(argv=None, window_class=None):
     argv = list(sys.argv if argv is None else argv)
+    window_class = StretchStudioWindow if window_class is None else window_class
     app = QApplication(argv)
-    app.setApplicationName(tr(APP_NAME_CN, APP_NAME_EN))
-    app.setApplicationDisplayName(tr(APP_NAME_CN, APP_NAME_EN))
+    app_name = tr(window_class.EDITION_NAME_CN, window_class.EDITION_NAME_EN)
+    app.setApplicationName(app_name)
+    app.setApplicationDisplayName(app_name)
     app.setWindowIcon(make_app_icon())
     app.setStyle("Fusion")
     # 固定用一套与深色界面一致的调色板，避免系统主题把原生控件变亮。
@@ -3274,7 +3295,7 @@ def main(argv=None):
     pal.setColor(QPalette.ColorRole.Highlight, QColor("#3b8c7a"))
     pal.setColor(QPalette.ColorRole.HighlightedText, QColor("#ffffff"))
     app.setPalette(pal)
-    win = StretchStudioWindow()
+    win = window_class()
     win.show()
     return app.exec()
 

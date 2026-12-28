@@ -1,23 +1,31 @@
-# V2-frac 可选 GPU 速度原型（`feat/gpu-backend`）
+# 音乐拉面师傅 GPU 版（`feat/gpu-backend`）
 
-> 状态：**实验室速度原型，不是 v1.5.0 正式发布功能**。CPU 仍是默认与参考实现。第三轮完成了 GPU 速度优化；第四轮按用户授权优化了**显存占用与磁盘占用**（主机内存仍未优化，只做测量记录）。GPU 原型仅支持 `--stereo-mode v2frac`（默认）与 `--profile veryslow`；GPU 路径的 insert 规划状态机可选使用提前编译（AOT）的 C 内核（无运行时 JIT，DLL 缺失自动回退纯 Python）。
+> 状态：**独立 GPU 源码版**，公开 GUI 与 CLI 固定走 CUDA；基于 CPU 版 v1.5.0 的 V2-frac 与共享时间映射。只在本机开发，只有源码，不打包 exe，不上传 Release。第三轮完成了 GPU 速度优化；第四轮按用户授权优化了**显存占用与磁盘占用**（主机内存仍未优化，只做测量记录）。GPU 版公开入口只支持 `--stereo-mode v2frac` 与 `--profile veryslow`；GPU 路径的 insert 规划状态机可选使用提前编译（AOT）的 C 内核（无运行时 JIT，DLL 缺失自动回退纯 Python）。
 
 ## 用法
 
-需要一处**独立、可用的** PyTorch + CUDA 环境；CPU 运行的依赖清单不含 torch，v1.5.0 CPU 发布包也不带它。默认不启用 GPU，也不需要安装任何新依赖。
+需要一处可用的 **PyTorch + CUDA** 环境；当前实测为 RTX 4060 Ti 16 GB / CUDA 12.8 / torch 2.11.0+cu128。CPU 参考路径与测试仍保留在源码中，但本分支不提供 CPU 产品入口、CPU 预编译包或旧 V1/V2/V3 公开选项。
 
 ```powershell
 $env:PYTHONPATH = "$PWD\src"
+# 无参数：GPU 桌面界面
+.\.venv\Scripts\python.exe -m noodle_stretcher
+# 带参数：GPU 命令行
 .\.venv\Scripts\python.exe -m noodle_stretcher input.wav output.flac `
-  --ratio 1.2 --pitch 0 --profile veryslow --stereo-mode v2frac `
-  --device gpu --output-format flac
+  --ratio 1.2 --pitch 0 --profile veryslow --output-format flac
 ```
 
-- `--device cpu`（默认）：原 CPU V2-frac 路径。
-- `--device gpu`：本分支速度原型；CUDA 不可用会报错，不会静默退回 CPU。
-- 包目录存在 `planner_kernel.dll` 时，`--device gpu` 的 insert 规划自动使用 AOT 原生内核；没有 DLL / ABI 不匹配时自动回退纯 Python。`NOODLE_DISABLE_NATIVE_PLANNER=1` 可强制关闭做 A/B，`NOODLE_PLANNER_DLL` 可指定其他 DLL 路径。CPU 默认路径不导入该模块。
-- `fast`/`ultrafast` 与旧 `--stereo-mode v1/v2/v3` 明确拒绝 `--device gpu`，继续使用 CPU。
-- 不提供 GUI 开关，不改打包/发布流程。
+- 公开 CLI 固定使用 `device="gpu"`、`stereo_mode="v2frac"`、`profile="veryslow"`；`--device gpu`、`--stereo-mode v2frac`、`--profile veryslow` 可以写，但 CPU、`fast`/`ultrafast` 与旧 `v1/v2/v3` 均被拒绝，不会静默回退 CPU。
+- 包目录存在 `planner_kernel.dll` 时，GPU 路径的 insert 规划自动使用 AOT 原生内核；没有 DLL / ABI 不匹配时自动回退纯 Python。`NOODLE_DISABLE_NATIVE_PLANNER=1` 可强制关闭做 A/B，`NOODLE_PLANNER_DLL` 可指定其他 DLL 路径。CPU 参考路径不导入该模块。
+- 桌面界面在 `ui/studio_gpu.py`，从 CPU 版界面派生；标题、版本标记和状态显示 GPU，质量固定为“质量优先”（`veryslow`），输出文件名带 `_GPU_`。
+- 不提供 CPU 开关；不打包 exe、不发布 Release、不 push。
+
+## 独立 GPU 界面与公开入口
+
+- `ui/studio_gpu.py` 定义 `GpuStudioWindow`，继承 CPU 版 `StretchStudioWindow`，只覆盖版本身份（名称/版本标记/本地处理标签）、质量选项（仅 `veryslow`）、输出文件名标记（`_GPU_`）和固定设备（`gpu` + `v2frac`）。界面布局、队列、导出与语言切换继续复用 CPU 版。
+- 无参数启动 `noodle_stretcher` 时，`cli.py` 直接分派到 `ui.studio_gpu.main`；带参数时进入 `cli_gpu.py`，固定 `device="gpu"`、`profile="veryslow"`、`stereo_mode="v2frac"`，拒绝 CPU、fast/ultrafast、旧 stereo 模式和 `--backend-v1`。
+- CPU 参考实现、`core.v1` 的通用解析器和 CPU 测试仍保留在源码中，供 GPU 宿主逻辑与对拍使用；它们不是本分支公开的 CPU 产品入口。
+- 源码运行脚本 `run_stretch_studio.bat` 调 `-m noodle_stretcher`，`run_backend.bat` 也走同一个 GPU 公开入口；本分支不构建 exe。
 
 ## 可选 AOT 原生 insert 规划器（第三轮）
 
@@ -70,7 +78,7 @@ python tools/build_planner_native.py
 
 - 第四轮清理了 Zig 构建缓存：归档 `build_tools/` 的 `ziglang_pkg`、wheel、`zig_cache`、`native_test`（约 **530.3 MiB**）与工作树 `build/planner_native_zig`（**68.86 MiB**），合计释放 **628,226,381 B ≈ 599.12 MiB**；保留包内 `planner_kernel.dll` 与归档 `build_tools/planner_kernel.dll` 备份。清理后重建原生规划器需要再次安装 Zig（`pip install ziglang`），见上文构建段。
 - 主机内存未做优化：没有改线程/缓存/分配策略；基准中的进程树 RSS 只作为记录。`zstd_spool` 的 shuffle 只是在块级编解码前多一份约 2 MiB 的临时字节缓冲。
-- 限制：只在本机（RTX 4060 Ti 16 GB / Windows 10 x64）测量；显存峰值随 band 数、线程调度、音频长度与 GPU/BLAS 版本变化。GPU 原型只支持 `v2frac + veryslow`；CPU 仍是默认。不影响 v1.5.0 发布包、main、tag 或 Release。
+- 限制：只在本机（RTX 4060 Ti 16 GB / Windows 10 x64）测量；显存峰值随 band 数、线程调度、音频长度与 GPU/BLAS 版本变化。GPU 版公开入口只支持 `v2frac + veryslow`。不影响 main、v1.5.0 tag 或 Release。
 
 ## 替换边界与共享映射不变量
 
@@ -80,7 +88,7 @@ CPU 仍负责：
 2. 分带、外围重采样、共享大区累加、RMS、后 EQ、文件写出；
 3. delete 的共享浮点源时间映射 `q`（`fast` 的 q4 路径也只在 CPU）。
 
-GPU 负责（仅显式 `--device gpu`，默认 CPU 路径不导入 `v2frac_gpu`/torch）：
+GPU 负责（GPU 版公开入口固定走 CUDA；CPU 参考路径不导入 `v2frac_gpu`/torch）：
 
 - **insert 的共享 `q` 映射 + fade 元数据**（`render_insert_plan_gpu` / `_insert_mapping_arrays` / `_build_insert_q_gpu`）：CPU 只用向量化 NumPy 构造分段表（无逐事件 Python 循环），GPU 用 `repeat_interleave + index_copy` 填充**一份**左右共享的 f32 `q`；fade 的 `n0/F/delta/next_pos` 直接由同一计划生成，不先建 Python 列表。分段表保持 CPU `_build_mapping` 的 f32 两步舍入（`q=(n-f32(sub))+f32(add)`）；测试中 `q` 与 fade 元数据逐位相等。
 - **fade 的有效性截断、权重与覆盖**（`_apply_fades_cuda`）：在 GPU 上计算连续有效前缀长度、`w_in`、`qc` 与第二次 sinc 插值，再按 f16 存储边界写回；正常映射的 fade 互不重叠时直接 scatter，异常重叠输入保留逐段顺序覆盖语义。CPU 只在极少数边界传小的元数据数组。
@@ -89,7 +97,7 @@ GPU 负责（仅显式 `--device gpu`，默认 CPU 路径不导入 `v2frac_gpu`/
 
 `v19`/`v20` 只新增可选 `cleanup_fn` 透传；不传时调用路径与签名语义保持原样。每次 `process_wav` 的 GPU 运行在元数据里写 `device="gpu_cuda_v2_frac"`、`gpu_accelerated`、`gpu_backend`、渲染/cleanup 调用计数与设备名；本轮另写 `gpu_planner_backend`、`gpu_planner_native_calls`；事件统计键仍与原 CPU 完全一致，`stereo_mode` 仍为 `per_band_left_fractional_plan_shared_by_right`、`stereo_linked=True`。
 
-另外，`plan_events_frac_v2` 对默认的 `half_period + 无抖动` 路径增加了等价快速循环（更少每锚点分支/四元 zip，算术顺序不变）；这是当前 CPU 串行热点，同时服务 CPU 默认路径与 GPU 后端。
+另外，`plan_events_frac_v2` 对默认的 `half_period + 无抖动` 路径增加了等价快速循环（更少每锚点分支/四元 zip，算术顺序不变）；这是当前 CPU 串行热点，同时服务 CPU 参考路径与 GPU 后端。
 
 ## 数值差异来源
 

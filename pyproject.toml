@@ -9,7 +9,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "noodle-stretcher"
 version = "1.5.0"
-description = "音乐拉面师傅 V1 — 左右独立、正反自然周期零缩放时间伸缩与桌面界面"
+description = "音乐拉面师傅 GPU 版 — V2-frac 时间伸缩、CUDA 后端与独立桌面界面（源码）"
 readme = "README.md"
 requires-python = ">=3.10"
 license = "MPL-2.0"
@@ -23,10 +23,13 @@ dependencies = [
 
 [project.optional-dependencies]
 ui = ["PySide6-Essentials>=6.9", "av>=15"]
+gpu = ["torch>=2.0"]
 
 [project.scripts]
 noodle-stretcher = "noodle_stretcher.cli:main"
-noodle-stretcher-cli = "noodle_stretcher.cli_v1:main"
+noodle-stretcher-cli = "noodle_stretcher.cli:main"
+noodle-stretcher-gpu = "noodle_stretcher.cli:main"
+noodle-stretcher-gpu-cli = "noodle_stretcher.cli:main"
 
 [project.urls]
 Homepage = "https://github.com/aestheticses/noodle-stretcher"
