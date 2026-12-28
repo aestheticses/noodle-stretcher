@@ -76,6 +76,45 @@ class ZstdSpoolUnitTest(unittest.TestCase):
             finally:
                 sp.close()
 
+    def test_byte_shuffle_roundtrip_and_raw_fallback(self):
+        fs = 8000
+        t = np.arange(5000, dtype=np.float32) / np.float32(fs)
+        frames = np.stack([
+            0.2 * np.sin(2 * np.pi * 440.0 * t),
+            0.18 * np.sin(2 * np.pi * 660.0 * t + 0.3),
+        ], axis=1).astype("<f4")
+        data = frames.tobytes() + b"\x11\x22\x33"   # 尾部不足一个 8 字节帧
+        with tempfile.TemporaryDirectory() as td:
+            path = os.path.join(td, "shuffled.zst")
+            sp = zstd_spool.ChunkedZstdSpool(
+                path, block_bytes=4096, level=2, shuffle_lanes=8)
+            try:
+                sp.write_at(0, data)
+                # 跨块回写 + 不足一帧的尾部，确保 shuffle 的边界可逆。
+                patch = (b"\x01\x02\x03" * 700)[:1500]
+                sp.write_at(1025, patch)
+                model = bytearray(data)
+                model[1025:1025 + len(patch)] = patch
+                self.assertEqual(sp.size, len(model))
+                self.assertEqual(sp.read_at(0, len(model)), bytes(model))
+                st = sp.stats()
+                self.assertEqual(st["shuffle_lanes"], 8)
+                self.assertGreater(st["zstd_blocks"], 0)
+            finally:
+                sp.close()
+            # 无 zstd 时的未压缩回退必须仍是原始字节语义（不 shuffle）。
+            path2 = os.path.join(td, "raw.zst")
+            with mock.patch.object(zstd_spool, "_make_codec",
+                                   return_value=(None, None)):
+                sp2 = zstd_spool.ChunkedZstdSpool(
+                    path2, block_bytes=4096, level=2, shuffle_lanes=8)
+                try:
+                    sp2.write_at(0, data)
+                    self.assertEqual(sp2.read_at(0, len(data)), data)
+                    self.assertEqual(sp2.stats()["codec"], "raw")
+                finally:
+                    sp2.close()
+
     def test_zstd_unavailable_falls_back_to_uncompressed_records(self):
         rng = np.random.default_rng(7)
         payload = rng.integers(0, 256, 6000, dtype=np.uint8).tobytes()

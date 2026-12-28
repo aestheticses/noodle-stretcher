@@ -1876,7 +1876,7 @@ def _process_wav_chunked_stream(data, fs_int, input_fs, n_input, up,
     try:
         spool = zstd_spool.ChunkedZstdSpool(
             tmp_path, block_bytes=int(ZSTD_SPOOL_BLOCK_BYTES),
-            level=int(ZSTD_SPOOL_LEVEL))
+            level=int(ZSTD_SPOOL_LEVEL), shuffle_lanes=int(row_bytes))
         prev_end = 0
         t_all = time.perf_counter()
         for i, (start, end) in enumerate(spans):
@@ -1987,6 +1987,7 @@ def _process_wav_chunked_stream(data, fs_int, input_fs, n_input, up,
             "spool_codec": spool_stats["codec"],
             "spool_block_bytes": spool_stats["block_bytes"],
             "spool_zstd_level": spool_stats["level"],
+            "spool_shuffle_lanes": spool_stats.get("shuffle_lanes", 1),
             "spool_block_count": spool_stats["block_count"],
             "spool_zstd_blocks": spool_stats["zstd_blocks"],
             "spool_raw_blocks": spool_stats["raw_blocks"],

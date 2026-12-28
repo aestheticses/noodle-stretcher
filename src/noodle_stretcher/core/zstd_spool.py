@@ -16,6 +16,8 @@ from __future__ import annotations
 import os
 import struct
 
+import numpy as np
+
 # 生产默认：2 MiB 固定未压缩块，zstd 2 级（要求区间 1–4 MiB / 1–3 级）。
 DEFAULT_BLOCK_BYTES = 2 * 1024 * 1024
 DEFAULT_LEVEL = 2
@@ -42,7 +44,7 @@ def _make_codec(level):
 
 
 class ChunkedZstdSpool:
-    """固定块 zstd 随机读写 spool。
+    """固定块 zstd 随机读写 spool（可选按帧字节位置 byte-shuffle）。
 
     支持的接口（与 v18 流式路径用到的普通文件操作对应）：
     - ``write_at(offset, data)``：按偏移写，可越过当前末尾（空洞补零）。
@@ -51,16 +53,21 @@ class ChunkedZstdSpool:
     """
 
     def __init__(self, path, block_bytes=DEFAULT_BLOCK_BYTES,
-                 level=DEFAULT_LEVEL):
+                 level=DEFAULT_LEVEL, shuffle_lanes=1):
         block_bytes = int(block_bytes)
         level = int(level)
+        shuffle_lanes = int(shuffle_lanes)
         if block_bytes <= 0:
             raise ValueError("block_bytes must be positive")
         if not 1 <= level <= 3:
             raise ValueError("zstd level must be 1..3, got %r" % (level,))
+        if shuffle_lanes < 1:
+            raise ValueError("shuffle_lanes must be >= 1, got %r"
+                             % (shuffle_lanes,))
         self.path = os.fspath(path)
         self.block_bytes = block_bytes
         self.level = level
+        self.shuffle_lanes = shuffle_lanes
         fd = os.open(self.path, os.O_RDWR | os.O_CREAT | os.O_TRUNC, 0o600)
         self._fh = os.fdopen(fd, "w+b", buffering=0)
         self._size = 0                 # 逻辑（未压缩）字节数
@@ -106,11 +113,32 @@ class ChunkedZstdSpool:
         return total
 
     # ------------------------------------------------------------------ 块编解码
+    def _shuffle_bytes(self, data):
+        """把每帧 shuffle_lanes 个字节按字节位置排成平面（可逆）。"""
+        lanes = self.shuffle_lanes
+        if lanes <= 1:
+            return data
+        n = (len(data) // lanes) * lanes
+        if n == 0:
+            return bytes(data)
+        arr = np.frombuffer(data, dtype=np.uint8, count=n).reshape(-1, lanes)
+        return arr.T.tobytes() + bytes(data[n:])
+
+    def _unshuffle_bytes(self, data):
+        lanes = self.shuffle_lanes
+        if lanes <= 1:
+            return data
+        n = (len(data) // lanes) * lanes
+        if n == 0:
+            return bytes(data)
+        arr = np.frombuffer(data, dtype=np.uint8, count=n).reshape(lanes, -1)
+        return arr.T.tobytes() + bytes(data[n:])
+
     def _encode_block(self, block):
         """返回 (flag, payload)；任何 zstd 异常都退化为未压缩记录。"""
         if self._cctx is not None:
             try:
-                payload = self._cctx.compress(block)
+                payload = self._cctx.compress(self._shuffle_bytes(block))
                 if len(payload) < len(block):
                     return _FLAG_ZSTD, payload
                 self._raw_incompressible += 1
@@ -132,7 +160,7 @@ class ChunkedZstdSpool:
         data = self._dctx.decompress(stored, max_output_size=raw_len)
         if len(data) != raw_len:
             raise RuntimeError("zstd spool block length mismatch")
-        return data
+        return self._unshuffle_bytes(data)
 
     def _read_block(self, bi):
         """读某块未压缩字节；未写过返回 None。"""
@@ -362,6 +390,7 @@ class ChunkedZstdSpool:
             "codec": codec,
             "block_bytes": self.block_bytes,
             "level": self.level,
+            "shuffle_lanes": self.shuffle_lanes,
             "block_count": len(self._entries),
             "zstd_blocks": self._zstd_blocks,
             "raw_blocks": self._raw_blocks,

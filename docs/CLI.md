@@ -83,8 +83,11 @@ GPU 路径的 insert 累计循环还可由 AOT 编译的原生 C 内核执行（
 有构建好的 `planner_kernel.dll`，缺失则自动回退纯 Python；`NOODLE_DISABLE_NATIVE_PLANNER=1`
 可关闭对照，`NOODLE_PLANNER_DLL` 可指定 DLL 路径，构建说明见 GPU_BACKEND.md）。
 delete 的事件规划与 `q` 展开仍走 CPU 纯 Python。当前不支持 `fast`/`ultrafast` 或旧
-`--stereo-mode`，也不承诺与 CPU 逐位一致（应使用解码 PCM 的样本差/SNR 验收）。它不进行
-内存、显存或磁盘优化，也不提供 GPU 开关的桌面界面项。
+`--stereo-mode`，也不承诺与 CPU 逐位一致（应使用解码 PCM 的样本差/SNR 验收）。
+GPU 插值默认 `chunk=65536`（可用环境变量 `V2_FRAC_GPU_CHUNK` 设正整数覆盖，供显存/速度
+对照）；与之前的 `262144` 相比峰值显存明显降低，单次摸底未见明显退化，实测见 GPU_BACKEND.md。
+长文件的流式临时 zstd spool 会做 byte-shuffle（CPU/GPU 共用；解码字节不变、临时磁盘占用
+更小，结束后仍由现有逻辑删除）。**主机内存未优化**；也不提供 GPU 开关的桌面界面项。
 
 ## 相关说明
 
@@ -94,4 +97,4 @@ delete 的事件规划与 `q` 展开仍走 CPU 纯 Python。当前不支持 `fas
   `pyproject.toml` 也提供源码安装用的 `noodle-stretcher-cli` 命令。
 - 兼容入口 `音乐拉面师傅_CPU.exe --backend-v1 ...` 仍可用；旧 `--backend*` 标志已移除。
 - V1 环境变量（`V1_WORKERS` 等）同样生效（V2-frac 复用它的档位/线程设置），见 [README](../README.md#环境变量v1专用)。
-- GPU 原型的依赖、范围、对拍口径和基准摘要见 [GPU_BACKEND.md](GPU_BACKEND.md)；GPU 路径仅供速度验证，不是 v1.5.0 正式发布功能。
+- GPU 原型的依赖、范围、对拍口径和基准摘要见 [GPU_BACKEND.md](GPU_BACKEND.md)；GPU 路径仅供速度与资源验证，不是 v1.5.0 正式发布功能。

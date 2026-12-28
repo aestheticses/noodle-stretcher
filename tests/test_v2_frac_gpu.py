@@ -232,6 +232,34 @@ class V2FracGpuDisciplineTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(r.stdout.strip(), "32")
 
+    def test_gpu_chunk_default_and_env_override(self):
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        code = (
+            "from noodle_stretcher.gpu import v2frac_gpu as g; "
+            "print(g.GPU_INTERP_CHUNK)"
+        )
+        env = os.environ.copy()
+        env["PYTHONPATH"] = (os.path.join(root, "src") + os.pathsep
+                             + env.get("PYTHONPATH", ""))
+        env.pop("V2_FRAC_GPU_CHUNK", None)
+        r = subprocess.run([sys.executable, "-c", code], env=env,
+                           capture_output=True, text=True, encoding="utf-8",
+                           errors="replace")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.strip(), "65536")
+        env["V2_FRAC_GPU_CHUNK"] = "32768"
+        r = subprocess.run([sys.executable, "-c", code], env=env,
+                           capture_output=True, text=True, encoding="utf-8",
+                           errors="replace")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.strip(), "32768")
+        env["V2_FRAC_GPU_CHUNK"] = "0"
+        r = subprocess.run([sys.executable, "-c", code], env=env,
+                           capture_output=True, text=True, encoding="utf-8",
+                           errors="replace")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("V2_FRAC_GPU_CHUNK must be positive", r.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

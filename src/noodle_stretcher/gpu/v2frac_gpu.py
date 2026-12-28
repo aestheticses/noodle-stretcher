@@ -26,9 +26,26 @@
 from __future__ import annotations
 
 import math
+import os
 import threading
 
 import numpy as np
+
+# GPU 插值 chunk。临时 gather/权重矩阵大小与 chunk 成正比；旧默认
+# 262144 在 8 个 band worker 并发时峰值分配约 1.4 GiB。默认降到 65536
+# 后峰值明显降低、实测耗时基本不变（数字见 docs/GPU_BACKEND.md）。
+# 可用环境变量覆盖以做显存/速度对照。
+_GPU_CHUNK_ENV = os.environ.get("V2_FRAC_GPU_CHUNK")
+if not _GPU_CHUNK_ENV:
+    GPU_INTERP_CHUNK = 1 << 16
+else:
+    try:
+        GPU_INTERP_CHUNK = int(_GPU_CHUNK_ENV)
+    except ValueError:
+        raise ValueError(
+            "V2_FRAC_GPU_CHUNK must be a positive integer") from None
+if GPU_INTERP_CHUNK <= 0:
+    raise ValueError("V2_FRAC_GPU_CHUNK must be positive")
 
 _COUNTERS_LOCK = threading.Lock()
 _COUNTERS = {"gpu_render_calls": 0, "gpu_render_fallbacks": 0,
@@ -86,13 +103,18 @@ def _interpolate_cuda(xpads, q_t, tab_t, n, half, phases, chunk, torch):
     zero = torch.zeros((), dtype=torch.float32, device=q_t.device)
     q_safe = torch.where(valid, q_t, zero)
     pad_left = half - 1
-    offs = torch.arange(-half + 1, half + 1, dtype=torch.long,
+    # 索引只用于 band 内位置；用 int32 让 [L, taps] 的 gather 矩阵和
+    # index_select 索引减半（每个 worker 每 chunk 省约 8 MiB）。极端长
+    # band 超过 int32 时回退 int64，数值与 int64 索引相同。
+    index_dtype = (torch.int32 if n + 2 * half <= 2147483647
+                   else torch.int64)
+    offs = torch.arange(-half + 1, half + 1, dtype=index_dtype,
                         device=q_t.device)
     for c0 in range(0, m, chunk):
         c1 = min(m, c0 + chunk)
         qch = q_safe[c0:c1]
         vch = valid[c0:c1]
-        ib = torch.floor(qch).to(torch.long).clamp_(0, n - 1)
+        ib = torch.floor(qch).to(index_dtype).clamp_(0, n - 1)
         pf = (qch - ib.to(torch.float32)) * float(phases)
         p0 = torch.floor(pf).to(torch.long).clamp_(0, phases - 1)
         tp = pf - p0.to(torch.float32)
@@ -353,7 +375,7 @@ def _insert_mapping_arrays(plan, fade_enabled):
 
 
 def render_insert_plan_gpu(channels, plan, fade_enabled, taps, phases, beta,
-                           chunk=1 << 18):
+                           chunk=GPU_INTERP_CHUNK):
     """GPU 版 insert 映射 + 分数延迟渲染 + fade（不先在 CPU 构造 q）。
 
     仅用于 plan kind == "insert" 的 veryslow 浮点 q 路径；delete 仍由
@@ -437,7 +459,7 @@ def _build_insert_q_gpu(seg_start_np, seg_len_np, seg_sub_np, seg_add_np,
 
 
 def render_channels_fractional_gpu(channels, q, fades, taps, phases, beta,
-                                   chunk=1 << 18):
+                                   chunk=GPU_INTERP_CHUNK):
     """与 v2_frac._render_channels 对齐的 GPU 版本（仅浮点 q / veryslow）。
 
     参数：
