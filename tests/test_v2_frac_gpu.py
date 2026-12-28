@@ -121,6 +121,38 @@ class V2FracGpuTest(unittest.TestCase):
         self.assertFalse(ci_s["filtered"])
         self.assertFalse(gi_s["filtered"])
 
+    def test_insert_mapping_gpu_matches_cpu_q_and_fades(self):
+        from noodle_stretcher.gpu import v2frac_gpu
+        import torch
+        x = _band_signal().astype(np.float64)
+        N = x.shape[0]
+        # 制造静音 gap，并按多个倍率覆盖 count>1 的副本事件。
+        for pos in ((N // 5, N // 5 + N // 20),
+                    (N // 2, N // 2 + N // 15)):
+            x[pos[0]:pos[1], :] = 0.0
+        L = x[:, 0]
+        for ratio in (1.2, 2.35):
+            T = int(round(ratio * N))
+            plan = vf.plan_events_frac_v2(
+                L, T, profile="veryslow", period_denom=16,
+                quiet_mask=vf._quiet_mask(x[:, 0]) & vf._quiet_mask(x[:, 1]))
+            self.assertEqual(plan["kind"], "insert")
+            q_cpu, fades_cpu = vf._build_mapping(plan, fade_enabled=True)
+            segs = v2frac_gpu._insert_mapping_arrays(plan, True)
+            q_gpu = v2frac_gpu._build_insert_q_gpu(
+                *segs[:4], T, torch, torch.device("cuda")).cpu().numpy()
+            self.assertTrue(np.array_equal(q_cpu, q_gpu, equal_nan=True))
+            fn0, fF, fdelta, fnext = segs[4]
+            self.assertEqual(fn0.size, len(fades_cpu))
+            if len(fades_cpu):
+                arr = np.asarray(fades_cpu, dtype=np.float64)
+                self.assertTrue(np.array_equal(fn0, arr[:, 0].astype(np.int64)))
+                self.assertTrue(np.array_equal(fF, arr[:, 1].astype(np.int64)))
+                self.assertTrue(np.array_equal(
+                    fdelta, arr[:, 2].astype(np.float32)))
+                self.assertTrue(np.array_equal(
+                    fnext, arr[:, 3].astype(np.float32)))
+
     def test_end_to_end_shared_mapping_and_stats(self):
         import soundfile as sf
         fs = 44100

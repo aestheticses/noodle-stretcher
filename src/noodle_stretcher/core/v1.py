@@ -761,7 +761,8 @@ def main(argv=None):
                          "v1=旧逐声道整数周期；v2=原共享左计划；v3=相位分三组（旧实验）")
     ap.add_argument("--device", choices=("cpu", "gpu"), default="cpu",
                     help="计算设备：cpu=默认/参考实现；gpu=可选速度原型"
-                         "（仅 v2frac+veryslow 的分数延迟渲染、接缝淡化与 cleanup FFT，"
+                         "（仅 v2frac+veryslow 的 insert q 映射、接缝淡化、"
+                         "分数延迟渲染与 cleanup FFT，"
                          "需独立安装且可用的 PyTorch+CUDA）")
     ap.add_argument("--version", action="version",
                     version=f"NOODLE STRETCHER CLI {__version__}")

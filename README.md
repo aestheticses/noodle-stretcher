@@ -280,7 +280,7 @@ V1 的入口在 [`src/noodle_stretcher/core/v1.py`](src/noodle_stretcher/core/v1
 
 测前/测后 veryslow 与 fast 的输出 PCM 逐样本相同（每种 9 个输出哈希相同）。本轮优化包括 V1 事件规划标量循环/分块内存、cleanup 增益分块就地 Horner、去掉整带复制、共享大区累加、长文件流式输出；没有改 veryslow/fast 的锁定参数。
 
-当前发布包是 **CPU-only**：旧的 GPU 路径、PyTorch/CUDA 专项与“CPU/GPU切换”不在发布包内。8 秒参考样本在本机单次约 4–6 秒；长曲按块处理，速度随 CPU 与素材而定。本开发分支另附**可选 GPU 速度原型**（默认仍是 CPU；显式 `--device gpu` 才启用，仅支持 `veryslow`，把分数延迟 sinc 渲染、接缝淡化与逐带 cleanup FFT 交给 PyTorch+CUDA）。GPU 依赖不进入 CPU 发布包，细节与验收边界见 [docs/GPU_BACKEND.md](docs/GPU_BACKEND.md)。
+当前发布包是 **CPU-only**：旧的 GPU 路径、PyTorch/CUDA 专项与“CPU/GPU切换”不在发布包内。8 秒参考样本在本机单次约 4–6 秒；长曲按块处理，速度随 CPU 与素材而定。本开发分支另附**可选 GPU 速度原型**（默认仍是 CPU；显式 `--device gpu` 才启用，仅支持 `veryslow`，把 insert 的共享 `q`/fade 展开、分数延迟 sinc 渲染、接缝淡化与逐带 cleanup FFT 交给 PyTorch+CUDA）。GPU 依赖不进入 CPU 发布包，细节与验收边界见 [docs/GPU_BACKEND.md](docs/GPU_BACKEND.md)。
 
 ---
 
@@ -379,7 +379,7 @@ src/noodle_stretcher/
   cli_v1.py               命令行参数入口
   ui/studio.py            PySide6 桌面界面（默认调用标准 V2-frac 线路）
   gpu/gpu2pipe.py         V1 复用的 CPU 数值/带表函数（历史 V17 GPU 实验后端）
-  gpu/v2frac_gpu.py       V2-frac 可选 GPU 原型（sinc 渲染/fade/cleanup FFT；默认不导入）
+  gpu/v2frac_gpu.py       V2-frac 可选 GPU 原型（insert q/fade、sinc 渲染、cleanup FFT；默认不导入）
   export/audio.py         Opus/AAC 编码
 docs/audio/               试听 Opus（180k VBR）、试听说明、previews.json
 docs/images/              V1 自然周期插删示意图（SVG/PNG）

@@ -77,10 +77,11 @@ usage: 音乐拉面师傅_CPU.exe [-h] [--ratio RATIO] [--pitch PITCH]
 4 相位/q4、16-tap β=5.50、关闭 fade 与 8 worker。
 
 `--device gpu` 是 2026-12-28 分支上的**可选速度原型**，不改变 CPU 默认行为与发布包：
-CPU 仍生成左声道事件计划与左右共享的浮点映射 `q`；GPU 只替换 `veryslow` 的分数延迟
-sinc 渲染/接缝 fade 与逐带 cleanup FFT（CUDA）。当前不支持 `fast`/`ultrafast` 或
-旧 `--stereo-mode`，也不承诺与 CPU 逐位一致（应使用解码 PCM 的样本差/SNR 验收）。
-它不进行内存、显存或磁盘优化，也不提供 GPU 开关的桌面界面项。
+CPU 仍生成左声道事件计划（左右共享计划语义的来源）；GPU 负责 `veryslow` insert 路径
+的共享浮点映射 `q` 展开、fade 元数据/权重、分数延迟 sinc 渲染与逐带 cleanup FFT（CUDA）。
+delete 的 `q` 展开仍走 CPU。当前不支持 `fast`/`ultrafast` 或旧 `--stereo-mode`，也不
+承诺与 CPU 逐位一致（应使用解码 PCM 的样本差/SNR 验收）。它不进行内存、显存或磁盘
+优化，也不提供 GPU 开关的桌面界面项。
 
 ## 相关说明
 

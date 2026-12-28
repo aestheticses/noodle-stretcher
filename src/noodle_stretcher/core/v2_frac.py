@@ -586,45 +586,97 @@ def plan_events_frac_v2(x, target_frames, dither_seed=None, profile=None,
     ge_py = gap_ends.tolist()
     T_over_N = T / float(N)
     td_over_N = (T - N) / float(N)
+    has_dither = (dither_mode == "uniform" and dither_amplitude != 0.0)
     if T > N:
         gap_zero = np.zeros(ng, dtype=np.int64)
         counts_py = []
         extra = 0.0          # 已插入的额外输出帧数（浮点：副本 p 之和 + 整数补零）
         inserted = 0.0       # 仅副本 p 之和
         gi = 0
-        for start in range(0, m, V2_FRAC_PLAN_CHUNK):
-            stop = min(start + V2_FRAC_PLAN_CHUNK, m)
-            a_chunk = anchors[start:stop].tolist()
-            # 与原来的 T_over_N * a - a 逐步同式；先向量化算出基项，
-            # 内层循环只做 base - extra + d。
-            base_chunk = (T_over_N * anchors[start:stop]
-                          - anchors[start:stop]).tolist()
-            p_chunk = periods[start:stop].tolist()
-            d_chunk = dither[start:stop].tolist()
-            for a, base, p, d in zip(a_chunk, base_chunk, p_chunk, d_chunk):
-                while gi < ng and gs_py[gi] < a:
-                    e_gap = ge_py[gi]
-                    err_end = td_over_N * e_gap - extra
-                    if err_end > 0.0:
-                        zc = int(math.ceil(err_end))
-                        gap_zero[gi] = zc
-                        extra += float(zc)
-                    gi += 1
-                err = base - extra + d
-                k = 0
-                if rule == "zero_sign":
-                    while err > 0.0:
-                        k += 1
-                        extra += p
-                        inserted += p
-                        err -= p
+        if rule != "zero_sign" and not has_dither:
+            # 默认 veryslow/fast 路径（half_period + 无抖动）：省掉每锚点的
+            # rule/dither 分支与四元 zip；算术顺序与原循环相同。这是 GPU
+            # 后端的关键剩余串行热点，CPU 默认路径也受益（结果不变）。
+            for start in range(0, m, V2_FRAC_PLAN_CHUNK):
+                stop = min(start + V2_FRAC_PLAN_CHUNK, m)
+                base_chunk = (T_over_N * anchors[start:stop]
+                              - anchors[start:stop]).tolist()
+                p_chunk = periods[start:stop].tolist()
+                if gi < ng:
+                    a_chunk = anchors[start:stop].tolist()
+                    for a, base, p in zip(a_chunk, base_chunk, p_chunk):
+                        while gi < ng and gs_py[gi] < a:
+                            e_gap = ge_py[gi]
+                            err_end = td_over_N * e_gap - extra
+                            if err_end > 0.0:
+                                zc = int(math.ceil(err_end))
+                                gap_zero[gi] = zc
+                                extra += float(zc)
+                            gi += 1
+                        err = base - extra
+                        if 2.0 * err > p:
+                            extra += p
+                            inserted += p
+                            err -= p
+                            k = 1
+                            while 2.0 * err > p:
+                                k += 1
+                                extra += p
+                                inserted += p
+                                err -= p
+                            counts_py.append(k)
+                        else:
+                            counts_py.append(0)
                 else:
-                    while 2.0 * err > p:
-                        k += 1
-                        extra += p
-                        inserted += p
-                        err -= p
-                counts_py.append(k)
+                    for base, p in zip(base_chunk, p_chunk):
+                        err = base - extra
+                        if 2.0 * err > p:
+                            extra += p
+                            inserted += p
+                            err -= p
+                            k = 1
+                            while 2.0 * err > p:
+                                k += 1
+                                extra += p
+                                inserted += p
+                                err -= p
+                            counts_py.append(k)
+                        else:
+                            counts_py.append(0)
+        else:
+            for start in range(0, m, V2_FRAC_PLAN_CHUNK):
+                stop = min(start + V2_FRAC_PLAN_CHUNK, m)
+                a_chunk = anchors[start:stop].tolist()
+                # 与原来的 T_over_N * a - a 逐步同式；先向量化算出基项，
+                # 内层循环只做 base - extra + d。
+                base_chunk = (T_over_N * anchors[start:stop]
+                              - anchors[start:stop]).tolist()
+                p_chunk = periods[start:stop].tolist()
+                d_chunk = dither[start:stop].tolist()
+                for a, base, p, d in zip(a_chunk, base_chunk, p_chunk, d_chunk):
+                    while gi < ng and gs_py[gi] < a:
+                        e_gap = ge_py[gi]
+                        err_end = td_over_N * e_gap - extra
+                        if err_end > 0.0:
+                            zc = int(math.ceil(err_end))
+                            gap_zero[gi] = zc
+                            extra += float(zc)
+                        gi += 1
+                    err = base - extra + d
+                    k = 0
+                    if rule == "zero_sign":
+                        while err > 0.0:
+                            k += 1
+                            extra += p
+                            inserted += p
+                            err -= p
+                    else:
+                        while 2.0 * err > p:
+                            k += 1
+                            extra += p
+                            inserted += p
+                            err -= p
+                    counts_py.append(k)
         while gi < ng:
             e_gap = ge_py[gi]
             err_end = td_over_N * e_gap - extra
@@ -1360,12 +1412,19 @@ def stretch_band_v2_frac_joint(x, fs, target_frames, lo_hz, hi_hz,
         ys, fst = _render_channels_q4(
             channels, q4, fades, taps=taps, phases=4, beta=beta)
     else:
-        q, fades = _build_mapping(plan, fade_enabled=fade)
         if device == "gpu":
-            from ..gpu.v2frac_gpu import render_channels_fractional_gpu
-            ys, fst = render_channels_fractional_gpu(
-                channels, q, fades, taps=taps, phases=phases, beta=beta)
+            from ..gpu.v2frac_gpu import (
+                render_insert_plan_gpu, render_channels_fractional_gpu)
+            if kind == "insert":
+                # 典型 T>N 路径：q/fade 构建也搬到 GPU，不再先在 CPU 建 q。
+                ys, fst = render_insert_plan_gpu(
+                    channels, plan, fade, taps=taps, phases=phases, beta=beta)
+            else:
+                q, fades = _build_mapping(plan, fade_enabled=fade)
+                ys, fst = render_channels_fractional_gpu(
+                    channels, q, fades, taps=taps, phases=phases, beta=beta)
         else:
+            q, fades = _build_mapping(plan, fade_enabled=fade)
             ys, fst = _render_channels(channels, q, fades, taps=taps,
                                        phases=phases, beta=beta)
     if kind == "insert":
@@ -1559,9 +1618,10 @@ def process_wav(input_path, output_path, ratio=1.2, pitch_semitones=0.0,
         info["device"] = ("gpu_cuda_v2_frac" if gpu_used
                           else "cpu_fallback_v2_frac")
         info["gpu_accelerated"] = bool(gpu_used)
-        info["gpu_backend"] = "torch_cuda_shared_q_sinc_fade_and_fft_cleanup"
+        info["gpu_backend"] = (
+            "torch_cuda_insert_q_shared_fade_sinc_and_fft_cleanup")
         info["gpu_accelerated_stage"] = (
-            "fractional_delay_sinc_render_seam_fade_and_fft_cleanup")
+            "insert_q_mapping_seam_fade_sinc_render_and_fft_cleanup")
         info["gpu_render_calls"] = int(gpu_counters.get("gpu_render_calls", 0))
         info["gpu_render_fallbacks"] = int(
             gpu_counters.get("gpu_render_fallbacks", 0))
