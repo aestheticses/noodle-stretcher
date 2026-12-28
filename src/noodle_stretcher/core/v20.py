@@ -178,7 +178,7 @@ V20_ULTRA_BAND_TARGET_FS = _make_ultra_band_target_fs()
 
 def stretch_signal_v20_components(data, fs, target_frames, verbose=False,
                                   workers=None, profile="veryslow",
-                                  shared_zone_acc=False):
+                                  shared_zone_acc=False, cleanup_fn=None):
     profile = normalize_profile(profile)
     if workers is None:
         if profile == "fast":
@@ -209,28 +209,36 @@ def stretch_signal_v20_components(data, fs, target_frames, verbose=False,
     if V20_CORE_DOWN:
         # 默认：核心/cleanup都用最快6区（0.22×采样率准入、抽帧+大区累计）。
         # 固定逐带增益与后EQ已按这条路径重新标定。
-        return v19.stretch_signal_v19_components(
-            data, fs, target_frames, verbose=verbose, edges=V20_BAND_EDGES,
+        kw = dict(
+            verbose=verbose, edges=V20_BAND_EDGES,
             workers=int(workers), band_target_fs=V20_CORE_BAND_TARGET_FS,
             fixed_gains=V20_FIXED_GAINS, posteq_table=V20_POSTEQ_TABLE,
             downsample_core=True, shared_zone_acc=bool(shared_zone_acc))
-    return v19.stretch_signal_v19_components(
-        data, fs, target_frames, verbose=verbose, edges=V20_BAND_EDGES,
+        if cleanup_fn is not None:
+            kw["cleanup_fn"] = cleanup_fn
+        return v19.stretch_signal_v19_components(data, fs, target_frames, **kw)
+    kw = dict(
+        verbose=verbose, edges=V20_BAND_EDGES,
         workers=int(workers), band_target_fs=V20_BAND_TARGET_FS,
         fixed_gains=None, posteq_table=V20_POSTEQ_TABLE,
         shared_zone_acc=bool(shared_zone_acc))
+    if cleanup_fn is not None:
+        kw["cleanup_fn"] = cleanup_fn
+    return v19.stretch_signal_v19_components(data, fs, target_frames, **kw)
 
 
 def process_wav(input_path, output_path, ratio=1.038, pitch_semitones=0.0,
                 verbose=True, output_format="flac", profile="veryslow",
-                shared_zone_acc=False, stream_output=False):
+                shared_zone_acc=False, stream_output=False, cleanup_fn=None):
     profile = normalize_profile(profile)
     orig = v18.stretch_signal_v18_components
 
     def _stretch_for_profile(data, fs, target_frames, verbose=False):
-        return stretch_signal_v20_components(
-            data, fs, target_frames, verbose=verbose, profile=profile,
-            shared_zone_acc=bool(shared_zone_acc))
+        kw = dict(verbose=verbose, profile=profile,
+                  shared_zone_acc=bool(shared_zone_acc))
+        if cleanup_fn is not None:
+            kw["cleanup_fn"] = cleanup_fn
+        return stretch_signal_v20_components(data, fs, target_frames, **kw)
 
     v18.stretch_signal_v18_components = _stretch_for_profile
     try:

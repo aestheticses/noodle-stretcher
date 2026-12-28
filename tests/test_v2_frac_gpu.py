@@ -1,0 +1,205 @@
+"""V2-frac 可选 GPU 速度原型测试（CUDA 不可用则跳过 GPU 用例）。
+
+覆盖：分数延迟 sinc 渲染 + fade 与 CPU 同构、GPU cleanup FFT 数值对照、
+单带 insert/delete、左右共享 q 的端到端 process_wav、元数据/统计不变量与
+fast/GPU 的不支持拒绝。只验证本轮可选原型，不改 CPU 默认路径。
+"""
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stderr
+from io import StringIO
+from unittest import mock
+
+import numpy as np
+import soundfile as sf
+
+from noodle_stretcher.core import v1, v18, v2_frac as vf
+
+
+def _cuda_available():
+    try:
+        import torch
+        return bool(torch.cuda.is_available())
+    except Exception:
+        return False
+
+
+def _band_signal(n=88200, fs=44100):
+    rng = np.random.default_rng(20261228)
+    t = np.arange(n, dtype=np.float64) / fs
+    left = (0.35 * np.sin(2 * np.pi * 520 * t)
+            + 0.20 * np.sin(2 * np.pi * 880 * t)
+            + 0.08 * np.sin(2 * np.pi * 1234 * t + 0.3)
+            + 0.02 * rng.standard_normal(n))
+    right = (0.30 * np.sin(2 * np.pi * 520 * t + 0.4)
+             + 0.15 * np.sin(2 * np.pi * 880 * t + 0.7)
+             + 0.07 * np.sin(2 * np.pi * 1234 * t + 1.1)
+             + 0.02 * rng.standard_normal(n))
+    return np.stack([left, right], axis=1).astype(np.float16)
+
+
+@unittest.skipUnless(_cuda_available(), "CUDA/PyTorch 不可用，跳过 GPU 原型测试")
+class V2FracGpuTest(unittest.TestCase):
+    def setUp(self):
+        vf.reset_stats()
+        from noodle_stretcher.gpu import v2frac_gpu
+        v2frac_gpu.reset_counters()
+
+    def test_single_band_insert_and_delete_match_cpu(self):
+        x = _band_signal()
+        fs = 44100
+        for target in (int(round(1.2 * x.shape[0])), int(round(0.8 * x.shape[0]))):
+            cpu = vf.stretch_band_v2_frac_joint(
+                x, fs, target, 300.0, 2000.0, profile="veryslow", device="cpu")
+            gpu = vf.stretch_band_v2_frac_joint(
+                x, fs, target, 300.0, 2000.0, profile="veryslow", device="gpu")
+            self.assertEqual(cpu.shape, gpu.shape)
+            self.assertEqual(gpu.dtype, np.float16)
+            self.assertTrue(np.isfinite(gpu).all())
+            diff = gpu.astype(np.float32) - cpu.astype(np.float32)
+            self.assertLess(float(np.max(np.abs(diff))), 2e-3)
+            self.assertLess(float(np.sqrt(np.mean(diff.astype(np.float64) ** 2))),
+                            1e-4)
+
+    def test_render_channels_fades_nan_and_overlapping_order(self):
+        from noodle_stretcher.gpu import v2frac_gpu
+        n = 7000
+        q = (np.arange(6000, dtype=np.float32) * np.float32(0.75)
+             + np.float32(3.0))
+        q[100:150] = np.float32(60.0) + np.arange(50, dtype=np.float32) * np.float32(0.5)
+        q[130:170] = np.float32(130.0) + np.arange(40, dtype=np.float32) * np.float32(0.5)
+        q[1000:1010] = np.nan
+        q[2000] = np.float32(n + 10)
+        q[3000] = np.float32(-5.0)
+        fades = [
+            (100, 50, 13.5, 160.0),      # 与下一段在输出上部分重叠
+            (130, 40, 5.0, 300.0),
+            (990, 40, 10.0, 2000.0),     # 含 NaN，应按前缀有效长度截断
+            (5990, 30, 4.0, 7000.0),     # 越过输出末尾，应截断
+        ]
+        x = _band_signal(n=6000)[:6000]
+        x = np.ascontiguousarray(x, dtype=np.float16)
+        channels = [x[:, 0], x[:, 1]]
+        cpu_ys, cpu_stats = vf._render_channels(
+            channels, q, fades, taps=32, phases=16, beta=8.6)
+        gpu_ys, gpu_stats = v2frac_gpu.render_channels_fractional_gpu(
+            channels, q, fades, taps=32, phases=16, beta=8.6)
+        self.assertEqual(cpu_stats, gpu_stats)
+        for cpu, gpu in zip(cpu_ys, gpu_ys):
+            self.assertEqual(cpu.shape, gpu.shape)
+            self.assertEqual(gpu.dtype, np.float16)
+            self.assertTrue(np.isfinite(gpu).all())
+            d = gpu.astype(np.float32) - cpu.astype(np.float32)
+            self.assertLess(float(np.max(np.abs(d))), 5e-4)
+        self.assertGreater(gpu_stats["fades_applied"], 0)
+
+    def test_cleanup_gpu_matches_cpu(self):
+        from noodle_stretcher.gpu import v2frac_gpu
+        rng = np.random.default_rng(7)
+        x = (rng.standard_normal(100000) * 0.05).astype(np.float16)
+        cpu, ci = v18._fft_cleanup_cpu_cached(x, 300.0, 2000.0, 44100.0, {})
+        gpu, gi = v2frac_gpu.fft_cleanup_gpu(x, 300.0, 2000.0, 44100.0)
+        self.assertEqual(cpu.dtype, gpu.dtype)
+        self.assertEqual(cpu.shape, gpu.shape)
+        self.assertTrue(np.isfinite(gpu).all())
+        self.assertEqual(ci["filtered"], gi["filtered"])
+        self.assertEqual(ci["fft_len"], gi["fft_len"])
+        self.assertEqual(ci["pad"], gi["pad"])
+        d = gpu.astype(np.float32) - cpu.astype(np.float32)
+        self.assertLess(float(np.max(np.abs(d))), 1e-4)
+        self.assertLess(float(np.sqrt(np.mean(d.astype(np.float64) ** 2))), 1e-5)
+        # 过短输入走与 CPU 相同的 filtered=False 返回。
+        short = x[:32]
+        cpu_s, ci_s = v18._fft_cleanup_cpu_cached(short, 300.0, 2000.0, 44100.0, {})
+        gpu_s, gi_s = v2frac_gpu.fft_cleanup_gpu(short, 300.0, 2000.0, 44100.0)
+        self.assertTrue(np.array_equal(cpu_s, gpu_s))
+        self.assertFalse(ci_s["filtered"])
+        self.assertFalse(gi_s["filtered"])
+
+    def test_end_to_end_shared_mapping_and_stats(self):
+        import soundfile as sf
+        fs = 44100
+        x = _band_signal(n=fs, fs=fs)
+        with tempfile.TemporaryDirectory() as td:
+            inp = td + r"\in.wav"
+            out_cpu = td + r"\cpu.flac"
+            out_gpu = td + r"\gpu.flac"
+            sf.write(inp, x.astype(np.float32), fs, subtype="PCM_24")
+            ic = vf.process_wav(inp, out_cpu, ratio=1.2, pitch_semitones=0.0,
+                                verbose=False, output_format="flac",
+                                profile="veryslow", device="cpu")
+            ig = vf.process_wav(inp, out_gpu, ratio=1.2, pitch_semitones=0.0,
+                                verbose=False, output_format="flac",
+                                profile="veryslow", device="gpu")
+            bc, fsc = sf.read(out_cpu, always_2d=True, dtype="float32")
+            bg, fsg = sf.read(out_gpu, always_2d=True, dtype="float32")
+            self.assertEqual(bc.shape, bg.shape)
+            self.assertEqual(fsc, fsg)
+            self.assertTrue(np.isfinite(bg).all())
+            self.assertEqual(ic["v2_frac_stats"], ig["v2_frac_stats"])
+            self.assertEqual(ic["stereo_mode"], ig["stereo_mode"])
+            self.assertEqual(ig["stereo_mode"],
+                             "per_band_left_fractional_plan_shared_by_right")
+            self.assertTrue(ig["stereo_linked"])
+            self.assertTrue(ig["gpu_accelerated"])
+            self.assertEqual(ig["device"], "gpu_cuda_v2_frac")
+            self.assertGreater(ig["gpu_render_calls"], 0)
+            self.assertGreater(ig["gpu_cleanup_calls"], 0)
+            self.assertEqual(ig["gpu_render_fallbacks"], 0)
+            self.assertEqual(ic["device"], "cpu_v2_frac")
+            d = bg.astype(np.float64) - bc.astype(np.float64)
+            self.assertLess(float(np.max(np.abs(d))), 2e-3)
+            self.assertLess(float(np.sqrt(np.mean(d ** 2))), 2e-4)
+
+    def test_fast_and_non_v2frac_are_rejected_for_gpu(self):
+        from noodle_stretcher.gpu import v2frac_gpu
+        x = _band_signal(n=4096)
+        with self.assertRaises(ValueError):
+            vf.stretch_band_v2_frac_joint(
+                x, 44100, 4915, 300.0, 2000.0, profile="fast", device="gpu")
+        with self.assertRaises(ValueError):
+            vf.process_wav("in.wav", "out.flac", profile="fast", device="gpu")
+        with mock.patch.object(vf, "process_wav") as m:
+            rc = v1.main(["in.wav", "out.flac", "--device", "gpu"])
+        self.assertEqual(rc, 0)
+        m.assert_called_once_with(
+            "in.wav", "out.flac", ratio=1.2, pitch_semitones=0.0,
+            verbose=True, output_format="flac", profile="veryslow",
+            device="gpu")
+        with redirect_stderr(StringIO()), self.assertRaises(SystemExit) as cm:
+            v1.main(["in.wav", "out.flac", "--device", "gpu",
+                     "--profile", "fast"])
+        self.assertEqual(cm.exception.code, 2)
+        with mock.patch.object(v1, "process_wav") as old:
+            rc = v1.main(["in.wav", "out.flac", "--stereo-mode", "v1"])
+        self.assertEqual(rc, 0)
+        old.assert_called_once_with(
+            "in.wav", "out.flac", ratio=1.2, pitch_semitones=0.0,
+            verbose=True, output_format="flac", profile="veryslow")
+
+
+class V2FracGpuDisciplineTest(unittest.TestCase):
+    def test_cpu_default_import_does_not_load_torch(self):
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        env = os.environ.copy()
+        env["PYTHONPATH"] = (os.path.join(root, "src") + os.pathsep
+                             + env.get("PYTHONPATH", ""))
+        code = (
+            "import sys; import noodle_stretcher.core.v2_frac as vf; "
+            "assert 'torch' not in sys.modules, 'CPU default imported torch'; "
+            "print(vf._frac_params('veryslow')['taps'])"
+        )
+        r = subprocess.run([sys.executable, "-c", code], env=env,
+                           capture_output=True, text=True, encoding="utf-8",
+                           errors="replace")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.strip(), "32")
+
+
+if __name__ == "__main__":
+    unittest.main()

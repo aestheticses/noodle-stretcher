@@ -41,7 +41,8 @@ $env:PYTHONPATH = "$PWD\src"
 usage: 音乐拉面师傅_CPU.exe [-h] [--ratio RATIO] [--pitch PITCH]
                            [--output-format {flac,opus,aac}]
                            [--profile {veryslow,fast,ultrafast}]
-                           [--stereo-mode {v2frac,v1,v2,v3}] [--version]
+                           [--stereo-mode {v2frac,v1,v2,v3}]
+                           [--device {cpu,gpu}] [--version]
                            input output
 ```
 
@@ -54,6 +55,7 @@ usage: 音乐拉面师傅_CPU.exe [-h] [--ratio RATIO] [--pitch PITCH]
 | `--output-format` | `flac`（默认，无损）、`opus`、`aac`。 |
 | `--profile` | `veryslow`（默认，质量优先、最慢；旧名 `standard` / `meticulous` 仍接受）、`fast`（速度优先）或 `ultrafast`（仅 v2frac：32 带 + FP16 链，最快）。 |
 | `--stereo-mode` | `v2frac`（默认，标准线路：浮点周期 + 分数延迟；每带左右共享同一时间映射，避免双声道相位漂移）、`v1`（旧逐声道整数周期，左右独立）、`v2`（旧共享左计划）、`v3`（旧相位分组实验）。 |
+| `--device` | `cpu`（默认，参考实现）或 `gpu`（本分支可选速度原型；仅支持 `v2frac + veryslow`，需要独立环境可用的 PyTorch+CUDA，默认 CPU 依赖不含 torch）。 |
 | `--version` | 显示版本并退出（当前 `1.5.0`）。 |
 | `-h, --help` | 显示帮助。 |
 
@@ -74,6 +76,12 @@ usage: 音乐拉面师傅_CPU.exe [-h] [--ratio RATIO] [--pitch PITCH]
 保持 FP16（FFT/乘加内部用 f32/complex64），cleanup 保持 4 阶。其余沿用 fast 的
 4 相位/q4、16-tap β=5.50、关闭 fade 与 8 worker。
 
+`--device gpu` 是 2026-12-28 分支上的**可选速度原型**，不改变 CPU 默认行为与发布包：
+CPU 仍生成左声道事件计划与左右共享的浮点映射 `q`；GPU 只替换 `veryslow` 的分数延迟
+sinc 渲染/接缝 fade 与逐带 cleanup FFT（CUDA）。当前不支持 `fast`/`ultrafast` 或
+旧 `--stereo-mode`，也不承诺与 CPU 逐位一致（应使用解码 PCM 的样本差/SNR 验收）。
+它不进行内存、显存或磁盘优化，也不提供 GPU 开关的桌面界面项。
+
 ## 相关说明
 
 - 命令行与桌面界面共用同一个标准 V2-frac 核心、同一档位定义与输出格式；桌面界面额外支持 M4A 输入、
@@ -82,3 +90,4 @@ usage: 音乐拉面师傅_CPU.exe [-h] [--ratio RATIO] [--pitch PITCH]
   `pyproject.toml` 也提供源码安装用的 `noodle-stretcher-cli` 命令。
 - 兼容入口 `音乐拉面师傅_CPU.exe --backend-v1 ...` 仍可用；旧 `--backend*` 标志已移除。
 - V1 环境变量（`V1_WORKERS` 等）同样生效（V2-frac 复用它的档位/线程设置），见 [README](../README.md#环境变量v1专用)。
+- GPU 原型的依赖、范围、对拍口径和基准摘要见 [GPU_BACKEND.md](GPU_BACKEND.md)；GPU 路径仅供速度验证，不是 v1.5.0 正式发布功能。

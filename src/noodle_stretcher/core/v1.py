@@ -759,11 +759,19 @@ def main(argv=None):
                     default="v2frac",
                     help="立体声处理：v2frac=V2-frac 标准线路（默认，浮点周期+分数延迟）；"
                          "v1=旧逐声道整数周期；v2=原共享左计划；v3=相位分三组（旧实验）")
+    ap.add_argument("--device", choices=("cpu", "gpu"), default="cpu",
+                    help="计算设备：cpu=默认/参考实现；gpu=可选速度原型"
+                         "（仅 v2frac+veryslow 的分数延迟渲染、接缝淡化与 cleanup FFT，"
+                         "需独立安装且可用的 PyTorch+CUDA）")
     ap.add_argument("--version", action="version",
                     version=f"NOODLE STRETCHER CLI {__version__}")
     a = ap.parse_args(argv)
     if a.profile == "ultrafast" and a.stereo_mode != "v2frac":
         ap.error("--profile ultrafast 仅支持默认的 --stereo-mode v2frac")
+    if a.device == "gpu" and a.stereo_mode != "v2frac":
+        ap.error("--device gpu 仅支持默认的 --stereo-mode v2frac")
+    if a.device == "gpu" and a.profile != "veryslow":
+        ap.error("--device gpu 首轮原型仅支持 --profile veryslow；其他档位请用 --device cpu")
     if a.stereo_mode == "v2frac":
         from . import v2_frac as _mode
     elif a.stereo_mode == "v2":
@@ -773,9 +781,22 @@ def main(argv=None):
     else:
         _mode = None
     if _mode is not None:
-        _mode.process_wav(a.input, a.output, ratio=a.ratio,
-                          pitch_semitones=a.pitch, verbose=True,
-                          output_format=a.output_format, profile=a.profile)
+        if a.stereo_mode == "v2frac":
+            if a.device == "gpu":
+                _mode.process_wav(
+                    a.input, a.output, ratio=a.ratio,
+                    pitch_semitones=a.pitch, verbose=True,
+                    output_format=a.output_format, profile=a.profile,
+                    device="gpu")
+            else:
+                _mode.process_wav(
+                    a.input, a.output, ratio=a.ratio,
+                    pitch_semitones=a.pitch, verbose=True,
+                    output_format=a.output_format, profile=a.profile)
+        else:
+            _mode.process_wav(a.input, a.output, ratio=a.ratio,
+                              pitch_semitones=a.pitch, verbose=True,
+                              output_format=a.output_format, profile=a.profile)
         return 0
     process_wav(a.input, a.output, ratio=a.ratio, pitch_semitones=a.pitch,
                 verbose=True, output_format=a.output_format, profile=a.profile)

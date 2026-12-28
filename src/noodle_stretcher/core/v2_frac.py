@@ -1273,7 +1273,7 @@ def _quiet_mask(x):
 
 def stretch_band_v2_frac_joint(x, fs, target_frames, lo_hz, hi_hz,
                                fade=None, taps=None, phases=None, beta=None,
-                               profile=None):
+                               profile=None, device="cpu"):
     """V2-frac 单带入口（v19.stretch_band_v19_joint 的替代）。
 
     nc=1/2；T>N 走浮点 insert；T<N 走浮点 delete（均为同一份浮点 q 供 L/R 共享）；
@@ -1281,6 +1281,19 @@ def stretch_band_v2_frac_joint(x, fs, target_frames, lo_hz, hi_hz,
     """
     # fs/lo_hz/hi_hz 只为签名兼容（事件计划只用样点与累计时长；回退 V2 时需要 fs）。
     params = _frac_params(profile)
+    device = str(device).lower()
+    if device not in ("cpu", "gpu"):
+        raise ValueError("device must be 'cpu' or 'gpu'")
+    if device == "gpu" and params["q4"]:
+        raise ValueError(
+            "GPU backend first milestone supports profile='veryslow' "
+            "(float q) only; use --device cpu for fast/ultrafast")
+
+    def _note_gpu_fallback():
+        if device == "gpu":
+            from ..gpu import v2frac_gpu
+            v2frac_gpu.note_fallback()
+
     if fade is None:
         fade = params["fade"]
     if taps is None:
@@ -1302,15 +1315,18 @@ def stretch_band_v2_frac_joint(x, fs, target_frames, lo_hz, hi_hz,
         raise ValueError("V2-frac supports 1 or 2 channels, got %d" % (nc,))
     if T == N:
         _add_stats(bands_total=1, bands_identity=1)
+        _note_gpu_fallback()
         return x.copy()
     L = np.ascontiguousarray(x[:, 0], dtype=np.float16)
     R = (np.ascontiguousarray(x[:, 1], dtype=np.float16) if nc == 2 else None)
     if not np.any(L != 0.0):
         if nc == 1 or not np.any(R != 0.0):
             _add_stats(bands_total=1, bands_all_zero=1)
+            _note_gpu_fallback()
             return np.zeros((T, nc), dtype=np.float16)
         # 左全静音、右有声：回退原 V2 的 V1 逐声道 fallback
         _add_stats(bands_total=1, bands_fallback_v2=1)
+        _note_gpu_fallback()
         return v2.stretch_band_v2_joint(x, fs, T, lo_hz, hi_hz).astype(
             np.float16, copy=False)
     quiet_mask = None
@@ -1322,14 +1338,17 @@ def stretch_band_v2_frac_joint(x, fs, target_frames, lo_hz, hi_hz,
     kind = plan["kind"]
     if kind == "identity":
         _add_stats(bands_total=1, bands_identity=1)
+        _note_gpu_fallback()
         return x.copy()
     if kind == "fallback_endpoint":
         _add_stats(bands_total=1, bands_fallback_endpoint=1)
+        _note_gpu_fallback()
         if nc == 1:
             return v1._endpoint_fit(L, T)[:, None]
         return np.stack([v1._endpoint_fit(L, T), v1._endpoint_fit(R, T)], axis=1)
     if kind not in ("insert", "delete"):
         _add_stats(bands_total=1, bands_fallback_v2=1)
+        _note_gpu_fallback()
         return v2.stretch_band_v2_joint(x, fs, T, lo_hz, hi_hz).astype(
             np.float16, copy=False)
 
@@ -1342,8 +1361,13 @@ def stretch_band_v2_frac_joint(x, fs, target_frames, lo_hz, hi_hz,
             channels, q4, fades, taps=taps, phases=4, beta=beta)
     else:
         q, fades = _build_mapping(plan, fade_enabled=fade)
-        ys, fst = _render_channels(channels, q, fades, taps=taps,
-                                   phases=phases, beta=beta)
+        if device == "gpu":
+            from ..gpu.v2frac_gpu import render_channels_fractional_gpu
+            ys, fst = render_channels_fractional_gpu(
+                channels, q, fades, taps=taps, phases=phases, beta=beta)
+        else:
+            ys, fst = _render_channels(channels, q, fades, taps=taps,
+                                       phases=phases, beta=beta)
     if kind == "insert":
         _add_stats(
             bands_total=1, bands_frac_insert=1,
@@ -1374,11 +1398,18 @@ def stretch_band_v2_frac_joint(x, fs, target_frames, lo_hz, hi_hz,
 
 
 @contextmanager
-def _frac_core(profile="veryslow", fs=v1.V1_REFERENCE_FS):
+def _frac_core(profile="veryslow", fs=v1.V1_REFERENCE_FS, device="cpu"):
     """临时把 v19 单带入口换成 V2-frac，并套用随输入 fs 联动的目标表。"""
     profile = normalize_profile(profile)
     if profile not in ("veryslow", "fast", "ultrafast"):
         raise ValueError("unknown V1 profile: %r" % (profile,))
+    device = str(device).lower()
+    if device not in ("cpu", "gpu"):
+        raise ValueError("device must be 'cpu' or 'gpu'")
+    if device == "gpu" and profile != "veryslow":
+        raise ValueError(
+            "GPU backend first milestone supports profile='veryslow' only; "
+            "use --device cpu for %s" % (profile,))
     if profile != "ultrafast":
         v1._profile_settings(profile)
     orig_joint = v19.stretch_band_v19_joint
@@ -1402,7 +1433,7 @@ def _frac_core(profile="veryslow", fs=v1.V1_REFERENCE_FS):
     def _profile_joint(x, fs_, target_frames, lo_hz, hi_hz):
         # 动态解析模块名：测试里 monkeypatch stretch_band_v2_frac_joint 仍生效。
         return stretch_band_v2_frac_joint(
-            x, fs_, target_frames, lo_hz, hi_hz, profile=profile)
+            x, fs_, target_frames, lo_hz, hi_hz, profile=profile, device=device)
 
     v19.stretch_band_v19_joint = _profile_joint
     v20.V20_CORE_BAND_TARGET_FS = std_targets
@@ -1432,9 +1463,16 @@ def _frac_core(profile="veryslow", fs=v1.V1_REFERENCE_FS):
 
 def stretch_signal_v2_frac_components(data, fs, target_frames, verbose=False,
                                       workers=None, profile="veryslow",
-                                      stats_out=None):
+                                      stats_out=None, device="cpu"):
     """V2-frac 标准核心：复用 V20 分带/cleanup/增益/RMS/后 EQ。"""
     profile = normalize_profile(profile)
+    device = str(device).lower()
+    if device not in ("cpu", "gpu"):
+        raise ValueError("device must be 'cpu' or 'gpu'")
+    if device == "gpu" and profile != "veryslow":
+        raise ValueError(
+            "GPU backend first milestone supports profile='veryslow' only; "
+            "use --device cpu for %s" % (profile,))
     if workers is None:
         workers = (v20.V20_ULTRA_WORKERS if profile == "ultrafast"
                    else v1.V1_WORKERS)
@@ -1442,20 +1480,43 @@ def stretch_signal_v2_frac_components(data, fs, target_frames, verbose=False,
         v1._profile_settings(profile)
     data = np.ascontiguousarray(
         data, dtype=np.float16 if profile == "ultrafast" else np.float32)
+    cleanup_fn = None
+    if device == "gpu":
+        from ..gpu import v2frac_gpu
+        v2frac_gpu.reset_counters()
+        cleanup_fn = v2frac_gpu.fft_cleanup_gpu
     with _collect_stats():
-        with _frac_core(profile, fs=fs):
+        with _frac_core(profile, fs=fs, device=device):
+            call_kw = dict(
+                verbose=verbose, workers=int(workers), profile=profile,
+                shared_zone_acc=True)
+            if cleanup_fn is not None:
+                call_kw["cleanup_fn"] = cleanup_fn
             hi, lo = v20.stretch_signal_v20_components(
-                data, fs, target_frames, verbose=verbose,
-                workers=int(workers), profile=profile, shared_zone_acc=True)
+                data, fs, target_frames, **call_kw)
         if stats_out is not None:
             stats_out.update(get_stats())
     return hi, lo
 
 
 def process_wav(input_path, output_path, ratio=1.2, pitch_semitones=0.0,
-                verbose=True, output_format="flac", profile="veryslow"):
+                verbose=True, output_format="flac", profile="veryslow",
+                device="cpu"):
     """V2-frac 整文件入口（标准线路）：每带事件核心用浮点周期 + 分数延迟。"""
     profile = normalize_profile(profile)
+    device = str(device).lower()
+    if device not in ("cpu", "gpu"):
+        raise ValueError("device must be 'cpu' or 'gpu'")
+    if device == "gpu" and profile != "veryslow":
+        raise ValueError(
+            "GPU backend first milestone supports profile='veryslow' only; "
+            "use --device cpu for %s" % (profile,))
+    if device == "gpu":
+        from ..gpu import v2frac_gpu
+        v2frac_gpu.reset_counters()
+    cleanup_fn = None
+    if device == "gpu":
+        cleanup_fn = v2frac_gpu.fft_cleanup_gpu
     if profile == "ultrafast":
         effective = {
             "profile": "ultrafast",
@@ -1468,12 +1529,15 @@ def process_wav(input_path, output_path, ratio=1.2, pitch_semitones=0.0,
     params = _frac_params(profile)
     fs = v1._input_working_fs(input_path, pitch_semitones)
     with _collect_stats():
-        with _frac_core(profile, fs=fs):
-            info = v20.process_wav(
-                input_path, output_path, ratio=ratio,
+        with _frac_core(profile, fs=fs, device=device):
+            call_kw = dict(
+                input_path=input_path, output_path=output_path, ratio=ratio,
                 pitch_semitones=pitch_semitones, verbose=verbose,
                 output_format=output_format, profile=profile,
                 shared_zone_acc=True, stream_output=True)
+            if cleanup_fn is not None:
+                call_kw["cleanup_fn"] = cleanup_fn
+            info = v20.process_wav(**call_kw)
         stats = get_stats()
     info = dict(info)
     info["version"] = "V2-frac"
@@ -1486,7 +1550,31 @@ def process_wav(input_path, output_path, ratio=1.2, pitch_semitones=0.0,
             "V2-frac fast (44 bands, 1/4 period, q4 integer coords)")
     else:
         info["algorithm_label"] = "V2-frac veryslow (float period + fractional delay)"
-    info["device"] = "cpu_v2_frac"
+    gpu_counters = None
+    if device == "gpu":
+        from ..gpu import v2frac_gpu
+        gpu_counters = v2frac_gpu.get_counters()
+        gpu_used = (int(gpu_counters.get("gpu_render_calls", 0)) > 0
+                    or int(gpu_counters.get("gpu_cleanup_calls", 0)) > 0)
+        info["device"] = ("gpu_cuda_v2_frac" if gpu_used
+                          else "cpu_fallback_v2_frac")
+        info["gpu_accelerated"] = bool(gpu_used)
+        info["gpu_backend"] = "torch_cuda_shared_q_sinc_fade_and_fft_cleanup"
+        info["gpu_accelerated_stage"] = (
+            "fractional_delay_sinc_render_seam_fade_and_fft_cleanup")
+        info["gpu_render_calls"] = int(gpu_counters.get("gpu_render_calls", 0))
+        info["gpu_render_fallbacks"] = int(
+            gpu_counters.get("gpu_render_fallbacks", 0))
+        info["gpu_fade_segments"] = int(
+            gpu_counters.get("gpu_fade_segments", 0))
+        info["gpu_cleanup_calls"] = int(
+            gpu_counters.get("gpu_cleanup_calls", 0))
+        info["gpu_cleanup_fallbacks"] = int(
+            gpu_counters.get("gpu_cleanup_fallbacks", 0))
+        info["gpu_device_name"] = v2frac_gpu.device_name()
+    else:
+        info["device"] = "cpu_v2_frac"
+        info["gpu_accelerated"] = False
     info["event_core"] = "v2_frac"
     info["stereo_mode"] = "per_band_left_fractional_plan_shared_by_right"
     info["stereo_linked"] = True

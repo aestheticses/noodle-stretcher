@@ -254,7 +254,8 @@ def stretch_signal_v19_components(data, fs, target_frames, verbose=False, edges=
                                     apply_posteq=True, posteq_table=None,
                                     downsample_core=False,
                                     shared_zone_acc=False,
-                                    cleanup_order=4, fp16_chain=False):
+                                    cleanup_order=4, fp16_chain=False,
+                                    cleanup_fn=None):
     """双声道联合的 H46 分带→V19→cleanup/逐带能量→整声道 EQ。"""
     # Hybrid: input and FFT stay float32; each split band is stored in
     # float16 below before entering its downsampled / event / cleanup path.
@@ -274,7 +275,7 @@ def stretch_signal_v19_components(data, fs, target_frames, verbose=False, edges=
             apply_posteq=apply_posteq, posteq_table=posteq_table,
             downsample_core=downsample_core,
             shared_zone_acc=shared_zone_acc, cleanup_order=cleanup_order,
-            fp16_chain=fp16_chain)
+            fp16_chain=fp16_chain, cleanup_fn=cleanup_fn)
     if band_target_fs is not None or fixed_gains is not None or gain_out is not None:
         raise ValueError("band_target_fs 多速率路径需要 workers>1")
     last = len(edges) - 1
@@ -299,6 +300,13 @@ def stretch_signal_v19_components(data, fs, target_frames, verbose=False, edges=
         del h, low
     acc = np.zeros((T, nc), dtype=acc_dtype)
     cleanup_cache = {}
+
+    def _cleanup_local(x, lo, hi, fs_use, cache):
+        fn = cleanup_fn if cleanup_fn is not None else v18._fft_cleanup_cpu_cached
+        if int(cleanup_order) == 4:
+            return fn(x, lo, hi, fs_use, cache)
+        return fn(x, lo, hi, fs_use, cache, order=int(cleanup_order))
+
     t0 = time.perf_counter()
     for k in range(1, last):
         if k + 1 < last:
@@ -317,14 +325,8 @@ def stretch_signal_v19_components(data, fs, target_frames, verbose=False, edges=
             for ch in range(nc):
                 in_power = float(np.sum(np.square(bands[:, ch], dtype=np.float32),
                                         dtype=np.float64) / max(1, N))
-                if int(cleanup_order) == 4:
-                    cleaned, _ = v18._fft_cleanup_cpu_cached(
-                        y[:, ch], edges[k], edges[k + 1],
-                        fs, cleanup_cache)
-                else:
-                    cleaned, _ = v18._fft_cleanup_cpu_cached(
-                        y[:, ch], edges[k], edges[k + 1],
-                        fs, cleanup_cache, order=int(cleanup_order))
+                cleaned, _ = _cleanup_local(
+                    y[:, ch], edges[k], edges[k + 1], fs, cleanup_cache)
                 yclean = cleaned.astype(acc_dtype, copy=False)
                 out_power = float(np.sum(
                     np.square(yclean, dtype=np.float32),
@@ -375,7 +377,8 @@ def _stretch_signal_v19_components_parallel(data, fs, target_frames, verbose,
                                               downsample_core=False,
                                               shared_zone_acc=False,
                                               cleanup_order=4,
-                                              fp16_chain=False):
+                                              fp16_chain=False,
+                                              cleanup_fn=None):
     """V20用的线程并行外层。
 
     每个worker处理一组交错的活动带（k = 1+w, 1+w+workers,...），各自按
@@ -432,6 +435,11 @@ def _stretch_signal_v19_components_parallel(data, fs, target_frames, verbose,
             acc_locks[tf] = threading.Lock()
 
     def _cleanup_cached(x, lo, hi, fs_use, cache):
+        if cleanup_fn is not None:
+            if int(cleanup_order) == 4:
+                return cleanup_fn(x, lo, hi, fs_use, cache)
+            return cleanup_fn(x, lo, hi, fs_use, cache,
+                              order=int(cleanup_order))
         if int(cleanup_order) == 4:
             return v18._fft_cleanup_cpu_cached(x, lo, hi, fs_use, cache)
         return v18._fft_cleanup_cpu_cached(
