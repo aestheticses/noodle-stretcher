@@ -280,7 +280,7 @@ V1 的入口在 [`src/noodle_stretcher/core/v1.py`](src/noodle_stretcher/core/v1
 
 测前/测后 veryslow 与 fast 的输出 PCM 逐样本相同（每种 9 个输出哈希相同）。本轮优化包括 V1 事件规划标量循环/分块内存、cleanup 增益分块就地 Horner、去掉整带复制、共享大区累加、长文件流式输出；没有改 veryslow/fast 的锁定参数。
 
-当前发布包是 **CPU-only**：旧的 GPU 路径、PyTorch/CUDA 专项与“CPU/GPU切换”不在发布包内。8 秒参考样本在本机单次约 4–6 秒；长曲按块处理，速度随 CPU 与素材而定。本开发分支另附**可选 GPU 速度原型**（默认仍是 CPU；显式 `--device gpu` 才启用，仅支持 `veryslow`，把 insert 的共享 `q`/fade 展开、分数延迟 sinc 渲染、接缝淡化与逐带 cleanup FFT 交给 PyTorch+CUDA）。GPU 依赖不进入 CPU 发布包，细节与验收边界见 [docs/GPU_BACKEND.md](docs/GPU_BACKEND.md)。
+当前发布包是 **CPU-only**：旧的 GPU 路径、PyTorch/CUDA 专项与“CPU/GPU切换”不在发布包内。8 秒参考样本在本机单次约 4–6 秒；长曲按块处理，速度随 CPU 与素材而定。本开发分支另附**可选 GPU 速度原型**（默认仍是 CPU；显式 `--device gpu` 才启用，仅支持 `veryslow`，把 insert 的共享 `q`/fade 展开、分数延迟 sinc 渲染、接缝淡化与逐带 cleanup FFT 交给 PyTorch+CUDA；GPU 路径的 insert 规划循环还可由包内 AOT C 内核执行，无运行时 JIT，DLL 缺失回退纯 Python）。GPU 依赖不进入 CPU 发布包，细节与验收边界见 [docs/GPU_BACKEND.md](docs/GPU_BACKEND.md)。
 
 ---
 
@@ -327,7 +327,7 @@ python -m venv .venv
 .\.venv\Scripts\python.exe -m noodle_stretcher --help
 ```
 
-默认的 V1 与 V2-frac 仅使用 CPU，无需安装 torch/CUDA。只有显式运行本分支的 `--device gpu` 原型才需要单独准备带 CUDA 的 PyTorch（不写入 CPU 依赖清单、不进入 CPU 预编译包）。测试环境为 Windows 10 x64、Python 3.12.14、16 逻辑核；其他系统/版本未实测。
+默认的 V1 与 V2-frac 仅使用 CPU，无需安装 torch/CUDA。只有显式运行本分支的 `--device gpu` 原型才需要单独准备带 CUDA 的 PyTorch（不写入 CPU 依赖清单、不进入 CPU 预编译包）；GPU 路径的可选 AOT 原生规划 DLL 不会进入 CPU 默认路径或预编译包，缺失时自动回退纯 Python。测试环境为 Windows 10 x64、Python 3.12.14、16 逻辑核；其他系统/版本未实测。
 
 ### 命令行
 
@@ -380,6 +380,8 @@ src/noodle_stretcher/
   ui/studio.py            PySide6 桌面界面（默认调用标准 V2-frac 线路）
   gpu/gpu2pipe.py         V1 复用的 CPU 数值/带表函数（历史 V17 GPU 实验后端）
   gpu/v2frac_gpu.py       V2-frac 可选 GPU 原型（insert q/fade、sinc 渲染、cleanup FFT；默认不导入）
+  gpu/planner_kernel.c    可选 AOT 原生 insert 规划循环（C 源；GPU 路径使用）
+  gpu/planner_native.py   ctypes 加载器（无 DLL/不可用时回退纯 Python）
   export/audio.py         Opus/AAC 编码
 docs/audio/               试听 Opus（180k VBR）、试听说明、previews.json
 docs/images/              V1 自然周期插删示意图（SVG/PNG）
@@ -394,6 +396,7 @@ licenses/                 第三方许可全文/SBOM
 
 - **立体声相位/声像**：默认 V2-frac 线路每个频带左右共享同一份时间映射，已解决双声道相位漂移，声像结像准确；仅旧 `--stereo-mode v1` 兼容路径仍左右独立选择周期，输出声像可能散开，保留作对照。
 - **默认 CPU；GPU 为可选原型**：v1.5.0 发布包仍为 CPU-only，`gpu2pipe` 只是历史 V17 GPU 实验后端/CPU 数值函数。本分支的 `--device gpu` 仅支持 `v2frac + veryslow` 的速度验证；`fast`/`ultrafast`、旧 `--stereo-mode` 仍走 CPU，不能把该原型当作正式发布功能或 CPU 逐位相同实现。
+- GPU 路径的可选 AOT 原生规划器只覆盖 insert 状态机（delete 仍走纯 Python）；需要先在包目录构建 `planner_kernel.dll`（`python tools/build_planner_native.py`，Zig 仅构建期需要），未构建或 ABI 不符会自动回退纯 Python。构建说明、验证与本机数据见 [docs/GPU_BACKEND.md](docs/GPU_BACKEND.md)。
 - 性能数字来自本机单次合成 8 s 样本的 5 次中位；其他机器、音频和参数需自行实测。长文件按块处理且可能耗很久，请保留原始文件。
 - `veryslow`（旧名 `standard` / `meticulous`）允许通过 `V1_*` 环境变量做对照实验；日常使用保持默认，环境覆盖后的输出不属于 veryslow 档默认结果。
 - `R=1.2、pitch=0` 是测试/试听较充分的路径；通用倍率/变调经数值与流程验证，但不对所有素材/参数承诺同等听感优势。

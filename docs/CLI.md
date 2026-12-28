@@ -55,7 +55,7 @@ usage: 音乐拉面师傅_CPU.exe [-h] [--ratio RATIO] [--pitch PITCH]
 | `--output-format` | `flac`（默认，无损）、`opus`、`aac`。 |
 | `--profile` | `veryslow`（默认，质量优先、最慢；旧名 `standard` / `meticulous` 仍接受）、`fast`（速度优先）或 `ultrafast`（仅 v2frac：32 带 + FP16 链，最快）。 |
 | `--stereo-mode` | `v2frac`（默认，标准线路：浮点周期 + 分数延迟；每带左右共享同一时间映射，避免双声道相位漂移）、`v1`（旧逐声道整数周期，左右独立）、`v2`（旧共享左计划）、`v3`（旧相位分组实验）。 |
-| `--device` | `cpu`（默认，参考实现）或 `gpu`（本分支可选速度原型；仅支持 `v2frac + veryslow`，需要独立环境可用的 PyTorch+CUDA，默认 CPU 依赖不含 torch）。 |
+| `--device` | `cpu`（默认，参考实现）或 `gpu`（本分支可选速度原型；仅支持 `v2frac + veryslow`，需要独立环境可用的 PyTorch+CUDA，默认 CPU 依赖不含 torch；GPU 路径的 insert 规划可选使用本分支提供的 AOT C 内核）。 |
 | `--version` | 显示版本并退出（当前 `1.5.0`）。 |
 | `-h, --help` | 显示帮助。 |
 
@@ -79,9 +79,12 @@ usage: 音乐拉面师傅_CPU.exe [-h] [--ratio RATIO] [--pitch PITCH]
 `--device gpu` 是 2026-12-28 分支上的**可选速度原型**，不改变 CPU 默认行为与发布包：
 CPU 仍生成左声道事件计划（左右共享计划语义的来源）；GPU 负责 `veryslow` insert 路径
 的共享浮点映射 `q` 展开、fade 元数据/权重、分数延迟 sinc 渲染与逐带 cleanup FFT（CUDA）。
-delete 的 `q` 展开仍走 CPU。当前不支持 `fast`/`ultrafast` 或旧 `--stereo-mode`，也不
-承诺与 CPU 逐位一致（应使用解码 PCM 的样本差/SNR 验收）。它不进行内存、显存或磁盘
-优化，也不提供 GPU 开关的桌面界面项。
+GPU 路径的 insert 累计循环还可由 AOT 编译的原生 C 内核执行（无运行时 JIT；需在包目录
+有构建好的 `planner_kernel.dll`，缺失则自动回退纯 Python；`NOODLE_DISABLE_NATIVE_PLANNER=1`
+可关闭对照，`NOODLE_PLANNER_DLL` 可指定 DLL 路径，构建说明见 GPU_BACKEND.md）。
+delete 的事件规划与 `q` 展开仍走 CPU 纯 Python。当前不支持 `fast`/`ultrafast` 或旧
+`--stereo-mode`，也不承诺与 CPU 逐位一致（应使用解码 PCM 的样本差/SNR 验收）。它不进行
+内存、显存或磁盘优化，也不提供 GPU 开关的桌面界面项。
 
 ## 相关说明
 

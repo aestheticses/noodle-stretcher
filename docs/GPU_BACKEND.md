@@ -1,6 +1,6 @@
 # V2-frac 可选 GPU 速度原型（`feat/gpu-backend`）
 
-> 状态：**实验室速度原型，不是 v1.5.0 正式发布功能**。CPU 仍是默认与参考实现；本轮只做速度优化，未做内存、显存、硬盘优化。GPU 原型仅支持 `--stereo-mode v2frac`（默认）与 `--profile veryslow`。
+> 状态：**实验室速度原型，不是 v1.5.0 正式发布功能**。CPU 仍是默认与参考实现；本轮只做速度优化，未做内存、显存、硬盘优化。GPU 原型仅支持 `--stereo-mode v2frac`（默认）与 `--profile veryslow`；GPU 路径的 insert 规划状态机可选使用提前编译（AOT）的 C 内核（无运行时 JIT，DLL 缺失自动回退纯 Python）。
 
 ## 用法
 
@@ -15,14 +15,30 @@ $env:PYTHONPATH = "$PWD\src"
 
 - `--device cpu`（默认）：原 CPU V2-frac 路径。
 - `--device gpu`：本分支速度原型；CUDA 不可用会报错，不会静默退回 CPU。
+- 包目录存在 `planner_kernel.dll` 时，`--device gpu` 的 insert 规划自动使用 AOT 原生内核；没有 DLL / ABI 不匹配时自动回退纯 Python。`NOODLE_DISABLE_NATIVE_PLANNER=1` 可强制关闭做 A/B，`NOODLE_PLANNER_DLL` 可指定其他 DLL 路径。CPU 默认路径不导入该模块。
 - `fast`/`ultrafast` 与旧 `--stereo-mode v1/v2/v3` 明确拒绝 `--device gpu`，继续使用 CPU。
 - 不提供 GUI 开关，不改打包/发布流程。
+
+## 可选 AOT 原生 insert 规划器（第三轮）
+
+- **范围**：`plan_events_frac_v2` 的 T>N insert 状态机（默认 `half_period`+无抖动快速分支，以及 `zero_sign`/抖动通用插入分支）；仍消费/产出 float64 数组，按与 Python 参考相同的运算顺序与舍入。delete 规划仍走纯 Python。
+- **实现**：`gpu/planner_kernel.c` 由 Zig 的独立 C 编译器提前编译为 DLL（构建 flag `-O3 -ffp-contract=off -fno-fast-math`）；`gpu/planner_native.py` 用标准库 ctypes `CDLL` 调用。CDLL 调用期间释放 GIL，现有 8 个 band worker 线程可以真正并行跑 insert 循环；没有 JIT、没有运行时编译、没有新增 Python 运行时依赖。
+- **接入方式**：仅 `stretch_band_v2_frac_joint(device="gpu")` 给 `plan_events_frac_v2` 传 `insert_accel`；CPU 默认路径不传，参考实现保持原样；原生不可用时为 `None`，自动回退。
+- **构建**（仅构建期需要 Zig）：
+
+```powershell
+python -m pip install ziglang        # 构建期工具，不需要进入运行时依赖清单
+python tools/build_planner_native.py
+```
+
+  输出 `src/noodle_stretcher/gpu/planner_kernel.dll`（仓库 `.gitignore` 已忽略 `*.dll`）。本机实际验证的是 Windows x64；其它平台可使用同名 C 源与构建脚本（输出 `.so`/`.dylib`），未实测。本轮 ZIP/Zig 工具实际放在仓库外归档的 `build_tools/`，没有改主 `.venv` 的包。
+- **正确性**：在 10 s/40 s 的真实 87 带输入上，原生与 Python 的 `counts`、`gap_zero_insert`、`inserted` 逐带完全一致，并加入 `tests/test_v2_frac_native_planner.py`（DLL 缺失时自动跳过原生用例）。GPU 元数据新增 `gpu_planner_backend`（`native_aot_insert_c` 或 `python_reference`）与 `gpu_planner_native_calls`。
 
 ## 替换边界与共享映射不变量
 
 CPU 仍负责：
 
-1. 左声道浮点零交叉、周期、insert/delete 计划与静音 gap（**左右共享计划的来源**）；
+1. 左声道浮点零交叉、周期、insert/delete 计划与静音 gap（**左右共享计划的来源**；GPU 路径的 insert 状态机主体可选由上述 AOT C 内核执行，delete 仍为纯 Python）；
 2. 分带、外围重采样、共享大区累加、RMS、后 EQ、文件写出；
 3. delete 的共享浮点源时间映射 `q`（`fast` 的 q4 路径也只在 CPU）。
 
@@ -33,7 +49,7 @@ GPU 负责（仅显式 `--device gpu`，默认 CPU 路径不导入 `v2frac_gpu`/
 - **分数延迟 sinc 渲染**（`_interpolate_cuda`）：32-tap/16 相位默认，相位表仍由 CPU 生成并 f16 存；GPU 一次构造 `[L, taps]` 的 gather/乘加矩阵，张量归约求和，避免 32 次逐 tap kernel 发射与逐 chunk `zero_tp` 同步。对 CPU 原本的分块/边界/NaN 语义不变。
 - **逐带 cleanup FFT**（`fft_cleanup_gpu`）：**GPU 上的 FFT 算法**，用 `torch.fft.rfft/irfft`（cuFFT）；滤波器设计、奇镜像补零、`pad` 与 `next_fast_len` 沿用当前 CPU 公式；`|H_sos|²` 用与 `_v18_cleanup_gain_cos` 相同的余弦 Horner 式在 GPU float64 上构造，rfft/irfft 用 GPU complex64，输出回 f16。`cache` 参数仅为签名兼容，**不缓存 GPU gain、不做显存池/预留**。
 
-`v19`/`v20` 只新增可选 `cleanup_fn` 透传；不传时调用路径与签名语义保持原样。每次 `process_wav` 的 GPU 运行在元数据里写 `device="gpu_cuda_v2_frac"`、`gpu_accelerated`、`gpu_backend`、渲染/cleanup 调用计数与设备名；事件统计键仍与原 CPU 完全一致，`stereo_mode` 仍为 `per_band_left_fractional_plan_shared_by_right`、`stereo_linked=True`。
+`v19`/`v20` 只新增可选 `cleanup_fn` 透传；不传时调用路径与签名语义保持原样。每次 `process_wav` 的 GPU 运行在元数据里写 `device="gpu_cuda_v2_frac"`、`gpu_accelerated`、`gpu_backend`、渲染/cleanup 调用计数与设备名；本轮另写 `gpu_planner_backend`、`gpu_planner_native_calls`；事件统计键仍与原 CPU 完全一致，`stereo_mode` 仍为 `per_band_left_fractional_plan_shared_by_right`、`stereo_linked=True`。
 
 另外，`plan_events_frac_v2` 对默认的 `half_period + 无抖动` 路径增加了等价快速循环（更少每锚点分支/四元 zip，算术顺序不变）；这是当前 CPU 串行热点，同时服务 CPU 默认路径与 GPU 后端。
 
@@ -47,7 +63,22 @@ GPU **不是 CPU 逐位相同实现**，但验收样本的帧数/采样率/声�
 
 因此验收使用解码后的 PCM 差异，不把 FLAC 文件 SHA256 当作稳定等价判据；CPU 多线程共享累加本身也会导致不同跑次之间极小的 f32 末位差。
 
-## 实测（2026-12-28 第二轮，RTX 4060 Ti 16 GB / CUDA 12.8 / torch 2.11.0+cu128）
+## 实测（2026-12-28 第三轮：AOT 原生 insert 规划器）
+
+条件：同机 RTX 4060 Ti 16 GB / CUDA 12.8；i5-12600KF（10 物理/16 逻辑核）、31.83 GiB、Windows 10 x64、Python 3.12.14、numpy 2.5.5；主 `.venv` 的运行时包未增/未升降（Zig 仅是归档 `build_tools` 里的构建期工具）；固定 R=1.2、pitch=0、`veryslow`、`v2frac`、FLAC。每组每轮在 `gpu_python`（`NOODLE_DISABLE_NATIVE_PLANNER=1`）与 `gpu_native` 间交替、独立新进程；`parent wall` 含解释器/torch/CUDA 启动与导入。
+
+| 输入（轮数） | GPU Python parent 中位 (s) | GPU Native parent 中位 (s) | parent 加速 | GPU Python worker 中位 (s) | GPU Native worker 中位 (s) | worker 加速 | 原生调用数 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 第三民族交响乐前 40 s（3 轮） | 14.96（14.82–15.44） | **10.98**（10.90–11.37） | **1.36×** | 12.04 | **8.13** | **1.48×** | 87/87 |
+| 玉兰操 20–30 s 切片 10 s（3 轮） | 6.67（6.39–6.68） | **5.47**（5.44–5.60） | **1.22×** | 3.83 | **2.65** | **1.45×** | 87/87 |
+| 氛围人声 `test.wav` 26.39 s（2 轮） | 12.11（11.93–12.28） | **9.95**（9.46–10.44） | **1.22×** | 9.24 | **7.09** | **1.30×** | 87/87 |
+
+- **配对输出与事件统计**：`gpu_native` 相对 `gpu_python` 最大绝对样本差 1.19e-7～7.15e-7，差 RMS −150.08～−139.14 dBFS，SNR 119.21～125.88 dB；全部事件统计完全相等，`gpu_planner_native_calls` 均为 87（Python 对照为 0、backend=`python_reference`）。这些残差来自同一计划下多线程 f32 累加的末位顺序，不是计划差异；逐带验证中计划的 `counts/gap_zero/inserted` 与 Python 完全一致。
+- **资源（只记录，未做优化）**：进程树峰值 RSS 中位（Python→Native）40 s：2121.5→1890.6 MiB；10 s：1312.4→1277.9 MiB；26.39 s：1784.65→1692.8 MiB。完整读写与 GPU 分配数字见归档 `logs/native_ab/`。
+- **加速来源**：40 s 上一次旧的阶段剖面里 `plan_events_frac_v2` 是最大线程 CPU 块；原生只替换其中的 insert 状态机（逐带对拍验证）。剩余剖面（本轮 40 s，`profiles/gpu_cpu_stages_40s_r3.json`）中 `plan_events_frac_v2` 仍占线程 CPU 31.6%，其中零交叉/静音区域等预处理是主要部分；GPU 利用率采样（`logs/gpu_util_40s_r3.json`，50 ms）仍为平均 21.2%、中位 8%、p90 54%、>50% 的采样占 12.1%。**下一步若继续提速，应原生化零交叉/静音区域预处理，而不是再改 dtype 或继续搬 GPU 微操作。**
+- 注：第二轮的历史数字（下方）是在同一 A/B harness 的上一提交上测得，不能与本轮新数字混用做单轮比较；本轮以 `gpu_python` 与 `gpu_native` 的配对中位为准。
+
+## 实测（2026-12-28 第二轮，历史）
 
 环境：i5-12600KF（10 物理/16 逻辑核）、31.83 GiB、Windows 10 x64、Python 3.12.14、numpy 2.5.5 / scipy 1.18.1 / soundfile 0.14.0。GPU 运行使用主开发 `.venv` 中**原本已存在**的 torch；本轮未安装/升级任何依赖，未改共享环境。固定参数 R=1.2、pitch=0、`veryslow`、`v2frac`、FLAC，独立新进程；每轮 CPU/GPU 交替（KeyShot 已关闭后测）；`parent wall` 包含解释器/torch/CUDA 启动与导入。
 
@@ -76,11 +107,11 @@ GPU **不是 CPU 逐位相同实现**，但验收样本的帧数/采样率/声�
 
 ## 验证与复现
 
-单元测试（CUDA 不可用则自动跳过 GPU 用例）：7 项，包含 `q`/fade 逐位对拍、单带 insert/delete、cleanup 对照、CPU 默认不导入 torch 等。
+单元测试（CUDA 不可用则自动跳过 GPU 用例）：`tests.test_v2_frac_gpu` 7 项，含 `q`/fade 逐位对拍、单带 insert/delete、cleanup 对照、CPU 默认不导入 torch 等；`tests.test_v2_frac_native_planner` 4 项，含 insert 快速/通用分支对拍、静音 gap、CPU 默认不调用原生、GPU 路径确实调用原生（DLL 缺失时自动跳过原生用例）。
 
 ```powershell
 $env:PYTHONPATH = "$PWD\src"
-.\.venv\Scripts\python.exe -m unittest tests.test_v2_frac_gpu -v
+.\.venv\Scripts\python.exe -m unittest tests.test_v2_frac_gpu tests.test_v2_frac_native_planner -v
 ```
 
-基准脚本与原始结果在仓库外归档 `F:\DSH\default-workspace\stretch_design_notes\V1.5.0_GPU加速_20261228\`：`scripts\benchmark_v2frac.py`、`scripts\final_ab_r2_config.json`、`scripts\analyze_results.py`、`logs\final_ab_r2_results.json`、`logs\final_ab_r2_summary.md`、`logs\gpu_util_40s_r2.json`。复现时请先准备独立 CUDA 环境并确认没有其他 GPU 任务占用，再跑交替 A/B；资源数字仅代表本机。
+基准脚本与原始结果在仓库外归档 `F:\DSH\default-workspace\stretch_design_notes\V1.5.0_GPU加速_20261228\`：本轮 `scripts\bench_native_ab.py`、`scripts\native_ab_config.json`、`logs\native_ab_results.json`、`logs\native_ab_summary.json`、`logs\gpu_util_40s_r3.json`、`profiles\gpu_cpu_stages_40s_r3.json`；历史 `scripts\benchmark_v2frac.py`、`logs\final_ab_r2_results.json`、`logs\final_ab_r2_summary.md`、`logs\gpu_util_40s_r2.json`。复现时请先准备独立 CUDA 环境并确认没有其他 GPU 任务占用，再跑交替 A/B；资源数字仅代表本机。

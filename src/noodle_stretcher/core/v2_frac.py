@@ -467,13 +467,15 @@ def fractional_zero_crossings(x, scale=None):
 
 
 def plan_events_frac_v2(x, target_frames, dither_seed=None, profile=None,
-                        quiet_mask=None, period_denom=None):
+                        quiet_mask=None, period_denom=None, insert_accel=None):
     """V2-frac：左声道浮点零交叉/浮点周期/浮点累计误差的 insert/delete 计划。
 
     T==N identity；T>N insert（counts + gap_zero_insert）；T<N delete
     （skip + gap_delete_start/len，removed 为浮点周期之和）。
     静音平台处理沿用 V1：长 quiet 平台切活动岛，平台处补/删整数个零样本。
     返回 dict；kind ∈ {identity, silence_all, fallback_endpoint, insert, delete}。
+    ``insert_accel`` 是可选的原生 insert 循环回调（GPU 路径使用）；None 时
+    完全走本函数的纯 Python 参考循环，CPU 默认行为不变。
     """
     x = np.asarray(x, dtype=np.float64)
     if x.ndim != 1:
@@ -588,6 +590,26 @@ def plan_events_frac_v2(x, target_frames, dither_seed=None, profile=None,
     td_over_N = (T - N) / float(N)
     has_dither = (dither_mode == "uniform" and dither_amplitude != 0.0)
     if T > N:
+        if insert_accel is not None:
+            # 等价于下面的 Python 循环；counts/gap_zero/inserted 由已验证
+            # 的原生内核计算，失败时抛错而不是静默改走另一套结果。
+            gap_starts_i = np.asarray(gap_starts, dtype=np.int64)
+            gap_ends_i = np.asarray(gap_ends, dtype=np.int64)
+            counts, gap_zero, inserted = insert_accel(
+                N=N, T=T, anchors=anchors, periods=periods, dither=dither,
+                gap_starts=gap_starts_i, gap_ends=gap_ends_i,
+                rule_zero_sign=(rule == "zero_sign"), has_dither=has_dither)
+            counts = np.asarray(counts, dtype=np.int32, order="C")
+            gap_zero = np.asarray(gap_zero, dtype=np.int64, order="C")
+            raw_zero = int(gap_zero.sum())
+            plan.update(
+                kind="insert", anchors=anchors, ends=ends, periods=periods,
+                counts=counts, inserted=float(inserted),
+                gap_zero_insert=gap_zero, gap_starts=gap_starts_i,
+                gap_ends=gap_ends_i, raw_zero_inserted=raw_zero,
+                natural_len=float(N + inserted + raw_zero),
+            )
+            return plan
         gap_zero = np.zeros(ng, dtype=np.int64)
         counts_py = []
         extra = 0.0          # 已插入的额外输出帧数（浮点：副本 p 之和 + 整数补零）
@@ -1384,9 +1406,14 @@ def stretch_band_v2_frac_joint(x, fs, target_frames, lo_hz, hi_hz,
     quiet_mask = None
     if nc == 2:
         quiet_mask = _quiet_mask(L) & _quiet_mask(R)
+    insert_accel = None
+    if device == "gpu":
+        from ..gpu import planner_native
+        insert_accel = planner_native.get_insert_accelerator()
     plan = plan_events_frac_v2(L, T, dither_seed=v1.V1_DITHER_SEED,
                                profile=profile, quiet_mask=quiet_mask,
-                               period_denom=params["period_denom"])
+                               period_denom=params["period_denom"],
+                               insert_accel=insert_accel)
     kind = plan["kind"]
     if kind == "identity":
         _add_stats(bands_total=1, bands_identity=1)
@@ -1541,8 +1568,9 @@ def stretch_signal_v2_frac_components(data, fs, target_frames, verbose=False,
         data, dtype=np.float16 if profile == "ultrafast" else np.float32)
     cleanup_fn = None
     if device == "gpu":
-        from ..gpu import v2frac_gpu
+        from ..gpu import planner_native, v2frac_gpu
         v2frac_gpu.reset_counters()
+        planner_native.reset_counters()
         cleanup_fn = v2frac_gpu.fft_cleanup_gpu
     with _collect_stats():
         with _frac_core(profile, fs=fs, device=device):
@@ -1571,8 +1599,9 @@ def process_wav(input_path, output_path, ratio=1.2, pitch_semitones=0.0,
             "GPU backend first milestone supports profile='veryslow' only; "
             "use --device cpu for %s" % (profile,))
     if device == "gpu":
-        from ..gpu import v2frac_gpu
+        from ..gpu import planner_native, v2frac_gpu
         v2frac_gpu.reset_counters()
+        planner_native.reset_counters()
     cleanup_fn = None
     if device == "gpu":
         cleanup_fn = v2frac_gpu.fft_cleanup_gpu
@@ -1611,8 +1640,9 @@ def process_wav(input_path, output_path, ratio=1.2, pitch_semitones=0.0,
         info["algorithm_label"] = "V2-frac veryslow (float period + fractional delay)"
     gpu_counters = None
     if device == "gpu":
-        from ..gpu import v2frac_gpu
+        from ..gpu import planner_native, v2frac_gpu
         gpu_counters = v2frac_gpu.get_counters()
+        planner_counters = planner_native.get_counters()
         gpu_used = (int(gpu_counters.get("gpu_render_calls", 0)) > 0
                     or int(gpu_counters.get("gpu_cleanup_calls", 0)) > 0)
         info["device"] = ("gpu_cuda_v2_frac" if gpu_used
@@ -1632,6 +1662,10 @@ def process_wav(input_path, output_path, ratio=1.2, pitch_semitones=0.0,
         info["gpu_cleanup_fallbacks"] = int(
             gpu_counters.get("gpu_cleanup_fallbacks", 0))
         info["gpu_device_name"] = v2frac_gpu.device_name()
+        native_calls = int(planner_counters.get("native_insert_calls", 0))
+        info["gpu_planner_backend"] = (
+            "native_aot_insert_c" if native_calls else "python_reference")
+        info["gpu_planner_native_calls"] = native_calls
     else:
         info["device"] = "cpu_v2_frac"
         info["gpu_accelerated"] = False
