@@ -21,6 +21,14 @@ class V1PublicEntryTest(unittest.TestCase):
         self.assertEqual(rc, 2)
         self.assertIn("未知参数", buf.getvalue())
 
+    def test_frozen_gpu_backend_flag_dispatches_to_core_v1(self):
+        with mock.patch("noodle_stretcher.core.v1.main", return_value=0) as m:
+            rc = cli.main(["noodle", "--gpu-backend", "in.wav", "out.flac",
+                           "--profile", "veryslow", "--device", "gpu"])
+        self.assertEqual(rc, 0)
+        m.assert_called_once_with(["in.wav", "out.flac",
+                                   "--profile", "veryslow", "--device", "gpu"])
+
     def test_legacy_backend_flags_are_rejected(self):
         # 旧公开标志全部移除；未知 -- 选项必须返回 2，且不能掉进界面启动。
         fake_ui = types.ModuleType("noodle_stretcher.ui.studio_gpu")

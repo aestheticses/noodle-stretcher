@@ -67,7 +67,7 @@ GPU 不是 CPU 的逐位相同实现：sinc 的 f32 归约顺序、cuFFT 与 poc
 
 测试范围包括：单带 insert/delete CPU/GPU 对拍、`q`/fade 逐位对拍、fade 边界（NaN、越界、重叠、末尾截断）、cleanup FFT 对拍、端到端帧数/采样率/声道/有限性/事件统计/共享映射、GPU 质量与旧路径拒绝、GPU 界面参数与真实端到端、GPU CLI 的固定档位与参数拒绝、GPU chunk 默认/覆盖。
 
-本轮全量测试：**123 项，116 通过、6 失败、1 跳过**。6 项失败与未修改 `main` 上已有的逐样本相等断言相同（5 项 `test_ui_v1_integration` + 1 项 `test_v21_tiled`），不是本次改动引入。
+本轮全量测试：**124 项，117 通过、6 失败、1 跳过**（含冻结子进程入口测试）。6 项失败与未修改 `main` 上已有的逐样本相等断言相同（5 项 `test_ui_v1_integration` + 1 项 `test_v21_tiled`），不是本次改动引入。
 
 ## 本轮实测（移除 CPU 加速后的 GPU 版）
 

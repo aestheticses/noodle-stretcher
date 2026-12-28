@@ -50,6 +50,7 @@ from PySide6.QtCore import (
     QPoint,
     QPointF,
     QProcess,
+    QProcessEnvironment,
     QPropertyAnimation,
     QRect,
     QRectF,
@@ -3004,8 +3005,14 @@ class StretchStudioWindow(QWidget):
         if self.BACKEND_DEVICE != "cpu":
             run_args += ["--device", self.BACKEND_DEVICE,
                          "--stereo-mode", self.STEREO_MODE]
-        # GPU 源码版不提供 exe；子进程直接运行源码命令行核心。
-        child = [sys.executable, "-B", "-m", "noodle_stretcher.core.v1"] + run_args
+        if getattr(sys, "frozen", False):
+            # GPU exe：用内部标志回到 GPU 核心；隐藏子进程自己的控制台。
+            env = QProcessEnvironment.systemEnvironment()
+            env.insert("NOODLE_STRETCHER_HIDDEN_CHILD", "1")
+            proc.setProcessEnvironment(env)
+            child = [sys.executable, "--gpu-backend"] + run_args
+        else:
+            child = [sys.executable, "-B", "-m", "noodle_stretcher.core.v1"] + run_args
         proc.start(sys.executable, child[1:])
 
     def _output_algo_tag(self) -> str:

@@ -44,6 +44,10 @@ def main(argv=None):
     if not args:
         from noodle_stretcher.ui.studio_gpu import main as ui_main
         return ui_main(argv)
+    if args[0] == "--gpu-backend":
+        # 冻结 GUI 的内部子进程入口，不进入公开帮助。
+        from noodle_stretcher.core.v1 import main as backend_main
+        return backend_main(args[1:])
     if args[0] in _LEGACY_FLAGS:
         print(f"未知参数：{args[0]}（GPU 版不使用 CPU 专用标志；"
               "用 --help 查看命令行用法；无参数启动 GPU 桌面界面）", file=sys.stderr)

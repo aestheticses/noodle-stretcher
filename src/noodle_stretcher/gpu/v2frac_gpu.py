@@ -73,9 +73,9 @@ def _require_cuda():
     import torch
     if not torch.cuda.is_available():
         raise RuntimeError(
-            "请求 --device gpu，但当前 PyTorch 无可用 CUDA（torch=%s, "
-            "torch.version.cuda=%s）。CPU 仍是默认路径；请装好可选 GPU "
-            "依赖或改用 --device cpu。" % (torch.__version__, torch.version.cuda))
+            "请求 GPU 后端，但当前 PyTorch 无可用 CUDA（torch=%s, "
+            "torch.version.cuda=%s）。GPU 版不提供 CPU 回退；请确认显卡驱动"
+            "与 CUDA 版 PyTorch 可用。" % (torch.__version__, torch.version.cuda))
     return torch, torch.device("cuda")
 
 
