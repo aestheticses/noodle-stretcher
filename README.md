@@ -187,45 +187,9 @@ SLCI-TSM 不是“想当然把波形拉长”。它的取舍是明确的：**尽
 - 原周期“保留样点”不等于数学无损：cleanup、后EQ与最后峰值归一仍会改变波形；对强非周期/瞬态信号，周期峰的含义会变弱，此时只保留原带并在末端裁/补是刻意保留的退路。
 - 算法是确定性的（默认无随机抖动；如显式启用旧抖动路径也是固定种子）；没有使用机器学习模型/外部云端服务。输入音频只在本机处理。
 
-### 9. 把整条链路串起来：伪代码与一个具体走例
+### 9. 伪代码
 
-忽略输入条件的低采样率上采，下面是 V1（veryslow/fast）`R=1.2、pitch=0` 主干的高层伪代码：
-
-```text
-process(x[N], fs, R, p, profile):
-    M = round(R*N)                       # 最终输出帧数
-    S = 2^(p/12); L = round(M*S)         # 核心帧数
-    λ = L/N                              # 核心倍率≈R*S
-    if λ != 1:
-        edges = V20 band table(profile)  # veryslow 87 / fast 44 active bands + low branch
-        for each channel ch independently:
-            split x[ch] into bands (telescoping high-pass masks)
-            low = low-frequency branch     # linear interpolation only
-            y = zeros(L)
-            for k in active bands:
-                stretched = V1 event plan/assemble(band, L, profile)
-                             # all-zero-crossing natural cycles; copy/skip whole period
-                             # no period resample; only endpoint trim/pad
-                cleaned = zero-phase cleanup(stretched)
-                y += cleaned * band gain   # sqrt(pin/pout), clamp ±12 dB
-            y *= rms(original active-band sum) / rms(y)
-            y = static_post_eq(y)          # per-profile table; keep RMS
-            if L != M: y = bandlimited_resample(y, L -> M)  # pitch shift
-            y += low (resampled L->M if needed)
-    else:
-        y = identity / low-only processing（不改事件）
-    if max(|y|) > 1: y *= 1/max(|y|)       # 所有声道共享同一增益
-    write_FLAC_PCM24(y); return y
-```
-
-拿试听里的《氛围人声》做一次数字走例：输入是 `N=1,266,728` 帧、48,000Hz、双声道、26.390s；要 `R=1.2、p=0`，于是
-
-```text
-M = round(1.2 × 1,266,728) = round(1,520,073.6) = 1,520,074 帧
-S = 1，L = M，λ = 1.2
-```
-
-在 V1 veryslow 下，每个声道是 87 条活动带加 1 条极低频支路；左右声道各自找过零点、各自按半周期误差决定复制/跳过完整自然周期（默认无时间误差抖动）。最终两个声道都精确对齐到 1,520,074 帧（31.668s）；再逐带 cleanup/能量校正、相加、RMS恢复、静态后EQ，与低频支路相加；整段峰值超过 1 时按所有声道共享的增益归一到 0 dBFS 并写 FLAC PCM24。
+当前默认线路 **V2-frac** 的完整核心伪代码见 [PSEUDOCODE.md](PSEUDOCODE.md)。该文件也保留了 README 原有的 V1 高层概览与数值走例作为历史附录。
 
 ### 10. 想读/改代码，从哪里进
 
