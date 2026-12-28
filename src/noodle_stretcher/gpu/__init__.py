@@ -6,6 +6,6 @@
 
 - ``gpu2pipe``：历史 V17 GPU 实验室后端，同时提供当前 CPU 主线的频带表与
   cleanup/EQ 数值辅助函数。
-- ``v2frac_gpu``：当前 V2-frac 的可选速度原型（仅显式 device="gpu" 时
-  延迟导入 torch；默认 CPU 路径不导入本模块）。
+- ``v2frac_gpu``：当前 GPU 版的 V2-frac CUDA 后端（仅在 device="gpu" 时
+  延迟导入 torch；CPU 参考路径不导入本模块）。
 """
