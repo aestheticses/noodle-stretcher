@@ -1,8 +1,10 @@
 # 音乐拉面师傅 · NOODLE STRETCHER
 
-**SLCI-TSM：用自然周期做“加减法”，把音乐拉长、缩短，同时保持音高。**
+**开源的音频变调器 / 保音高变速工具（time-stretch & pitch-shift）：把音乐拉长、缩短而尽量不改音高，也能独立变调；支持 Windows 桌面界面与命令行。**
 
-这是一个**算法优先**的音频时间尺度工作台。核心是 **SLCI-TSM（Subband Local-Cycle Interpolation Time-Scale Modification，子带局部周期插值时间尺度修正）**。**当前标准线路是 V2-frac**（浮点自然周期 n+k/16 + 分数延迟，CLI/UI 默认）；旧 V1 保留为 `--stereo-mode v1` 的兼容路径。下文不少参数和公式仍以 V1 旧基线为记录；标准线路的要点见下方更新说明。
+这是一个**算法优先**的音频时间尺度工作台。核心是 **SLCI-TSM（Subband Local-Cycle Interpolation Time-Scale Modification，子带局部周期插值时间尺度修正）**——一条不同于相位声码器（phase vocoder）、WSOLA、PSOLA 的保音高变速路线。**当前默认线路是 V2-frac**（浮点自然周期 n+k/16 + 分数延迟，CLI/UI 默认）；旧 V1 保留为 `--stereo-mode v1` 的兼容路径。下文不少参数和公式仍以 V1 旧基线为记录；标准线路的要点见下方更新说明。
+
+> **关键词 / Keywords**：音频变调器算法 · 变速不变调 · 保音高时长拉伸 · 音频时间伸缩 · 独立变调 · 音高偏移 · pitch shifter · pitch shifting · time-stretch algorithm · time-scale modification · TSM · SLCI-TSM
 
 当前版本：**v1.5.0** · 项目源码许可证：**MPL-2.0** · [下载预编译包 v1.5.0](https://github.com/aestheticses/noodle-stretcher/releases/tag/v1.5.0)
 
