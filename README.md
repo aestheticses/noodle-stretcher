@@ -4,13 +4,14 @@
 
 这是一个**算法优先**的音频时间尺度工作台。核心是 **SLCI-TSM（Subband Local-Cycle Interpolation Time-Scale Modification，子带局部周期插值时间尺度修正）**。**当前标准线路是 V2-frac**（浮点自然周期 n+k/16 + 分数延迟，CLI/UI 默认）；旧 V1 保留为 `--stereo-mode v1` 的兼容路径。下文不少参数和公式仍以 V1 旧基线为记录；标准线路的要点见下方更新说明。
 
-当前版本：**v1.5.0**（源码） · 项目源码许可证：**MPL-2.0** · [发布页](https://github.com/aestheticses/noodle-stretcher/releases)（预编译包仍为 v1.0.0）
+当前版本：**v1.5.0** · 项目源码许可证：**MPL-2.0** · [下载预编译包 v1.5.0](https://github.com/aestheticses/noodle-stretcher/releases/tag/v1.5.0)
 
 > **V1.5.0（2026-12-28）更新说明**
 > - **本次更新的重点：解决双声道相位漂移，声像结像准确。** 默认 V2-frac 线路每个频带先由左声道浮点过零点生成时间映射，**右声道共享同一份时间映射**（输出元数据 `stereo_mode="per_band_left_fractional_plan_shared_by_right"`），不再左右各自选择周期而在输出中相对漂移；立体声声像定位与结像随之稳定。旧 `--stereo-mode v1` 兼容线路仍为左右独立事件，保留作对照。
 > - **质量档**：默认质量档更名为 **`veryslow`**（旧名 `standard`、短暂用过的 `meticulous` 仍为兼容别名，统一归一为 `veryslow`；87 带 / 0.16 准入 / 1/16 样本网格 / 32-tap / 16 相位 / always fade 的算法与输出不变）；`fast` 升级为 44 带 / 0.20 准入 / 1/4 样本网格 q4 整数坐标 / 16-tap Kaiser（β=5.50）/ 关闭 fade；新增 **`ultrafast`**（仅 v2frac）——32 带 U32 表、准入 0.24、七区增加 2/3×fs 大区、输入解码后立即转 FP16 且后续音频缓冲保持 FP16、cleanup 保持 4 阶。旧 V1/V2/V3 的 fast 参数不变。
 > - **桌面界面**：双语界面简化为**单语界面**；窗口右下角新增两个小方块 **“□ 中文　□ ENGLISH”**，点击即时切换整套界面语言（默认中文；`NOODLE_STRETCHER_LANG=en` 可指定启动语言）。质量下拉仍只有两项（中文“标准 / 快速”，英文“Standard / Fast”），既有布局与功能不变；界面“标准”底层仍传旧名 `standard`，由 CLI 归一为默认档 `veryslow`。
 > - **版本号**：GUI 与 CLI 统一 **v1.5.0**（`python -m noodle_stretcher --version` 输出 `NOODLE STRETCHER CLI 1.5.0`）。
+> - **Windows x64 预编译包**：已提供 CPU-only 包 `noodle-stretcher_v1.5.0_CPU_win-x64.zip`（单一 exe，含 GUI 与 CLI、文档与许可），见 [v1.5.0 Release](https://github.com/aestheticses/noodle-stretcher/releases/tag/v1.5.0)。
 > - **实测（同机、ratio 1.2、pitch 0、FLAC PCM24，单次 wall）**：`test.wav`（48 kHz、26.39 s）`ultrafast` **6.63 s / 0.869 GB**（fast 9.56 s、veryslow 37.69 s）；第三民族交响乐前 40 s（44.1 kHz）**9.69 s / 1.199 GB**（fast 13.11 s、veryslow 52.98 s）；幽兰操 20–30 s 切片 **2.20 s / 0.392 GB**（fast 3.18 s、veryslow 13.23 s）。`ultrafast` 未做主观听感验收；`test.wav` 上 RMS 比 fast 低约 1.13 dB、比 veryslow 低约 1.68 dB（另两例 RMS 差 <0.001 dB），详见 [CHANGELOG.md](CHANGELOG.md) 与 [RELEASE_NOTES_v1.5.0.md](RELEASE_NOTES_v1.5.0.md)。
 > - **长文件分块**：外层分段改为**标称 40 s、在 ±5 s 内按 10 ms hop 搜索 0.2 s 最低 RMS 细窗剪口、重叠 0.2 s**；搜索仍受 `V18_CHUNK_WORK_FRAMES` 工作帧预算约束。
 > - fast 的可调实验环境变量：`V2_FRAC_FAST_TAPS`、`V2_FRAC_FAST_BETA`、`V2_FRAC_FAST_FADE`、`V2_FRAC_FAST_FADE_DIVISOR`、`V2_FRAC_FAST_CLEANUP_ORDER`、`V20_FAST_WORKERS`；默认值即产品定义。
@@ -293,17 +294,19 @@ V1 的入口在 [`src/noodle_stretcher/core/v1.py`](src/noodle_stretcher/core/v1
 
 ### 下载预编译包（Windows x64，免安装）
 
-前往 [GitHub Releases](https://github.com/aestheticses/noodle-stretcher/releases) 下载 **CPU-only 预编译包**。
+前往 [GitHub Releases v1.5.0](https://github.com/aestheticses/noodle-stretcher/releases/tag/v1.5.0) 下载 **CPU-only 预编译包**：
 
-> 说明：截至 2026-12-28，发布页中的预编译包仍是 **v1.0.0**；本仓库 **v1.5.0** 目前以源码形式发布（本次未重新打包 exe）。
+`noodle-stretcher_v1.5.0_CPU_win-x64.zip`
 
-`音乐拉面师傅_CPU\音乐拉面师傅_CPU.exe`
+解压后运行 `noodle-stretcher_v1.5.0_CPU_win-x64\音乐拉面师傅_CPU.exe`。
 
 1. 解压到有写权限的目录；
 2. 保持 `音乐拉面师傅_CPU.exe` 与 `_internal` 同目录；
 3. 双击 `音乐拉面师傅_CPU.exe` 打开桌面界面；在终端带参数运行则进入命令行。
 
 下载版**只含CPU路径**：不带PyTorch/CUDA/cuDNN，不需要Python。exe 附带自签开发者签名（见 [packaging/SIGNING.md](packaging/SIGNING.md)），不冒充公共 CA 认证。详细构建/重签/清单见 [packaging/README.md](packaging/README.md)。
+
+压缩包内附逐文件 `SHA256SUMS.txt`；Release 页面另附 zip 与第三方源码归档的总 `SHA256SUMS.txt`。
 
 ### 从源码运行
 

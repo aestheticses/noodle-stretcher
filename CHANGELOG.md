@@ -43,6 +43,10 @@
 - 新增 `tests/test_ui_i18n.py`（3 项）：单语切换与英文界面中文残留扫描、英文初始构建与
   状态、状态双语对随语言重渲染。README、`docs/CLI.md` 与
   `RELEASE_NOTES_v1.5.0.md` 更新为 V1.5.0。
+- v1.5.0 Windows x64 CPU-only 预编译包（`noodle-stretcher_v1.5.0_CPU_win-x64.zip`）已发布：
+  单一 exe（GUI+CLI）、自签 Authenticode，含文档/许可/内层逐文件 SHA256SUMS。冻结版
+  `--version`、三档 FLAC、Opus/AAC 直出、Opus 输入与中英文 GUI 启动冒烟通过；9 份第三方
+  对应源码归档（哈希与 v1.0.0 相同）随 Release 附件发布。
 
 ## 1.0.0 — 2026-12-27
 

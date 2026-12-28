@@ -1,26 +1,16 @@
-# 打包（V1.0.0，CPU-only，单一统一 exe）
-
-> 注（2026-12-28）：默认质量档 `standard` 已更名 `veryslow`（旧名 `standard` / `meticulous` 仍兼容）；本文是 v1.0.0 打包时的记录，下文保留当时的原名。
-
-> 注（2026-12-28）：v1.5.0 目前仅发布源码，**未重新打包 exe**；下面的构建记录、文件名与哈希均属于 v1.0.0。
+# 打包（V1.5.0，CPU-only，单一统一 exe）
 
 本目录只有一个 PyInstaller onedir 模板 `noodle_stretcher_cpu.spec`，入口
 `src/noodle_stretcher/cli.py`，产物为 `dist\音乐拉面师傅_CPU\音乐拉面师傅_CPU.exe`。
 
-- **无参数 / 双击**：启动 V1 桌面界面；入口会隐藏本进程独占的控制台窗口。
-- **带参数**：启动 V1 命令行（`--help`、`--version`、`input output ...`）。
-- 两种用法共用同一个 V1 核心与可执行文件，不再单独发布命令行 exe。
+- **无参数 / 双击**：启动桌面界面（v1.5.0 单语界面，默认中文，右下角可切换 ENGLISH）；
+  入口会隐藏本进程独占的控制台窗口。
+- **带参数**：启动命令行（`--help`、`--version`、`input output ...`）。
+- 两种用法共用同一个 exe；默认算法线路为 V2-frac，默认质量档 `veryslow`，CLI 另提供
+  `fast`、`ultrafast` 与旧 `standard` / `meticulous` 兼容别名。桌面界面质量下拉仍只有
+  “标准 / 快速”（英文“Standard / Fast”）。
 
-已用本机 PyInstaller 6.22.3（仓库外工具目录，未改共享 `.venv`）构建：
-
-- 329 文件 / 280.7 MiB；先在重建后 10,906,150 B 的 exe 上加自签 Authenticode 签名
-  （+1,778 B，签名后 10,907,928 B），最终 SHA256
-  `74570613c911e987f819a4d9b961a7e837d2f3a7da59cd294b8dd7ef4603b9eb`。
-- 采用 console 子系统以便命令行正常阻塞/输出；双击无参数时隐藏 console 窗口，从已有
-  cmd/PowerShell 无参数启动则不会隐藏用户终端。GUI 启动后端时子进程继承隐藏控制台
-  （并带 `NOODLE_STRETCHER_HIDDEN_CHILD=1` 兜底），实测没有新的可见控制台窗口。
-
-重建：
+重建（工具为仓库外目录 `stretch_design_notes\_pyi_tool` 的 PyInstaller 6.22.3，未改共享 `.venv`）：
 
 ```powershell
 $env:PYTHONPATH = "<PyInstaller 所在目录>"
@@ -28,27 +18,57 @@ $env:PYTHONPATH = "<PyInstaller 所在目录>"
 ```
 
 生成物在 `.gitignore` 的 `dist/`、`build/`，不提交 Git。发布时上传
-`dist\音乐拉面师傅_CPU\` 整个目录，并附根目录 `LICENSE`、`THIRD_PARTY_NOTICES.md`、
-`THIRD_PARTY_SOURCES.md`、`licenses/third_party/`、源码/构建信息与 Release 说明。
+`dist\音乐拉面师傅_CPU\` 的整个目录，并附根目录 `LICENSE`、`THIRD_PARTY_NOTICES.md`、
+`THIRD_PARTY_SOURCES.md`、`licenses/third_party/`、`docs/`、`README.md`、`CHANGELOG.md`、
+`packaging/`、内层逐文件 `SHA256SUMS.txt` 与 Release 说明。
 
-**签名在构建之后、压缩之前**：当前 exe 有自签开发者签名（Subject `CN=赵水六`，不受公共
+**签名在构建之后、压缩之前**：exe 带自签开发者签名（Subject `CN=赵水六`，不受公共
 CA 信任，不消除 SmartScreen）；重建会抹掉签名，必须重新应用，步骤/公开证书/备份见
-`packaging/SIGNING.md`。
-不要签 `_internal` 里的第三方组件。
+`packaging/SIGNING.md`。不要签 `_internal` 里的第三方组件。
 
 Spec 含 `noodle_stretcher.ui.studio`、`cli_v1`、`core.v1` 及 v17–v20 内部数学库、
 `gpu.gpu2pipe`（V1 借用的 CPU 数值函数，不是 GPU 后端）、`export.audio`、`av` 与三份核心
-数据文件；排除 `torch`/CUDA/GPU 子包。V1 依赖 `numpy`/`scipy`/`soundfile`，界面另需
+数据文件；排除 `torch`/CUDA/GPU 子包。依赖 `numpy`/`scipy`/`soundfile`，界面另需
 `PySide6-Essentials`/`av`。
 
-## 发布冒烟状态（2026-12-27）
+## V1.5.0 构建与冒烟（2026-12-28）
 
-已实跑：
+- 工具：PyInstaller 6.22.3；Python 3.12.14；命令同上，exit 0。
+- 输出：`dist\音乐拉面师傅_CPU\音乐拉面师傅_CPU.exe` + `_internal`；331 文件，
+  295,756,874 B（282.1 MiB）。
+- 签名前 exe：11,059,009 B，SHA256
+  `349ede34d669e3dabe8529a372987c28ef98a16e8539b75b47fe4d53ae7af4f1`。
+- 签名后 exe：**11,060,792 B**，SHA256
+  `c2c0dd3ea58dcc0070be15fbb64defea130709dae35f2a485047208dcb27144e`。
+- `Get-AuthenticodeSignature`：`SignatureType=Authenticode`、`Status=UnknownError`、
+  Signer `CN=赵水六`、指纹 `859E6E00156882E3471BF36B6D2B94190B80148E`；这是自签未受信任
+  的预期结果，不消除 SmartScreen / 未知发布者提示。
+- `--version` → `NOODLE STRETCHER CLI 1.5.0`；`--help` 正常含三档与 `--stereo-mode`。
+- 1.5 s / 48 kHz / 双声道输入，ratio 1.2、pitch 0：
+  - `veryslow` / `fast` / `ultrafast` FLAC 均 exit 0；与源码同参数输出帧数一致（86,400 帧），
+    差异为并行数值计算的末位差：`veryslow`、`fast` 最大 512 个 int32 单位
+    （2.38e-7 满量程，差异 RMS 约 −145 dBFS）；`ultrafast` 最大 0.000732 满量程、
+    差异 RMS −87.01 dBFS（FP16 并行路径已知非逐位确定，见基准归档）。
+  - `--profile standard` 与 `veryslow` 的最大差 512 个 int32 单位（旧别名归一为默认档）；
+    `--backend-v1`（桌面后端实际调用方式）与默认 CLI 的 fast FLAC 差同为 512。
+  - `fast` 输出 Opus 与 AAC 均可解码（48 kHz、双声道、86,400 帧）；Opus 文件再作输入
+    输出 FLAC 成功；`ultrafast` 配 `--stereo-mode v1` 返回 2。
+- 冻结 GUI 冒烟：`QT_QPA_PLATFORM=offscreen` 启动 8 s 仍存活；正常启动时可见窗口只有
+  `Qt6121QWindowIcon` 主窗，标题 `音乐拉面师傅  v1.5.0 - 音乐拉面师傅`，无可见
+  `ConsoleWindowClass`，`WM_CLOSE` 正常退出；`NOODLE_STRETCHER_LANG=en` 启动标题
+  `NOODLE STRETCHER  v1.5.0 - NOODLE STRETCHER`。冻结 UI 的逐控件语言切换与队列测试由
+  源码 offscreen 测试覆盖。
+- 发布包内容：上述 exe 目录 + 文档/许可/打包文件 + 内层逐文件 `SHA256SUMS.txt`。
+  9 份第三方对应源码归档（PySide6、Qt 三包、FFmpeg、x264、x265、PyAV、pyav-ffmpeg
+  构建树）与 v1.0.0 完全相同，已逐份复核 SHA256；随 v1.5.0 Release 一并上传，并附
+  总 `SHA256SUMS.txt`（zip + 9 份源码）。
 
-- 无参数（以独立新控制台模拟双击）只出现主窗口，无可见 `ConsoleWindowClass`。
-- `--help` 正常（含 OPUS 输入）；`--version` 显示 `NOODLE STRETCHER CLI 1.0.0`。
-- 命令行直达与 `--backend-v1` 的 standard/fast FLAC 与源码参考 SHA256 相同；`.opus`
-  输入可处理；Opus/AAC 输出可解码；旧 `--backend-v20` 返回 2。
-- 全量源码测试 60 项通过（界面端到端、命令行入口与统一分发）。
+## 历史：V1.0.0 构建与冒烟（2026-12-27）
 
-第三方许可/源码附件已按 v0.1.0 清单复核；v1.0.0 依赖未变，对应源码随 Release 一并提供。
+- 当时质量档仍称 `standard`；PyInstaller 6.22.3，329 文件 / 280.7 MiB。
+  exe 未签名 10,906,150 B，签名后 10,907,928 B，SHA256
+  `74570613c911e987f819a4d9b961a7e837d2f3a7da59cd294b8dd7ef4603b9eb`。
+- 实跑：无参数独立新控制台模拟双击只出现 Qt 主窗、无可见控制台；`--help` 含 OPUS；
+  `--version` 显示 `NOODLE STRETCHER CLI 1.0.0`；standard/fast FLAC 与源码参考 SHA256
+  相同；Opus 输入与 Opus/AAC 输出正常；旧 `--backend-v20` 返回 2；源码 60 项测试通过。
+- 第三方许可/源码附件按 v0.1.0 清单复核；v1.0.0 依赖未变，对应源码随 Release 一并提供。
