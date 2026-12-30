@@ -43,3 +43,42 @@ Set-Location $wt
 - 真实 GUI：启动 7 s 仍存活，窗口标题 `音乐拉面师傅 GPU  v1.5.0 - 音乐拉面师傅 GPU`。
 - GPU 测试文件 `tests.test_v2_frac_gpu`：**9/9 通过**，含新增尾部零长度 fade 回归测试。
 - 源码全量测试：**125 项，118 通过、6 项既有失败、1 跳过**；6 项失败与修改前基线相同（5 项 `test_ui_v1_integration` + 1 项 `test_v21_tiled`）。日志 `stretch_design_notes\V1.5.0_GPU加速_20261228\logs\gpu_exe_fix_tests_20261230.log`。
+
+## 长文件块级多进程实验版（2026-12-30，独立目录）
+
+分支 `perf/gpu-chunk-processes`（功能提交 `7dea661`）在默认单进程 GPU 修复版之上增加实验开关
+`NOODLE_CHUNK_PROCESSES`：长文件的 GPU veryslow float32 流式路径可把外层约 40 秒块交给
+最多 3 个持久工作进程渲染，另有 1 个父进程负责合并/归一化/写出。默认不设置时为原单进程
+路径；内部线程默认 `max(2, min(4, CPU 逻辑核数 / worker 数))`，也可用 `V20_WORKERS` 覆盖。
+
+本次实验版单独构建，不覆盖上面的稳定修复版：
+
+- 构建目录：`_work\gpu_chunkproc_exe_build_20261230\dist\音乐拉面师傅_GPU\`
+- 实验发布目录：`F:\DSH\publish\noodle-stretcher_GPU_v1.5.0_chunkproc_exp_20261230\`
+- exe：`音乐拉面师傅_GPU\音乐拉面师傅_GPU.exe`，**39,598,753 B**，SHA256
+  `cb11240f01dcd12269e88aaecb23248ebaf022afd018ce268629b8849ab58656`
+- 共 **2,556 文件 / 4,607,368,506 B（4,393.9 MiB）**；未签名、未做 Release。
+- 发布目录含 `启动_3进程实验.cmd`（设置开关后启动 GUI）和 `使用说明.txt`。
+- 隐藏入口：源码用 `python -m noodle_stretcher --chunk-worker <job.json>`，
+  冻结 exe 用 `音乐拉面师傅_GPU.exe --chunk-worker <job.json>`；`--chunk-worker`
+  需要恰好一个 job JSON，否则返回 2，不进入公开帮助。父进程内部用
+  `NOODLE_STRETCHER_HIDDEN_CHILD=1` 隐藏子进程自己独占的控制台。
+
+### 实验版验证（2026-12-30）
+
+- 120 s 切片（44.1 kHz / 双声道，3 个外层块）：同一冻结 exe 默认单进程
+  **61.34 s**；`NOODLE_CHUNK_PROCESSES=3`、未设置 `V20_WORKERS`（默认每 worker 4 线程）
+  **38.87 s / exit 0**，约 1.58×；日志确认 3 个 worker 均完成、`workers/process=4`。
+- 冻结 exe 多进程输出与源码串行参考同为 4,873,932 帧 PCM24 FLAC；解码最大绝对差
+  `3.58e-7`、SNR `123.10 dB`（非逐位一致，来自并行线程数/浮点累加顺序）。
+- 6 分钟切片（10 个外层块）：串行 166.93 s → 3 进程×4 线程 79.98 s，约 **2.09×**；
+  系统显存峰值 1910 → 2722 MiB，进程树内存合计峰值 2.18 → 4.72 GiB；两版同为
+  14,621,796 帧 PCM24 FLAC，解码最大差 `4.77e-7`、SNR `121.93 dB`。
+- 强制结束源码运行父进程后 4 s 内 3 个实际 worker 均已消失（Windows job object 生效），
+  但 `.noodle_chunks_*` 临时目录会残留，需确认无转换进程后手动清理；正常完成和
+  模拟 worker exit 7 时临时目录均自动清理。
+- `启动_3进程实验.cmd` 实测可在 7 s 内打开 GPU GUI 窗口（空工程，随后关闭）。
+- 最终测试：`128 项，121 通过、6 项既有失败、1 跳过`；较基线新增 3 项多进程测试
+  （环境变量默认/上限与命令、CPU 路径禁用、worker 失败传播与清理）。
+- 尚未用多进程模式跑整首《第三云南膨胀》（83:04 输入 / 127 块），也未设为默认；
+  上面的 6 分钟数字是本轮实测上限，不能当作整首精确耗时。
