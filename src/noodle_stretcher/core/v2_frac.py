@@ -1387,12 +1387,15 @@ def stretch_band_v2_frac_joint(x, fs, target_frames, lo_hz, hi_hz,
         quiet_mask = _quiet_mask(L) & _quiet_mask(R)
     insert_accel = None
     delete_accel = None
+    delete_mapping_accel = None
     if device == "gpu":
         # 原生规划器仅 GPU 路径启用；CPU 默认继续走纯 Python 参考循环。
         from ..gpu import planner_native
         insert_accel = planner_native.get_insert_accelerator()
         if insert_accel is not None:
             delete_accel = planner_native.get_delete_accelerator()
+            delete_mapping_accel = (
+                planner_native.get_delete_mapping_accelerator())
     plan = plan_events_frac_v2(L, T, dither_seed=v1.V1_DITHER_SEED,
                                profile=profile, quiet_mask=quiet_mask,
                                period_denom=params["period_denom"],
@@ -1431,7 +1434,15 @@ def stretch_band_v2_frac_joint(x, fs, target_frames, lo_hz, hi_hz,
                 ys, fst = render_insert_plan_gpu(
                     channels, plan, fade, taps=taps, phases=phases, beta=beta)
             else:
-                q, fades = _build_mapping(plan, fade_enabled=fade)
+                if delete_mapping_accel is not None:
+                    # q/fade 构造交给 AOT C 内核，调用期间释放 GIL；
+                    # 仍是 CPU 构造 q 后上传（与参考逐位一致）。
+                    q, fades = delete_mapping_accel(
+                        plan["N"], plan["T"], plan["anchors"], plan["ends"],
+                        plan["skip"], plan["gap_delete_start"],
+                        plan["gap_delete_len"], bool(fade))
+                else:
+                    q, fades = _build_mapping(plan, fade_enabled=fade)
                 ys, fst = render_channels_fractional_gpu(
                     channels, q, fades, taps=taps, phases=phases, beta=beta)
         else:
@@ -1738,6 +1749,8 @@ def process_wav(input_path, output_path, ratio=1.2, pitch_semitones=0.0,
             planner_counters.get("native_insert_calls", 0))
         native_delete_calls = int(
             planner_counters.get("native_delete_calls", 0))
+        native_delete_mapping_calls = int(
+            planner_counters.get("native_delete_mapping_calls", 0))
         native_calls = native_insert_calls + native_delete_calls
         info["gpu_planner_backend"] = (
             "native_aot_insert_delete_c" if native_calls
@@ -1745,6 +1758,11 @@ def process_wav(input_path, output_path, ratio=1.2, pitch_semitones=0.0,
         info["gpu_planner_native_calls"] = native_calls
         info["gpu_planner_native_insert_calls"] = native_insert_calls
         info["gpu_planner_native_delete_calls"] = native_delete_calls
+        info["gpu_planner_native_delete_mapping_calls"] = (
+            native_delete_mapping_calls)
+        info["gpu_delete_mapping_backend"] = (
+            "native_aot_delete_mapping_c" if native_delete_mapping_calls
+            else "python_reference")
         info["gpu_planner_native_scope"] = (
             "parent_process_only_chunk_workers_not_aggregated"
             if chunk_worker_count > 1 else "parent_process")

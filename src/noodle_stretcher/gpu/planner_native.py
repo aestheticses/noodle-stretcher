@@ -1,8 +1,9 @@
 """可选 AOT 原生事件规划加速（仅 ``device="gpu"`` 路径使用）。
 
-把 V2-frac insert 与 delete 的串行累计循环交给已编译的 C 函数，运行时
-通过 ctypes 调用（CDLL 在 C 调用期间释放 GIL）；不引入 JIT、不需要运行时
-编译。无 DLL / ABI 不匹配时返回 None，调用方自动走纯 Python 参考实现。
+把 V2-frac insert 与 delete 的串行累计循环、以及 delete 的源时间映射
+`q`/fade 构造交给已编译的 C 函数，运行时通过 ctypes 调用（CDLL 在 C 调用
+期间释放 GIL）；不引入 JIT、不需要运行时编译。无 DLL / ABI 不匹配时返回
+None，调用方自动走纯 Python 参考实现。
 """
 from __future__ import annotations
 
@@ -20,11 +21,13 @@ _p_double = ctypes.POINTER(_c_double)
 _p_int64 = ctypes.POINTER(_c_int64)
 _p_int32 = ctypes.POINTER(_c_int32)
 _p_uint8 = ctypes.POINTER(ctypes.c_uint8)
+_p_float = ctypes.POINTER(ctypes.c_float)
 
 _LOCK = threading.Lock()
 _LIB = None
 _TRIED = False
-_COUNTERS = {"native_insert_calls": 0, "native_delete_calls": 0}
+_COUNTERS = {"native_insert_calls": 0, "native_delete_calls": 0,
+             "native_delete_mapping_calls": 0}
 _COUNTERS_LOCK = threading.Lock()
 _DLL_NAME = {"win32": "planner_kernel.dll",
              "darwin": "planner_kernel.dylib"}.get(
@@ -56,7 +59,7 @@ def _load():
             lib = ctypes.CDLL(path)
             lib.planner_abi_version.argtypes = []
             lib.planner_abi_version.restype = ctypes.c_int32
-            if int(lib.planner_abi_version()) != 2:
+            if int(lib.planner_abi_version()) != 3:
                 return None
             fn = lib.plan_insert_f64
             fn.argtypes = [
@@ -78,6 +81,17 @@ def _load():
                 _c_int32,
             ]
             fd.restype = _c_int32
+            fm = lib.build_delete_mapping_f32
+            fm.argtypes = [
+                _c_int64, _c_int64, _c_int64, _c_int64,
+                _c_int32,
+                _p_double, _p_double, _p_uint8,
+                _p_int64, _p_int64,
+                _p_float,
+                _p_int64, _p_int64, _p_float, _p_float,
+                _p_int64,
+            ]
+            fm.restype = _c_int32
         except OSError:
             return None
         _LIB = lib
@@ -179,6 +193,68 @@ def _delete_accel(N, T, anchors, periods, dither, gap_starts, gap_ends,
             int(skip_count.value), float(removed_total.value))
 
 
+def _delete_mapping_accel(N, T, anchors, ends, skip, gap_delete_start,
+                          gap_delete_len, fade_enabled):
+    """供 GPU delete 路径调用的原生 ``q``/fade 构造回调。
+
+    返回 ``(q, fades)``：``q`` 是长度 T 的 float32 数组（删除区间为 NaN）；
+    ``fades`` 是预构造四元组 ``(n0 int64, F int64, delta float32,
+    next float32)``，直接传给 ``render_channels_fractional_gpu``。计算在 C
+    内核内完成，调用期间不持有 GIL；失败时抛错，不静默回退。
+    """
+    lib = _LIB
+    if lib is None:
+        raise RuntimeError("native planner DLL is not loaded")
+    if (anchors.dtype != np.float64 or not anchors.flags.c_contiguous):
+        anchors = np.ascontiguousarray(anchors, dtype=np.float64)
+    if (ends.dtype != np.float64 or not ends.flags.c_contiguous):
+        ends = np.ascontiguousarray(ends, dtype=np.float64)
+    if (skip.dtype != np.uint8 or not skip.flags.c_contiguous):
+        skip = np.ascontiguousarray(skip, dtype=np.uint8)
+    if (gap_delete_start.dtype != np.int64
+            or not gap_delete_start.flags.c_contiguous):
+        gap_delete_start = np.ascontiguousarray(
+            gap_delete_start, dtype=np.int64)
+    if (gap_delete_len.dtype != np.int64
+            or not gap_delete_len.flags.c_contiguous):
+        gap_delete_len = np.ascontiguousarray(
+            gap_delete_len, dtype=np.int64)
+    m = int(anchors.size)
+    ng = int(gap_delete_start.size)
+    if int(ends.size) != m or int(skip.size) != m:
+        raise ValueError("anchors/ends/skip must have equal length")
+    if int(gap_delete_len.size) != ng:
+        raise ValueError("gap_delete_start/gap_delete_len must have equal length")
+    T = int(T)
+    if T <= 0:
+        raise ValueError("T must be positive")
+    q = np.empty(T, dtype=np.float32)
+    cap = m + ng
+    fade_n0 = np.empty(cap, dtype=np.int64)
+    fade_f = np.empty(cap, dtype=np.int64)
+    fade_delta = np.empty(cap, dtype=np.float32)
+    fade_next = np.empty(cap, dtype=np.float32)
+    fade_count = _c_int64(0)
+    rc = lib.build_delete_mapping_f32(
+        int(N), T, m, ng, int(bool(fade_enabled)),
+        _ptr(anchors, _c_double), _ptr(ends, _c_double),
+        _ptr(skip, ctypes.c_uint8),
+        _ptr(gap_delete_start, _c_int64), _ptr(gap_delete_len, _c_int64),
+        _ptr(q, ctypes.c_float),
+        _ptr(fade_n0, _c_int64), _ptr(fade_f, _c_int64),
+        _ptr(fade_delta, ctypes.c_float), _ptr(fade_next, ctypes.c_float),
+        ctypes.byref(fade_count),
+    )
+    if rc != 0:
+        raise RuntimeError(
+            "native delete mapping kernel returned %d" % int(rc))
+    with _COUNTERS_LOCK:
+        _COUNTERS["native_delete_mapping_calls"] += 1
+    nc = int(fade_count.value)
+    fades = (fade_n0[:nc], fade_f[:nc], fade_delta[:nc], fade_next[:nc])
+    return q, fades
+
+
 def get_insert_accelerator():
     """返回原生 insert 循环（仅 DLL 可用且未禁用时），否则 None。"""
     lib = _load()
@@ -208,10 +284,28 @@ def get_delete_accelerator():
     return _bound
 
 
+def get_delete_mapping_accelerator():
+    """返回原生 delete ``q``/fade 构造回调（仅 DLL 可用且未禁用时）。"""
+    if os.environ.get("NOODLE_DISABLE_NATIVE_MAPPING", "").strip().lower() in (
+            "1", "true", "yes", "on"):
+        return None
+    lib = _load()
+    if lib is None:
+        return None
+    global _LIB
+    _LIB = lib
+
+    def _bound(*args, **kwargs):
+        return _delete_mapping_accel(*args, **kwargs)
+
+    return _bound
+
+
 def reset_counters():
     with _COUNTERS_LOCK:
         _COUNTERS["native_insert_calls"] = 0
         _COUNTERS["native_delete_calls"] = 0
+        _COUNTERS["native_delete_mapping_calls"] = 0
 
 
 def get_counters():
