@@ -1842,6 +1842,9 @@ def _process_wav_chunked(data, fs_int, input_fs, n_input, up,
     return info
 
 
+MAX_CHUNK_PROCESSES = 5
+
+
 def _chunk_process_count():
     raw = os.environ.get("NOODLE_CHUNK_PROCESSES", "1")
     try:
@@ -1850,7 +1853,12 @@ def _chunk_process_count():
         return 1
     if n <= 1:
         return 1
-    return min(3, n)
+    return min(MAX_CHUNK_PROCESSES, n)
+
+
+def _chunk_inner_worker_count(process_count):
+    """每个 chunk worker 的 V20 带内线程默认值，随进程数收紧。"""
+    return max(2, min(4, (os.cpu_count() or 8) // int(process_count)))
 
 
 def _chunk_worker_command(job_path):
@@ -1984,13 +1992,13 @@ def _stop_worker_processes(procs):
 
 def _render_chunks_in_processes(data, fs_int, ratio, pitch_semitones, spans,
                                 output_path, process_count, verbose):
-    """把独立外层块交给最多 3 个持久工作进程渲染。
+    """把独立外层块交给最多 MAX_CHUNK_PROCESSES 个持久工作进程渲染。
 
     工作进程只读共享的 input.raw（float32），每块写独立 chunk_XXXX.raw；
     父进程随后按原顺序写 spool 并做重叠区 blending，协议与串行路径一致。
     """
     nch = int(data.shape[1])
-    pcount = max(2, min(3, int(process_count), len(spans)))
+    pcount = max(2, min(MAX_CHUNK_PROCESSES, int(process_count), len(spans)))
     parent = Path(output_path).resolve().parent
     base_dir = parent if parent.exists() else Path(tempfile.gettempdir())
     workdir = Path(tempfile.mkdtemp(prefix=".noodle_chunks_", dir=str(base_dir)))
@@ -2011,7 +2019,7 @@ def _render_chunks_in_processes(data, fs_int, ratio, pitch_semitones, spans,
         for spec in specs:
             buckets[spec["i"] % pcount].append(spec)
         env = os.environ.copy()
-        default_inner = max(2, min(4, (os.cpu_count() or 8) // pcount))
+        default_inner = _chunk_inner_worker_count(pcount)
         env.setdefault("V20_WORKERS", str(default_inner))
         inner_workers = int(env["V20_WORKERS"])
         env["NOODLE_STRETCHER_HIDDEN_CHILD"] = "1"
