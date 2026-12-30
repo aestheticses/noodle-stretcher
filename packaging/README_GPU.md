@@ -2,6 +2,31 @@
 
 `noodle_stretcher_gpu.spec` 是 GPU 版的 PyInstaller onedir 配置：入口 `src/noodle_stretcher/cli.py`，包含 torch/CUDA 依赖和独立 GPU 界面。它只用于本机自用，不进入 Release、不上传 Release；仓库和分支仍只有源码。
 
+## 1.5.1（2026-12-31）本地构建
+
+仅 GPU 分支 `perf/gpu-chunk-processes`（`main` 仍为 1.5.0）。本版默认长文件自动多进程（`B=ceil(N/8)`、`P=ceil(N/B)`、`W=min(4,ceil(9/P))`），并把 AOT 原生内核打入 exe。
+
+- 构建目录：`_work\gpu_v151_build_20261231\dist\音乐拉面师傅_GPU\`
+- 本地自用副本：`F:\DSH\publish\noodle-stretcher_GPU_v1.5.1_20261231\音乐拉面师傅_GPU\`
+- 共 **2,557 文件 / 4,607,612,312 B（约 4,393.9 MiB）**；exe **39,616,255 B**，SHA256
+  `cf8868d2dbdae8b63e49063caeb2d5c088552b34c3700695d6d0ea506a232805`
+- 包含 `_internal/noodle_stretcher/gpu/planner_kernel.dll`：**226,304 B**，SHA256
+  `816d5ee4021ab9e551f6ff0ac71433c49edfd034e0669cbc226e826ee8c9116e`，ABI 3。
+- 构建命令与下面相同，仅把 `$build` 换成 `F:\DSH\default-workspace\_work\gpu_v151_build_20261231`。
+- **未签名、未做 Release、未上传 exe**；发布目录仅是本机副本。
+
+### 1.5.1 冻结 exe 验证
+
+- `音乐拉面师傅_GPU.exe --version` → `NOODLE STRETCHER GPU CLI 1.5.1`，exit 0。
+- 真实 GUI 启动：窗口标题 `音乐拉面师傅 GPU  v1.5.1 - 音乐拉面师傅 GPU`，`WM_CLOSE` 后 exit 0。
+- 8 块（5 分钟切片，SHA256 `07384d1ae44b18501d447de4cf9a81821f93cde95ed9d9553f9e79e1c09e14c9`）
+  自动并行实测：**不设置** `NOODLE_CHUNK_PROCESSES` / `V20_WORKERS` / `NOODLE_CHUNK_STAGGER_S`，只设 `NOODLE_CHUNK_TRACE_DIR`；`--ratio 0.921 --pitch -1 --output-format flac`。`exit=0`、**56.93 s**；trace 中 `processes_requested=8`、`processes_actual=8`、`inner_workers=2`、`dispatch=dynamic`、`stagger_s=2.0`，8 个 worker、8 个块全部完成，worker 退出码全 0。
+- 输出 12,184,830 帧 PCM24 FLAC，42,766,386 B，SHA256 `ffc367b0ae1f19a0cf457611dc1ea42dc2b0a03e36aa005b905cb299ce679efa`。
+- 冻结 worker trace 汇总：`native_delete_calls=696`、`native_delete_mapping_calls=696`、`gpu_render_calls=696`、`gpu_cleanup_calls=1392`，render/cleanup fallback 均为 0，确认冻结 exe 实际使用 AOT 原生规划与 delete 映射内核（每进程 2 线程）。
+- 全量测试 **148 项：141 通过、6 项既有失败、1 跳过**；既有失败为 5 项 `test_ui_v1_integration` + 1 项 `test_v21_tiled`，与改前基线相同。日志 `logs\gpu_v151_tests_20261231.log`。
+
+> 以下 2026-12-30 的修复版与实验版记录保留为历史：当时的冻结 exe 不含原生 DLL 与 trace 代码。
+
 2026-12-30 修复：`_apply_fades_cuda` 对尾部 `n0 >= T` 的零长度 fade 记录，其 `start` 会等于 `total`；原实现仍用 `cs_prev[starts]` 索引，触发 CUDA `index out of bounds` / device-side assert。现把 `starts` 夹到 `total - 1`，并新增回归测试 `test_render_channels_skips_tail_fade_starting_at_output_end`。
 
 ## 构建
@@ -30,10 +55,10 @@ Set-Location $wt
 
 ## 冻结入口
 
-- 无参数 / 双击：启动 `ui.studio_gpu` 的 GPU 界面（标题“音乐拉面师傅 GPU  v1.5.0”）。
+- 无参数 / 双击：启动 `ui.studio_gpu` 的 GPU 界面（1.5.1 标题“音乐拉面师傅 GPU  v1.5.1”）。
 - 界面启动子进程时，冻结 exe 走内部标志 `--gpu-backend`，再由 `core.v1` 进入 GPU 核心；子进程带 `NOODLE_STRETCHER_HIDDEN_CHILD=1`，隐藏自己独占的控制台。`--gpu-backend` 不在公开帮助里。
-- 带参数：走 `cli_gpu.py`，固定 GPU + V2-frac + veryslow；`--version` 输出 `NOODLE STRETCHER GPU CLI 1.5.0`；`--device cpu`、`--profile fast`、`--stereo-mode v1` 返回参数错误。
-- 本 spec 产出的 2026-12-30 冻结 exe 未包含 AOT 原生规划器/DLL（该 exe 未重打）；源码分支现已恢复并扩展原生 insert/delete 规划器，并新增 ABI 3 的 delete 映射构造内核，DLL 被 `.gitignore` 忽略。torch 的 CUDA 运行库来自主 `.venv` 的 torch 包，PyInstaller 打包进 `_internal`。
+- 带参数：走 `cli_gpu.py`，固定 GPU + V2-frac + veryslow；1.5.1 的 `--version` 输出 `NOODLE STRETCHER GPU CLI 1.5.1`；`--device cpu`、`--profile fast`、`--stereo-mode v1` 返回参数错误。
+- 2026-12-30 的冻结 exe 未包含 AOT 原生规划器/DLL（历史记录）；1.5.1 起 spec 已加入 DLL，冻结 exe 验证见上。DLL 本身被 `.gitignore` 忽略，不随源码提交。torch 的 CUDA 运行库来自主 `.venv` 的 torch 包，PyInstaller 打包进 `_internal`。
 
 ## 验证结果（2026-12-30 修复版）
 

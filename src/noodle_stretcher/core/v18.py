@@ -1842,32 +1842,57 @@ def _process_wav_chunked(data, fs_int, input_fs, n_input, up,
     return info
 
 
-MAX_CHUNK_PROCESSES = 12
+MAX_CHUNK_PROCESSES = 8
 
 
-def _chunk_process_count():
-    raw = os.environ.get("NOODLE_CHUNK_PROCESSES", "1")
+def _chunk_process_count(num_chunks=None):
+    """chunk 进程数。
+
+    仅当 GPU veryslow 入口设置了 NOODLE_STRETCHER_GPU_CHUNK_AUTO=1 时，
+    未显式设置 NOODLE_CHUNK_PROCESSES 才按外层块数自动推导，沿用
+    "先除法、再向上取整"的思路：
+
+        B = ceil(N / 8)      批次数（8 为并发进程上限）
+        P = ceil(N / B)      进程数（把 N 块尽量均衡地分到 B 批）
+
+    例如 N=1 → 1、N=2 → 2、N=9 → 5（5+4）、N=23 → 8（8+8+7）。
+    显式设置且非空白时以环境变量为准（仍封顶 MAX_CHUNK_PROCESSES），
+    供调试/基准使用；空串、非法值回退到自动值。
+    """
+    auto = 1
+    auto_enabled = (os.environ.get("NOODLE_STRETCHER_GPU_CHUNK_AUTO", "")
+                    .strip().lower() in ("1", "true", "yes", "on"))
+    if num_chunks is not None and auto_enabled:
+        n_chunks = max(1, int(num_chunks))
+        if n_chunks > 1:
+            batches = (n_chunks + MAX_CHUNK_PROCESSES - 1) // MAX_CHUNK_PROCESSES
+            auto = min(MAX_CHUNK_PROCESSES,
+                       (n_chunks + batches - 1) // batches)
+    raw = os.environ.get("NOODLE_CHUNK_PROCESSES")
+    if raw is None or not str(raw).strip():
+        return auto
     try:
-        n = int(raw)
+        n = int(str(raw).strip())
     except (TypeError, ValueError):
-        return 1
+        return auto
     if n <= 1:
         return 1
     return min(MAX_CHUNK_PROCESSES, n)
 
 
 def _chunk_inner_worker_count(process_count):
-    """每个 chunk worker 的 V20 带内线程默认值，随进程数收紧。"""
-    return max(2, min(4, (os.cpu_count() or 8) // int(process_count)))
+    """每个 chunk worker 的 V20 带内线程默认值：min(4, ceil(9 / P))。"""
+    p = max(1, int(process_count))
+    return max(1, min(4, (9 + p - 1) // p))
 
 
 def _chunk_start_stagger_seconds():
-    """相邻 chunk worker 的启动间隔（秒）；NOODLE_CHUNK_STAGGER_S，默认 0。"""
-    raw = os.environ.get("NOODLE_CHUNK_STAGGER_S", "0")
+    """相邻 chunk worker 的启动间隔（秒）；NOODLE_CHUNK_STAGGER_S，默认 2。"""
+    raw = os.environ.get("NOODLE_CHUNK_STAGGER_S", "2")
     try:
         n = float(raw)
     except (TypeError, ValueError):
-        return 0.0
+        return 2.0
     return max(0.0, n)
 
 
@@ -2218,7 +2243,7 @@ def _process_wav_chunked_stream(data, fs_int, input_fs, n_input, up,
     os.close(fd)
     spool = None
     row_bytes = nch * storage_dtype.itemsize
-    proc_workers = _chunk_process_count()
+    proc_workers = _chunk_process_count(len(spans))
     chunk_workdir = None
     actual_proc_count = 1
     inner_workers = None

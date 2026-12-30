@@ -110,7 +110,7 @@ from ..export.audio import OUTPUT_FORMAT_SPECS, opus_input_rate_allowed
 
 APP_NAME_CN = "音乐拉面师傅"
 APP_NAME_EN = "NOODLE STRETCHER"
-APP_VERSION = "v1.5.0"
+APP_VERSION = "v1.5.1"
 SUPPORTED_EXT = {".wav", ".mp3", ".ogg", ".opus", ".flac", ".m4a"}
 
 # ---------------------------------------------------------------------------

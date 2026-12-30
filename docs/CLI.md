@@ -1,8 +1,8 @@
 # GPU 版命令行用法
 
-> 当前版本 **v1.5.0 GPU 源码版**。`--version` 输出 `NOODLE STRETCHER GPU CLI 1.5.0`。
+> 当前版本 **v1.5.1 GPU 源码版**。`--version` 输出 `NOODLE STRETCHER GPU CLI 1.5.1`。
 >
-> 本分支只有源码：不打包 exe，不上传 Release。CPU 版命令行与发布包在 `main` 分支。
+> 本分支仓库只提交源码：exe 仅在本地构建自用，不提交到仓库，也不上传 Release。CPU 版命令行与发布包在 `main` 分支（仍为 1.5.0）。
 
 GPU 版公开入口只有一个算法组合：**CUDA + V2-frac + veryslow（质量优先）**。它沿用 CPU 版的共享时间映射规则（`per_band_left_fractional_plan_shared_by_right`），不提供 CPU 档位、快速档和旧 V1/V2/V3 路径。
 
@@ -45,7 +45,7 @@ usage: 音乐拉面师傅 GPU 版 [-h] [--ratio RATIO] [--pitch PITCH]
 | `--profile` | 只接受 `veryslow`；`standard` / `meticulous` 仅作兼容别名并归一为 `veryslow`。 |
 | `--device` | 只接受 `gpu`，默认就是 `gpu`。 |
 | `--stereo-mode` | 只接受 `v2frac`，默认就是 `v2frac`。 |
-| `--version` | 显示 GPU 版版本并退出（当前 `1.5.0`）。 |
+| `--version` | 显示 GPU 版版本并退出（当前 `1.5.1`）。 |
 | `-h, --help` | 显示帮助。 |
 
 命令行不会自动推导输出文件名，`output` 必须显式给出。参数错误返回 2；处理失败返回非 0。处理进度写到标准错误。
@@ -67,5 +67,6 @@ usage: 音乐拉面师傅 GPU 版 [-h] [--ratio RATIO] [--pitch PITCH]
 
 ## 诊断环境变量（可选，默认关闭）
 
-- `NOODLE_CHUNK_TRACE_DIR`：仅源码运行的多进程块级流水线使用。**默认不设置**：不创建 trace 目录、文件或日志。设为目录路径后，父进程写 `parent_trace.jsonl`、每个 worker 写 `worker_trace_<pid>.jsonl`，记录 worker 启动、块领取/完成、GPU/规划器计数、合并/峰值扫描/编码阶段时间；不改变计划、计算或输出。每次运行请给一个全新的空目录，避免与旧轮次混合。冻结 exe 未重打，不包含这份 trace 代码。
-- 相关多进程开关：`NOODLE_CHUNK_PROCESSES`（默认 1/关闭，上限 12）、`V20_WORKERS`、`NOODLE_CHUNK_STAGGER_S`、`NOODLE_CHUNK_DISPATCH`（默认 dynamic，`static` 回退轮询）；仅 `device=gpu` + `veryslow` 的 float32 流式路径生效。
+- `NOODLE_CHUNK_TRACE_DIR`：多进程块级流水线使用（源码与 1.5.1 冻结 exe 均有效）。**默认不设置**：不创建 trace 目录、文件或日志。设为目录路径后，父进程写 `parent_trace.jsonl`、每个 worker 写 `worker_trace_<pid>.jsonl`，记录 worker 启动、块领取/完成、`render_done` 耗时与帧数、`worker_exit` 的 GPU/规划器计数、合并/峰值扫描/编码阶段时间；不改变计划、计算或输出。每次运行请给一个全新的空目录，避免与旧轮次混合。
+- 多进程默认自动开启（仅 `device=gpu` + `veryslow` 的 float32 流式路径；只有 1 个外层块时自动为单进程）：块数 `N=ceil(总时间/40秒)`，批次数 `B=ceil(N/8)`，进程数 `P=ceil(N/B)`，内部 worker 数 `W=min(4,ceil(9/P))`。例如 1 块 `1×4`、2 块 `2×4`、9 块两批 `5+4` 即 `5×2`、23 块三批 `8+8+7` 即 `8×2`。
+- 可显式覆盖：`NOODLE_CHUNK_PROCESSES`（未设置/空白自动；设为 `1` 关闭；显式值封顶 8）、`V20_WORKERS`、`NOODLE_CHUNK_STAGGER_S`（默认 2 秒）、`NOODLE_CHUNK_DISPATCH`（默认 dynamic，`static` 回退轮询）。

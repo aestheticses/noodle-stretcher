@@ -13,8 +13,8 @@ from .studio import tr
 class GpuStudioWindow(StretchStudioWindow):
     EDITION_NAME_CN = "音乐拉面师傅 GPU"
     EDITION_NAME_EN = "NOODLE STRETCHER GPU"
-    EDITION_VERSION = "v1.5.0"
-    EDITION_BADGE = "v1.5.0 GPU"
+    EDITION_VERSION = "v1.5.1"
+    EDITION_BADGE = "v1.5.1 GPU"
     EDITION_LOCAL_ZH = "●  本地 GPU 处理"
     EDITION_LOCAL_EN = "●  Local GPU processing"
     QUALITY_LABEL_ZH = "GPU 质量"

@@ -8,7 +8,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "noodle-stretcher"
-version = "1.5.0"
+version = "1.5.1"
 description = "音乐拉面师傅 GPU 版 — V2-frac 时间伸缩、CUDA 后端与独立桌面界面（源码）"
 readme = "README.md"
 requires-python = ">=3.10"

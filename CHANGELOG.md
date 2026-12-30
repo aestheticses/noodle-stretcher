@@ -1,5 +1,41 @@
 # Changelog
 
+## 1.5.1 — 2026-12-31
+
+仅 GPU 分支 `perf/gpu-chunk-processes`；`main` 仍为 1.5.0。
+
+### 长文件多进程改为默认自动
+- 长文件 GPU veryslow（float32 流式）路径不再要求手动设置 `NOODLE_CHUNK_PROCESSES`，
+  按外层约 40 秒的块数 `N` 自动推导并行形状（沿用“先除法、再向上取整”的思路）：
+
+  ```text
+  B = ceil(N / 8)          # 最少批次数，8 = 并发进程上限
+  P = ceil(N / B)          # 进程数 = 最大批大小（各批均衡）
+  W = min(4, ceil(9 / P))  # 每进程内部 worker 数，上限 4
+  ```
+
+  例：1 块 `1×4`、2 块 `2×4`、9 块两批 `5+4` 即 `5×2`、23 块三批 `8+8+7` 即 `8×2`。
+- 并发进程上限由 12 降为 **8**；`W` 不再依赖 CPU 逻辑核数，`ceil(9/P)` 的结果封顶 4。
+- 调度保持 **dynamic 领块 + 相邻 worker 错开 2 秒**：`NOODLE_CHUNK_STAGGER_S` 默认值
+  由 0 改为 **2**；`NOODLE_CHUNK_DISPATCH` 默认仍为 dynamic。
+- 显式控制仍保留：`NOODLE_CHUNK_PROCESSES` 未设置/空白自动、设为 `1` 关闭、显式值封顶 8；
+  `V20_WORKERS` 可覆盖内部线程数。
+- CPU、fast、float16 与只有 1 个外层块的短文件仍走单进程；非 GPU-veryslow 路径强制
+  `NOODLE_CHUNK_PROCESSES=1`（结束后恢复原环境），避免自动默认误启只支持 GPU 的 worker。
+- 新增自动公式单测（1～30 块进程数、`W` 与无块数回退单进程）；更新环境变量覆盖、
+  上下限与 CPU/fast 禁用测试。
+- 全量测试 **148 项：141 通过、6 项既有失败、1 跳过**（既有失败为 5 项
+  `test_ui_v1_integration` 与 1 项 `test_v21_tiled`，与改前基线相同）。
+
+### 打包与版本
+- 版本号统一 **1.5.1**：`noodle_stretcher.__version__`、`pyproject.toml`、GUI 标题
+  （`v1.5.1`）、`v1.5.1 GPU` 标记与 CLI `--version`（`NOODLE STRETCHER GPU CLI 1.5.1`）。
+- `packaging/noodle_stretcher_gpu.spec` 加入 `gpu/planner_kernel.dll`（不入库的构建产物），
+  使冻结 exe 在 `_internal/noodle_stretcher/gpu/` 下携带 ABI 3 原生内核；1.5.1 本地 exe
+  另行构建，不提交进仓库、不发布 Release。
+- README、`docs/CLI.md`、`docs/GPU_BACKEND.md`、`packaging/README_GPU.md` 更新 1.5.1
+  版本、默认公式与构建校验说明；历史 1.5.0 记录保留。
+
 ## 1.5.0 — 2026-12-28
 
 ### 立体声相位（本次更新重点）

@@ -1,4 +1,4 @@
-"""GUI 语言切换：单语界面、中文/ENGLISH 小方块与 v1.5.0 版本号。"""
+"""GUI 语言切换：单语界面、中文/ENGLISH 小方块与 v1.5.1 版本号。"""
 from __future__ import annotations
 
 import os
@@ -63,10 +63,10 @@ class UiLanguageTest(unittest.TestCase):
     def test_chinese_default_and_english_switch(self):
         w = StretchStudioWindow()
         try:
-            self.assertEqual(studio.APP_VERSION, "v1.5.0")
+            self.assertEqual(studio.APP_VERSION, "v1.5.1")
             self.assertTrue(w.lang_zh.isChecked())
             self.assertFalse(w.lang_en.isChecked())
-            self.assertEqual(w.windowTitle(), "音乐拉面师傅  v1.5.0")
+            self.assertEqual(w.windowTitle(), "音乐拉面师傅  v1.5.1")
             self.assertEqual(w.local_label.text(), "●  本地处理")
             self.assertEqual([w.quality_combo.itemData(i) for i in range(2)],
                              ["standard", "fast"])
@@ -85,7 +85,7 @@ class UiLanguageTest(unittest.TestCase):
             self.assertEqual(studio.ui_language(), "en")
             self.assertFalse(w.lang_zh.isChecked())
             self.assertTrue(w.lang_en.isChecked())
-            self.assertEqual(w.windowTitle(), "NOODLE STRETCHER  v1.5.0")
+            self.assertEqual(w.windowTitle(), "NOODLE STRETCHER  v1.5.1")
             self.assertEqual(w.local_label.text(), "●  Local processing")
             self.assertEqual([w.quality_combo.itemText(i) for i in range(2)],
                              ["Standard", "Fast"])
@@ -126,7 +126,7 @@ class UiLanguageTest(unittest.TestCase):
             self.assertEqual(studio.ui_language(), "zh")
             self.assertTrue(w.lang_zh.isChecked())
             self.assertFalse(w.lang_en.isChecked())
-            self.assertEqual(w.windowTitle(), "音乐拉面师傅  v1.5.0")
+            self.assertEqual(w.windowTitle(), "音乐拉面师傅  v1.5.1")
             self.assertEqual(w.count_pill.text(), "1 个文件")
             self.assertIn("双声道", w._rows[0].meta_label.text())
             self.assertIn("已添加 1 个文件", w.status_label._full)
@@ -140,7 +140,7 @@ class UiLanguageTest(unittest.TestCase):
         try:
             self.assertFalse(w.lang_zh.isChecked())
             self.assertTrue(w.lang_en.isChecked())
-            self.assertEqual(w.windowTitle(), "NOODLE STRETCHER  v1.5.0")
+            self.assertEqual(w.windowTitle(), "NOODLE STRETCHER  v1.5.1")
             self.assertEqual(w.local_label.text(), "●  Local processing")
             self.assertEqual(w.status_label._full, "Ready  ·  Add audio to begin")
             self.assertEqual([w.quality_combo.itemText(i) for i in range(2)],
@@ -148,7 +148,7 @@ class UiLanguageTest(unittest.TestCase):
             w.start_processing()
             self.assertEqual(w.status_label._full, "Please add audio files first")
             w.lang_zh.click()
-            self.assertEqual(w.windowTitle(), "音乐拉面师傅  v1.5.0")
+            self.assertEqual(w.windowTitle(), "音乐拉面师傅  v1.5.1")
             self.assertEqual(w.status_label._full, "请先添加音频文件")
         finally:
             w.close()

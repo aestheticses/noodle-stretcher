@@ -1,6 +1,6 @@
 # 音乐拉面师傅 GPU 加速分支
 
-状态：独立 GPU 源码分支 `feat/gpu-backend`。公开 GUI 与 CLI 固定使用 CUDA + V2-frac + `veryslow`；只提供源码，不打包 exe，不上传 Release。
+状态：独立 GPU 分支 `perf/gpu-chunk-processes`，当前版本 **1.5.1**（`main` 仍为 1.5.0）。公开 GUI 与 CLI 固定使用 CUDA + V2-frac + `veryslow`；仓库只提交源码，exe 仅在本地构建自用，不提交到仓库、不上传 Release。
 
 ## 范围
 
@@ -8,6 +8,25 @@
 - GPU 路径的 AOT 原生事件规划器已恢复并扩展到 delete，且增加 delete 映射构造内核：C 内核覆盖 `T>N` 的 insert 与 `T<N` 的 delete 规划循环，以及 delete 的 `q`/fade 构造（ABI 3），通过 ctypes 调用（调用期间释放 GIL），编译期做，不是运行时 JIT。
 - CPU 宿主/参考代码继续保留：左声道浮点零交叉、周期、事件计划外围逻辑、静音 gap、分带、外围重采样、共享大区累加、RMS、后 EQ 和文件写出仍在 CPU 上完成；GPU 运行需要这些代码。CPU 默认路径仍是纯 Python 规划与映射实现。
 - 公开入口不提供 CPU、`fast`、`ultrafast` 或旧 `--stereo-mode v1/v2/v3`；这些参数会直接报错，不会静默回退 CPU。
+
+## 1.5.1 默认长文件多进程（GPU veryslow）
+
+外层约 40 秒的块数 `N=ceil(总时间/40秒)` 自动决定并行形状，保留 dynamic 领块与
+相邻 worker 错开 2 秒启动；父进程仍按原顺序合并重叠区，不改变分块边界或输出格式。
+
+```text
+B = ceil(N / 8)          # 最少批次数，8 = 并发进程上限
+P = ceil(N / B)          # 进程数 = 最大批大小（各批均衡）
+W = min(4, ceil(9 / P))  # 每进程内部 worker 数，上限 4
+```
+
+- `N=1 → 1×4`，`N=2 → 2×4`，`N=9 → 5+4`（`5×2`），`N=23 → 8+8+7`（`8×2`）。
+- 未设置 `NOODLE_CHUNK_PROCESSES` 时自动；显式设置（含 `1` 关闭、上限 8）仍可覆盖。
+  `V20_WORKERS` 可覆盖内部线程数；`NOODLE_CHUNK_STAGGER_S` 默认 2 秒（设为 0 恢复同时启动）。
+- 仅 `device=gpu` + `veryslow` 的 float32 流式路径启用；CPU、fast、float16 与只有 1 个
+  外层块的短文件保持单进程。
+- 1.5.1 本地 exe 把 `planner_kernel.dll`（ABI 3）打进 `_internal/noodle_stretcher/gpu/`，
+  冻结运行时可用原生 insert/delete 规划与 delete 映射构造，不再回退 Python。
 
 ## 运行
 
@@ -24,8 +43,8 @@ $env:PYTHONPATH = "$PWD\src"
   --ratio 1.2 --pitch 0 --output-format flac
 ```
 
-- 无参数启动独立 GPU 界面（`ui/studio_gpu.py`）：标题“音乐拉面师傅 GPU”，版本标记 `v1.5.0 GPU`，质量固定“质量优先”，输出名带 `_GPU_`。
-- 带参数进入 `cli_gpu.py`：固定 `device="gpu"`、`stereo_mode="v2frac"`、`profile="veryslow"`；`--version` 输出 `NOODLE STRETCHER GPU CLI 1.5.0`。
+- 无参数启动独立 GPU 界面（`ui/studio_gpu.py`）：标题“音乐拉面师傅 GPU”，版本标记 `v1.5.1 GPU`，质量固定“质量优先”，输出名带 `_GPU_`。
+- 带参数进入 `cli_gpu.py`：固定 `device="gpu"`、`stereo_mode="v2frac"`、`profile="veryslow"`；`--version` 输出 `NOODLE STRETCHER GPU CLI 1.5.1`。
 - `--device gpu`、`--stereo-mode v2frac`、`--profile veryslow` 可写，但可选值固定；`--device cpu`、`--profile fast/ultrafast`、`--stereo-mode v1|v2|v3`、`--backend-v1` 返回参数错误。
 - 输入：WAV / FLAC / MP3 / OGG / OPUS（M4A 用桌面界面）；输出：FLAC / Opus / AAC。
 
@@ -117,7 +136,7 @@ GPU 不是 CPU 的逐位相同实现：sinc 的 f32 归约顺序、cuFFT 与 poc
 
 ### 2026-12-31 深夜：可选块级 trace 与 8×2 映射 A/B（未通过）
 
-**可选 trace**：新增 `src/noodle_stretcher/core/chunk_trace.py` 与 `NOODLE_CHUNK_TRACE_DIR`（默认关闭；未设置/空白时 `open_trace`/`open_worker_trace` 返回 `None`，不创建目录、文件、日志）。开启后父进程写 `parent_trace.jsonl`，每个 worker 写 `worker_trace_<实际pid>.jsonl`，事件含 `render_plan`、`worker_spawn`、`chunk_claim`/`chunk_assigned`、`render_start`/`render_done`（`render_s`、`write_s`、`frames`、`planner_counters`、`gpu_counters`）、`worker_exit` 及父进程合并/峰值扫描/编码跨度。job JSON 增加 `worker_index`，汇总脚本按编号对齐（Windows venv 启动器 PID 不等于真实 worker PID）。trace 仅写 JSONL，不参与计算；开启时每次运行应使用全新的空目录。提交 `58508c6`；全量 146 项：139 通过、6 既有失败、1 跳过。
+**可选 trace**：新增 `src/noodle_stretcher/core/chunk_trace.py` 与 `NOODLE_CHUNK_TRACE_DIR`（默认关闭；未设置/空白时 `open_trace`/`open_worker_trace` 返回 `None`，不创建目录、文件、日志）。开启后父进程写 `parent_trace.jsonl`，每个 worker 写 `worker_trace_<实际pid>.jsonl`，事件含 `render_plan`、`worker_start`、`chunk_claim`/`chunk_assigned`、`render_start`/`render_done`（`render_s`、`write_s`、`frames`）、`worker_exit`（`planner_counters`、`gpu_counters`）及父进程合并/峰值扫描/编码跨度。job JSON 增加 `worker_index`，汇总脚本按编号对齐（Windows venv 启动器 PID 不等于真实 worker PID）。trace 仅写 JSONL，不参与计算；开启时每次运行应使用全新的空目录。提交 `58508c6`；全量 146 项：139 通过、6 既有失败、1 跳过。
 
 **8×2 主试验**：同一 890 s 切片、23 块、`NOODLE_CHUNK_PROCESSES=8`、`V20_WORKERS=2`、stagger 2、dynamic、`veryslow`、R=0.921、pitch=-1；两侧事件规划都走原生，仅用 `NOODLE_DISABLE_NATIVE_MAPPING=1` 切换映射。预热 1 轮不计，按 `py→nat`、`nat→py`、`py→nat` 计划三对；第 3 对第一轮中途按用户指示停止，不计。
 
@@ -138,5 +157,5 @@ GPU 不是 CPU 的逐位相同实现：sinc 的 f32 归约顺序、cuFFT 与 poc
 - 原生加速覆盖 GPU 路径的事件规划循环与 delete 映射构造；零交叉、静音掩膜、分带、外围合成仍在 CPU。delete `q`/fade 由 C 在 CPU 上构造后上传 GPU，不是 GPU 构造；insert `q` 由 GPU 构造。
 - 映射 A/B 的 40 s 单进程结果（2.07–2.64×）不能外推到多进程；8×2 下已完成两对验证，但方向相反、受共享桌面 GPU/CPU 噪声干扰，**未通过预注册门槛**，无稳定收益证据，也未据此调并行形状。
 - CPU 默认路径仍是纯 Python；没有 CPU 产品入口，也没有 CPU/GPU 切换选项。
-- 没有主观听感盲测；没有打包 exe、没有 Release、没有向远端推送。
+- 没有主观听感盲测；1.5.1 本地 exe 已构建并校验，但不提交进仓库、不上传、不做 Release。
 - 仅在 RTX 4060 Ti 16 GB / Windows 10 x64 上实测；其它 GPU、驱动、系统未验证。

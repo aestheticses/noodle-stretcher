@@ -1,6 +1,26 @@
 # 音乐拉面师傅 · GPU 加速分支
 
-本分支是独立的 GPU 加速分支，只提供源码；不提供 Release，也不打包 exe。
+本分支是独立的 GPU 加速分支，当前版本 **1.5.1**（`main` 仍为 1.5.0）。仓库只提交源码：exe 仅在本地构建自用，不提交进仓库，也不发布 Release。
+
+## 1.5.1：长文件默认自动多进程
+
+长文件的 GPU veryslow 路径不再需要手动设置进程数：按外层约 40 秒的块数 `N`
+自动推导（`roundup(a,b) = ceil(a/b)`）：
+
+```text
+N = roundup(总时间, 40秒)
+B = roundup(N, 8)            # 最少批次数，8 = 并发进程上限
+P = roundup(N, B)            # 进程数 = 最大批大小（各批均衡）
+W = min(4, roundup(9, P))    # 每进程内部 worker 数，上限 4
+```
+
+- `N=1` → `1×4`，`N=2` → `2×4`，`N=9` → 两批 `5+4`、`5×2`，`N=23` → 三批 `8+8+7`、`8×2`。
+- 保留 **dynamic 领块 + 相邻 worker 错开 2 秒**；`NOODLE_CHUNK_PROCESSES`、`V20_WORKERS`、
+  `NOODLE_CHUNK_STAGGER_S` 仍可显式覆盖（调试/基准用）。
+- 仅 `device=gpu` + `veryslow` 的 float32 流式路径生效；CPU、fast、float16 与只有
+  1 个外层块的短文件保持单进程。
+- 1.5.1 本地 exe 已包含 AOT 原生 insert/delete 规划器与 delete 映射内核
+  （`planner_kernel.dll`，ABI 3）；构建说明与校验见 `packaging/README_GPU.md`。
 
 以下为 2026-12-28 移除原生规划器后的历史基线（RTX 4060 Ti 16 GB，`veryslow`，R=1.2，FLAC；3 次中位数，耗时包含 Python / PyTorch / CUDA 启动与导入；倍数按导出音频的实时播放时长计算，括号内按输入时长）：
 
@@ -61,31 +81,35 @@ GPU 路径的 V2-frac 事件规划循环（`T>N` 的 insert 与 `T<N` 的 delete
   其中快档同档一对仅 1.28%、跨档一对 51.25% 不能全归因于映射），不能把上面的
   单进程倍率外推到多进程。
 
-## 长文件块级多进程实验（默认关闭）
+## 长文件块级多进程（1.5.1 默认自动）
 
-长文件的 V2-frac + GPU veryslow 路径可把外层约 40 秒的块分给最多 12 个
+长文件的 V2-frac + GPU veryslow 路径把外层约 40 秒的块分给最多 8 个
 持久工作进程并行渲染，父进程仍按原顺序合并重叠区；不改变分块边界或输出格式。
+未设置 `NOODLE_CHUNK_PROCESSES` 时按上面的 `B=ceil(N/8)`、`P=ceil(N/B)` 自动推导，
+内部 worker 数按 `min(4, ceil(9/P))` 自动推导。
 
 ```powershell
-# 可选：不设置时每进程自动用 max(2, min(4, CPU 逻辑核数 / 进程数)) 个内部线程
-$env:NOODLE_CHUNK_PROCESSES = '12'
+# 默认无需设置：进程数/内部线程数按块数自动推导（见上）
+# 调试时可显式覆盖（仍封顶 8 个进程）：
+$env:NOODLE_CHUNK_PROCESSES = '8'
 $env:V20_WORKERS = '2'
-# 可选：相邻 worker 的启动间隔（秒），默认 0 表示同时启动
+# 可选：相邻 worker 的启动间隔（秒），默认 2
 $env:NOODLE_CHUNK_STAGGER_S = '2'
 # 可选：轻量 chunk 流水线 trace（默认关闭；不设置时不创建目录、文件或日志）
 # 开启时每次运行给一个全新的空目录；每个进程写独立的 JSONL
 $env:NOODLE_CHUNK_TRACE_DIR = 'F:\DSH\default-workspace\_work\proc_bench_20261230\parallel_map_20261231\trace\my_run'
 ```
 
-- 默认不设置或设为 `1` 时与原来的单进程路径相同；大于 12 的值按 12 处理。
+- 未设置时自动推导；设为 `1` 时回到单进程；显式值大于 8 按 8 处理。只有 1 个外层块时
+  自动值为 1，仍走单进程路径。
 - `NOODLE_CHUNK_STAGGER_S` 只影响多进程模式：第 2 个 worker 起，每个在其前一个
-  启动后等待该秒数再启动（默认 0，保持同时启动的旧行为）。
+  启动后等待该秒数再启动（1.5.1 起默认 2 秒；设为 `0` 可同时启动）。
 - `NOODLE_CHUNK_TRACE_DIR` 只用于观测：未设置或为空白时 `open_trace` /
   `open_worker_trace` 返回 `None`，不建目录、文件、日志；开启后父进程写
   `parent_trace.jsonl`，每个 worker 写 `worker_trace_<实际pid>.jsonl`，记录
-  `render_plan`、`worker_spawn`、`chunk_claim` / `chunk_assigned`、`render_start` /
-  `render_done`（含 `render_s`、`write_s`、`frames`、`planner_counters`、
-  `gpu_counters`）、`worker_exit` 与父进程的合并/峰值扫描/编码跨度。job JSON 带
+  `render_plan`、`worker_start`、`chunk_claim` / `chunk_assigned`、`render_start` /
+  `render_done`（含 `render_s`、`write_s`、`frames`）、`worker_exit`（含
+  `planner_counters`、`gpu_counters`）与父进程的合并/峰值扫描/编码跨度。job JSON 带
   `worker_index`，汇总脚本按它对齐，避免 Windows venv 启动器 PID 与真实 worker
   PID 不同。trace 不改变计划、计算或输出；不设置时不产生 trace 写入。
 - 仅 `device=gpu` + `profile=veryslow` 的 float32 流式路径启用。CPU、其他档位、
@@ -99,10 +123,9 @@ $env:NOODLE_CHUNK_TRACE_DIR = 'F:\DSH\default-workspace\_work\proc_bench_2026123
   串行 166.93 s → 3 进程×4 线程 79.98 s（约 2.09×）；系统显存峰值
   1910 → 2722 MiB，进程树内存合计峰值 2.18 → 4.72 GiB。两版输出同为
   14,621,796 帧 PCM24 FLAC，解码最大差 4.77e-7、SNR 121.93 dB。
-- 每 worker 默认线程数为 `max(2, min(4, CPU 逻辑核数 / 进程数))`：16 核时
-  1–4 个进程为 4 线程、5 个进程为 3 线程、6–12 个进程为 2 线程；可用
-  `V20_WORKERS` 显式覆盖。
-- 23 个外层块实测（890 秒真实切片，同机源码运行，本分支上限 12）：3×4 436.56 s、
+- 每 worker 默认线程数为 `min(4, ceil(9 / 进程数))`：1–2 个进程为 4 线程、
+  3–4 个进程为 3 线程、5–8 个进程为 2 线程；可用 `V20_WORKERS` 显式覆盖。
+- 23 个外层块实测（890 秒真实切片，同机源码运行，本分支上限 8）：3×4 436.56 s、
   4×3 192.57 s、5×3 175.55 s、6×2 174.68 s；6×2 与 5×3 只差 0.87 s（0.5%），
   近似打平。8×3 加 `NOODLE_CHUNK_STAGGER_S=2`（相邻 worker 错开 2 s 启动）为
   165.25 s，比 5×3 快 10.3 s（5.9%），CPU 平均 10.67 核、RSS 峰值 11.83 GiB。

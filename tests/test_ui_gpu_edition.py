@@ -74,7 +74,7 @@ class GpuUiEditionTest(unittest.TestCase):
     def test_window_identity_and_quality_choice(self):
         w = GpuStudioWindow()
         try:
-            self.assertEqual(w.windowTitle(), "音乐拉面师傅 GPU  v1.5.0")
+            self.assertEqual(w.windowTitle(), "音乐拉面师傅 GPU  v1.5.1")
             self.assertEqual(w.local_label.text(), "●  本地 GPU 处理")
             self.assertEqual(
                 [w.quality_combo.itemData(i) for i in range(w.quality_combo.count())],
@@ -89,7 +89,7 @@ class GpuUiEditionTest(unittest.TestCase):
                 self.assertIn(word, blob)
             studio.set_ui_language("en")
             w._apply_language()
-            self.assertEqual(w.windowTitle(), "NOODLE STRETCHER GPU  v1.5.0")
+            self.assertEqual(w.windowTitle(), "NOODLE STRETCHER GPU  v1.5.1")
             self.assertEqual(w.local_label.text(), "●  Local GPU processing")
             self.assertEqual(w.quality_combo.itemText(0), "Quality")
         finally:
@@ -166,7 +166,7 @@ class GpuCliTest(unittest.TestCase):
         with redirect_stdout(out), self.assertRaises(SystemExit) as cm:
             cli_gpu.main(["--version"])
         self.assertEqual(cm.exception.code, 0)
-        self.assertIn("NOODLE STRETCHER GPU CLI 1.5.0", out.getvalue())
+        self.assertIn("NOODLE STRETCHER GPU CLI 1.5.1", out.getvalue())
 
     def test_cli_forces_gpu_veryslow_and_rejects_cpu_or_fast(self):
         with mock.patch("noodle_stretcher.core.v2_frac.process_wav") as m:

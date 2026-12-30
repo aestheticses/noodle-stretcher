@@ -245,25 +245,30 @@ class V2FracGpuTest(unittest.TestCase):
 
 class V2FracGpuDisciplineTest(unittest.TestCase):
     def test_chunk_process_env_default_and_cap(self):
-        cases = [(None, 1), ("", 1), ("abc", 1), ("0", 1), ("1", 1),
+        # 未设置/空白/非法时走自动公式（此处置 8 块 → 8）；
+        # 显式设置时以环境变量为准并封顶 8。
+        cases = [(None, 8), ("", 8), ("abc", 8), ("0", 1), ("1", 1),
                  ("2", 2), ("3", 3), ("5", 5), ("6", 6), ("7", 7),
-                 ("8", 8), ("9", 9), ("10", 10), ("12", 12), ("13", 12),
-                 ("16", 12)]
+                 ("8", 8), ("9", 8), ("10", 8), ("12", 8), ("13", 8),
+                 ("16", 8)]
         for raw, expected in cases:
-            with mock.patch.dict(os.environ, {}, clear=False):
+            with mock.patch.dict(
+                    os.environ,
+                    {"NOODLE_STRETCHER_GPU_CHUNK_AUTO": "1"},
+                    clear=False):
                 if raw is None:
                     os.environ.pop("NOODLE_CHUNK_PROCESSES", None)
                 else:
                     os.environ["NOODLE_CHUNK_PROCESSES"] = raw
                 self.assertEqual(
-                    v18._chunk_process_count(), expected, raw)
-        for processes, expected in [(1, 4), (2, 4), (3, 4), (4, 4),
-                                    (5, 3), (6, 2), (7, 2),
-                                    (8, 2), (12, 2)]:
+                    v18._chunk_process_count(8), expected, raw)
+        for processes, expected in [(1, 4), (2, 4), (3, 3), (4, 3),
+                                    (5, 2), (6, 2), (7, 2),
+                                    (8, 2), (9, 1), (12, 1)]:
                 self.assertEqual(
                     v18._chunk_inner_worker_count(processes), expected,
                     processes)
-        for raw, expected in [(None, 0.0), ("", 0.0), ("abc", 0.0),
+        for raw, expected in [(None, 2.0), ("", 2.0), ("abc", 2.0),
                               ("-1", 0.0), ("0", 0.0), ("0.5", 0.5),
                               ("2", 2.0), ("2.5", 2.5)]:
             with mock.patch.dict(os.environ, {}, clear=False):
@@ -294,6 +299,37 @@ class V2FracGpuDisciplineTest(unittest.TestCase):
                     os.environ["NOODLE_CHUNK_DISPATCH"] = raw
                 self.assertEqual(
                     v18._chunk_dispatch_mode(), expected, raw)
+
+    def test_chunk_process_auto_balanced_batches(self):
+        from noodle_stretcher.core import v18
+
+        # 1.5.1 自动公式（未设置 NOODLE_CHUNK_PROCESSES）：
+        # B = ceil(N/8)，P = ceil(N/B)，W = min(4, ceil(9/P))。
+        cases = [(1, 1), (2, 2), (3, 3), (4, 4), (5, 5), (6, 6), (7, 7),
+                 (8, 8), (9, 5), (10, 5), (11, 6), (12, 6), (13, 7),
+                 (14, 7), (15, 8), (16, 8), (17, 6), (18, 6), (19, 7),
+                 (20, 7), (21, 7), (22, 8), (23, 8), (24, 8), (25, 7),
+                 (26, 7), (27, 7), (28, 7), (29, 8), (30, 8)]
+        with mock.patch.dict(
+                os.environ, {"NOODLE_STRETCHER_GPU_CHUNK_AUTO": "1"},
+                clear=False):
+            os.environ.pop("NOODLE_CHUNK_PROCESSES", None)
+            for chunks, expected in cases:
+                self.assertEqual(
+                    v18._chunk_process_count(chunks), expected, chunks)
+                workers = min(4, (9 + expected - 1) // expected)
+                self.assertEqual(
+                    v18._chunk_inner_worker_count(expected), workers,
+                    (chunks, expected))
+            # 无块数信息时保持单进程，不擅自启用多进程。
+            self.assertEqual(v18._chunk_process_count(), 1)
+            self.assertEqual(v18._chunk_process_count(0), 1)
+        # 没有 GPU veryslow 标记时（CPU 直连 v18/v20）保持单进程默认。
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("NOODLE_CHUNK_PROCESSES", None)
+            os.environ.pop("NOODLE_STRETCHER_GPU_CHUNK_AUTO", None)
+            for chunks in (8, 23, 30):
+                self.assertEqual(v18._chunk_process_count(chunks), 1)
 
     def test_chunk_worker_dynamic_claim_skips_already_claimed_chunk(self):
         from noodle_stretcher.gpu import v2frac_gpu
@@ -347,8 +383,47 @@ class V2FracGpuDisciplineTest(unittest.TestCase):
             seen.append(os.environ.get("NOODLE_CHUNK_PROCESSES"))
             return {"chunk_processes": 1}
 
-        with mock.patch.dict(
-                os.environ, {"NOODLE_CHUNK_PROCESSES": "3"}):
+        # 显式设置（3）与未设置（自动默认）两种情况都必须强制单进程，
+        # 并在调用结束后恢复原环境。
+        for raw in ("3", None):
+            with mock.patch.dict(os.environ, {}, clear=False):
+                if raw is None:
+                    os.environ.pop("NOODLE_CHUNK_PROCESSES", None)
+                else:
+                    os.environ["NOODLE_CHUNK_PROCESSES"] = raw
+                with mock.patch.object(
+                        v1, "_input_working_fs", return_value=44100), \
+                        mock.patch.object(
+                            vf, "_frac_core",
+                            lambda *args, **kwargs: nullcontext()), \
+                        mock.patch.object(vf, "_collect_stats", nullcontext), \
+                        mock.patch.object(
+                            v1, "_profile_settings",
+                            return_value=v1._profile_settings("fast")), \
+                        mock.patch.object(
+                            vf.v20, "process_wav", side_effect=fake_process):
+                    info = vf.process_wav(
+                        "in.wav", "out.flac", profile="fast", device="cpu",
+                        verbose=False)
+                self.assertEqual(seen[-1], "1", raw)
+                self.assertEqual(
+                    os.environ.get("NOODLE_CHUNK_PROCESSES"), raw)
+                self.assertEqual(info["device"], "cpu_v2_frac")
+                self.assertFalse(info["gpu_accelerated"])
+        self.assertEqual(seen, ["1", "1"])
+
+    def test_chunk_auto_marker_enabled_only_for_gpu_veryslow(self):
+        from noodle_stretcher.core import v1
+        seen = []
+
+        def fake_process(**kwargs):
+            seen.append((os.environ.get("NOODLE_STRETCHER_GPU_CHUNK_AUTO"),
+                         os.environ.get("NOODLE_CHUNK_PROCESSES")))
+            return {"chunk_processes": 1}
+
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("NOODLE_CHUNK_PROCESSES", None)
+            os.environ.pop("NOODLE_STRETCHER_GPU_CHUNK_AUTO", None)
             with mock.patch.object(
                     v1, "_input_working_fs", return_value=44100), \
                     mock.patch.object(
@@ -356,18 +431,15 @@ class V2FracGpuDisciplineTest(unittest.TestCase):
                         lambda *args, **kwargs: nullcontext()), \
                     mock.patch.object(vf, "_collect_stats", nullcontext), \
                     mock.patch.object(
-                        v1, "_profile_settings",
-                        return_value=v1._profile_settings("fast")), \
-                    mock.patch.object(
                         vf.v20, "process_wav", side_effect=fake_process):
                 info = vf.process_wav(
-                    "in.wav", "out.flac", profile="fast", device="cpu",
+                    "in.wav", "out.flac", profile="veryslow", device="gpu",
                     verbose=False)
-            self.assertEqual(seen, ["1"])
-            self.assertEqual(
-                os.environ.get("NOODLE_CHUNK_PROCESSES"), "3")
-            self.assertEqual(info["device"], "cpu_v2_frac")
-            self.assertFalse(info["gpu_accelerated"])
+            self.assertEqual(seen, [("1", None)])
+            self.assertEqual(info["version"], "V2-frac")
+            self.assertIsNone(os.environ.get("NOODLE_CHUNK_PROCESSES"))
+            self.assertIsNone(
+                os.environ.get("NOODLE_STRETCHER_GPU_CHUNK_AUTO"))
 
     def test_chunk_worker_failure_propagates_and_cleans_workdir(self):
         with tempfile.TemporaryDirectory() as td:

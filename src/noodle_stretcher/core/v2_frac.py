@@ -1746,8 +1746,15 @@ def process_wav(input_path, output_path, ratio=1.2, pitch_semitones=0.0,
     # 块级多进程原型只用于 GPU veryslow；其他组合即使继承了环境变量也不能
     # 误启只支持 GPU 的 worker。
     saved_chunk_env = os.environ.get("NOODLE_CHUNK_PROCESSES")
+    saved_auto_env = os.environ.get("NOODLE_STRETCHER_GPU_CHUNK_AUTO")
     chunk_allowed = device == "gpu" and profile == "veryslow"
-    if not chunk_allowed and saved_chunk_env is not None:
+    # 1.5.1 起进程数在 GPU veryslow 路径默认自动推导；其他组合必须显式
+    # 关闭，避免 CPU / fast 路径意外启用只支持 GPU 的 worker。
+    # 自动推导只在本入口内由该标记开启，直接调用 v18/v20 的 CPU 路径
+    # 不设置标记，仍保持原来的单进程默认。
+    if chunk_allowed:
+        os.environ["NOODLE_STRETCHER_GPU_CHUNK_AUTO"] = "1"
+    else:
         os.environ["NOODLE_CHUNK_PROCESSES"] = "1"
     try:
         with _collect_stats():
@@ -1762,8 +1769,18 @@ def process_wav(input_path, output_path, ratio=1.2, pitch_semitones=0.0,
                 info = v20.process_wav(**call_kw)
             stats = get_stats()
     finally:
-        if not chunk_allowed and saved_chunk_env is not None:
-            os.environ["NOODLE_CHUNK_PROCESSES"] = saved_chunk_env
+        if chunk_allowed:
+            if saved_auto_env is None:
+                os.environ.pop("NOODLE_STRETCHER_GPU_CHUNK_AUTO", None)
+            else:
+                os.environ["NOODLE_STRETCHER_GPU_CHUNK_AUTO"] = saved_auto_env
+        else:
+            if saved_chunk_env is None:
+                os.environ.pop("NOODLE_CHUNK_PROCESSES", None)
+            else:
+                os.environ["NOODLE_CHUNK_PROCESSES"] = saved_chunk_env
+            if saved_auto_env is not None:
+                os.environ["NOODLE_STRETCHER_GPU_CHUNK_AUTO"] = saved_auto_env
     info = dict(info)
     info["version"] = "V2-frac"
     if profile == "ultrafast":
