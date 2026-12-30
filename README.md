@@ -2,11 +2,50 @@
 
 本分支是独立的 GPU 加速分支，只提供源码；不提供 Release，也不打包 exe。
 
-本机实测运行速度（RTX 4060 Ti 16 GB，`veryslow`，R=1.2，FLAC；3 次中位数，耗时包含 Python / PyTorch / CUDA 启动与导入）。倍数按导出音频的实时播放时长计算，括号内是按输入音频时长计算：
+以下为 2026-12-28 移除原生规划器后的历史基线（RTX 4060 Ti 16 GB，`veryslow`，R=1.2，FLAC；3 次中位数，耗时包含 Python / PyTorch / CUDA 启动与导入；倍数按导出音频的实时播放时长计算，括号内按输入时长）：
 
 - 40 s 输入，导出 48 s：约 22.2 s，**2.2 倍**实时播放（1.8 倍）。
 - 10 s 输入，导出 12 s：约 6.8 s，**1.8 倍**实时播放（1.5 倍）。
 - 26.39 s 输入，导出 31.67 s：约 16.7 s，**1.9 倍**实时播放（1.6 倍）。
+
+## AOT 原生 insert/delete 事件规划器（仅 GPU 路径）
+
+GPU 路径的 V2-frac 事件规划循环（`T>N` 的 insert 与 `T<N` 的 delete）
+已改为预编译 C 内核（`planner_kernel.dll`，ABI 2），在 CPU 宿主上通过
+ctypes 调用（调用期间释放 GIL）；不引入 JIT，不需要运行时编译。CPU 默认
+路径仍是纯 Python 参考循环，不加载原生库。
+
+- 内核：`src/noodle_stretcher/gpu/planner_kernel.c`，`planner_abi_version()==2`；
+  保留 `plan_insert_f64`，新增 `plan_delete_f64`；编译使用
+  `-ffp-contract=off -fno-fast-math`。
+- 绑定：`src/noodle_stretcher/gpu/planner_native.py`；DLL 缺失或 ABI 不匹配时
+  返回 `None`，GPU 路径自动走 Python 参考循环。
+- 开关：`NOODLE_DISABLE_NATIVE_PLANNER=1` 强制 Python 参考；`NOODLE_PLANNER_DLL`
+  可指定 DLL 路径。仅 `device="gpu"` 生效。
+- 构建（需要 Zig 0.17.x 的 Python 包）：
+
+  ```powershell
+  .\.venv\Scripts\python.exe tools\build_planner_native.py `
+    --zig-pythonpath <包含 ziglang 包的目录>
+  ```
+
+  产物写入 `src/noodle_stretcher/gpu/planner_kernel.dll`（本机当前 223,744 B，
+  SHA256 `28711ce57849dc311d979347424ce80413fb90fa9f26f564a043d90eec97d134`）。
+  DLL 被 `.gitignore` 忽略，不随源码提交；缺失时自动回退。
+- 元数据：`gpu_planner_backend`（`native_aot_insert_delete_c` 或
+  `python_reference`）、`gpu_planner_native_calls`、
+  `gpu_planner_native_insert_calls`、`gpu_planner_native_delete_calls`、
+  `gpu_planner_native_scope`。
+- 正确性：原生专项 8 项测试通过；全量 137 项为 130 通过、6 项既有失败、
+  1 跳过（失败项与改前基线相同）。40 s 真实音频逐带对拍：delete 87/87、
+  insert 87/87 个频带计划全字段相等，0 不一致。
+- 单进程 40 s A/B（`veryslow`、GPU、独立进程，同一输入）：delete
+  O=0.921/pitch=-1 从 19.04 s 降至 14.76 s（1.29×），insert O=1.2 从
+  20.06 s 降至 9.02 s（2.22×）；两次输出最大样本差 4.77e-7 / 3.58e-7，
+  量级与历史 GPU 重复运行噪声一致。
+- 限制：原生化只覆盖事件规划循环；零交叉、静音掩膜、分带、外围合成以及
+  delete 的源时间映射 `q` 仍在 CPU，其中 `q` 映射是 delete 的下一个热点。
+  8×2 块级多进程下的实测见下方实验节。
 
 ## 长文件块级多进程实验（默认关闭）
 
@@ -52,4 +91,10 @@ $env:NOODLE_CHUNK_STAGGER_S = '2'
   轮询）：8×2 + 错开 2 s 下静态 163.76 s，动态两次 159.51 s / 161.61 s（快
   1.3%–2.6%）；动态两次 CPU 平均约 10.0 核、显存峰值 5092–5331 MiB、RSS 峰值
   11.1–11.2 GiB。
+  2026-12-31 在 8×2 下复测原生 insert/delete 规划器（仅 delete，R=0.921）：
+  两对实测方向不一致，原生分别慢 3.32 s 与 55.26 s；第二对原生 CPU 平均
+  7.41 核（Python 轮 9.96 核），CPU 时间合计反而少 4.4%，与等待/外部占用
+  一致，不能归因于原生内核。worker 已单独验证原生 delete 调用 87 次，四组
+  输出 PCM 最大差均 4.77e-7（SNR 122.5–122.8 dB）。**8×2 下尚无稳定收益
+  证据**，需在受控环境复测。
   见实验归档报告；以上实测均未重新打包 exe。

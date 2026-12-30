@@ -4,9 +4,9 @@
 
 ## 范围
 
-- 本分支只保留 GPU 加速部分：`gpu/v2frac_gpu.py` 以及 V2-frac / v19 / v20 的 GPU 接入。
-- 不包含 CPU 加速实现：AOT 原生 insert 规划器（`planner_native` / `planner_kernel` / Zig 构建脚本）和专用规划快速循环已移除；事件规划走与 CPU 参考相同的纯 Python 循环。
-- CPU 宿主/参考代码继续保留：左声道浮点零交叉、周期、insert/delete 计划、静音 gap、分带、外围重采样、共享大区累加、RMS、后 EQ 和文件写出仍在 CPU 上完成；GPU 运行需要这些代码。
+- 本分支只保留 GPU 加速部分：`gpu/v2frac_gpu.py`、`gpu/planner_kernel.c`、`gpu/planner_native.py` 以及 V2-frac / v19 / v20 的 GPU 接入。
+- GPU 路径的 AOT 原生事件规划器已恢复并扩展到 delete：C 内核覆盖 `T>N` 的 insert 与 `T<N` 的 delete 循环（ABI 2），通过 ctypes 调用，编译期做，不是运行时 JIT。
+- CPU 宿主/参考代码继续保留：左声道浮点零交叉、周期、事件计划外围逻辑、静音 gap、分带、外围重采样、共享大区累加、RMS、后 EQ 和文件写出仍在 CPU 上完成；GPU 运行需要这些代码。CPU 默认路径仍是纯 Python 规划循环。
 - 公开入口不提供 CPU、`fast`、`ultrafast` 或旧 `--stereo-mode v1/v2/v3`；这些参数会直接报错，不会静默回退 CPU。
 
 ## 运行
@@ -33,6 +33,7 @@ $env:PYTHONPATH = "$PWD\src"
 
 **GPU 负责**（仅 `device="gpu"`，延迟导入 torch）：
 
+- 事件规划：`T>N` insert 与 `T<N` delete 的串行累计/选择循环由 AOT C 内核（`planner_kernel.dll`）执行；调用期间释放 GIL。计划统计由 C 返回，`removed` 仍由 Python 用同一批周期求和，保持逐位一致。CPU 侧的零交叉/静音掩膜与分带仍是输入。
 - `veryslow` insert 路径的共享浮点映射 `q`：CPU 用向量化 NumPy 构造分段表，GPU 用 `repeat_interleave + index_copy` 填一份左右共享的 f32 `q`。
 - `q` 与 fade 元数据逐位对齐 CPU 规则；fade 的有效前缀、权重、插值、覆盖在 GPU 上完成，异常重叠保留逐段顺序覆盖语义。
 - 分数延迟 sinc 渲染：GPU 一次构造 `[L, taps]` 的 gather/乘加矩阵，`taps=32`、`phases=16`、Kaiser β=8.6。
@@ -41,11 +42,11 @@ $env:PYTHONPATH = "$PWD\src"
 
 **CPU 宿主负责**：
 
-1. 左声道浮点零交叉、周期、insert/delete 计划与静音 gap；这是左右共享计划的来源。insert/delete 规划均为纯 Python 参考循环。
+1. 左声道浮点零交叉、周期与静音 gap；这是左右共享计划的来源。事件规划循环本身仅在 GPU 路径交给原生内核；CPU 默认路径为纯 Python 参考实现。
 2. 分带、外围重采样、共享大区累加、RMS、后 EQ、文件写出。
-3. delete 的共享浮点源时间映射 `q`（仍是 CPU `_build_mapping`，随后交给 GPU 渲染）。
+3. delete 的共享浮点源时间映射 `q`（仍是 CPU `_build_delete_mapping`，随后交给 GPU 渲染），是 delete 当前剩余的主要热点。
 
-`v19`/`v20` 只增加可选 `cleanup_fn` 透传；不传时调用路径与签名语义保持原样。GPU 运行在元数据中写 `device="gpu_cuda_v2_frac"`、`gpu_accelerated`、`gpu_backend`、渲染/cleanup 调用计数与设备名。
+`v19`/`v20` 只增加可选 `cleanup_fn` 透传；不传时调用路径与签名语义保持原样。GPU 运行在元数据中写 `device="gpu_cuda_v2_frac"`、`gpu_accelerated`、`gpu_backend`、渲染/cleanup 调用计数与设备名，以及 `gpu_planner_backend`、`gpu_planner_native_calls`、`gpu_planner_native_insert_calls`、`gpu_planner_native_delete_calls`、`gpu_planner_native_scope`。DLL 缺失或 ABI 不匹配时自动回退纯 Python；`NOODLE_DISABLE_NATIVE_PLANNER=1` 显式禁用，`NOODLE_PLANNER_DLL` 可指定 DLL 路径。
 
 共享映射不变量保持不变：
 
@@ -67,11 +68,11 @@ GPU 不是 CPU 的逐位相同实现：sinc 的 f32 归约顺序、cuFFT 与 poc
 
 测试范围包括：单带 insert/delete CPU/GPU 对拍、`q`/fade 逐位对拍、fade 边界（NaN、越界、重叠、末尾截断）、cleanup FFT 对拍、端到端帧数/采样率/声道/有限性/事件统计/共享映射、GPU 质量与旧路径拒绝、GPU 界面参数与真实端到端、GPU CLI 的固定档位与参数拒绝、GPU chunk 默认/覆盖。
 
-本轮全量测试：**124 项，117 通过、6 失败、1 跳过**（含冻结子进程入口测试）。6 项失败与未修改 `main` 上已有的逐样本相等断言相同（5 项 `test_ui_v1_integration` + 1 项 `test_v21_tiled`），不是本次改动引入。
+2026-12-31 加入原生双路径规划器后的全量测试：**137 项，130 通过、6 失败、1 跳过**。6 项失败与未修改 `main` 上已有的逐样本相等断言相同（5 项 `test_ui_v1_integration` + 1 项 `test_v21_tiled`），不是本次改动引入；原生专项 8 项全部通过。
 
-## 本轮实测（移除 CPU 加速后的 GPU 版）
+## 2026-12-28 历史基线（移除 CPU 加速后的 GPU 版）
 
-条件：RTX 4060 Ti 16 GB、`veryslow`、R=1.2、pitch=0、FLAC；公开 GPU CLI；每次独立进程，3 次取中位数；耗时包含 Python/PyTorch/CUDA 启动与导入。由于规划循环和 AOT 原生规划器已移除，下面数字比历史上“GPU + CPU 加速”的组合慢，这是本分支当前的真实速度。
+条件：RTX 4060 Ti 16 GB、`veryslow`、R=1.2、pitch=0、FLAC；公开 GPU CLI；每次独立进程，3 次取中位数；耗时包含 Python/PyTorch/CUDA 启动与导入。由于当时的版本移除了规划循环和 AOT 原生规划器，下面数字比历史上“GPU + CPU 加速”的组合慢；这是 2026-12-28 的历史基线，不代表 2026-12-31 恢复原生规划器后的速度。
 
 | 输入 | 导出时长 | 耗时中位 | 按输出时长算实时倍率 | 按输入时长算实时倍率 |
 |---|---:|---:|---:|---:|
@@ -81,10 +82,25 @@ GPU 不是 CPU 的逐位相同实现：sinc 的 f32 归约顺序、cuFFT 与 poc
 
 原始数据：`F:\DSH\default-workspace\stretch_design_notes\V1.5.0_GPU加速_20261228\logs\gpu_only_readme_bench_20261228.json`；输出样例在 `F:\DSH\default-workspace\_work\gpu_edition_check_20261228\bench\`。
 
+## 2026-12-31 原生 insert/delete 规划器 A/B
+
+条件：同一 40 s 切片、`veryslow`、GPU、独立进程；原生与 `NOODLE_DISABLE_NATIVE_PLANNER=1` 各跑一次。逐带计划审计（87 个频带）显示 delete 与 insert 的计划字段全部与 Python 参考相等，0 个不一致。
+
+| 配置 | 时段 | Python | Native | 加速比 | 输出最大样本差 | 输出差 RMS（SNR） |
+|---|---|---:|---:|---:|---:|---:|
+| delete R=0.921, pitch=-1 | 00:09–00:11，GPU 外部占用高 | 38.60 s | 26.42 s | 1.46× | 4.77e-7 | 6.05e-8（123.32 dB） |
+| delete R=0.921, pitch=-1 | 00:16–00:17，占用较低 | 19.04 s | 14.76 s | 1.29× | 4.77e-7 | 6.64e-8（122.52 dB） |
+| insert R=1.2, pitch=0 | 00:09–00:11，GPU 外部占用高 | 22.32 s | 14.84 s | 1.50× | 3.58e-7 | 5.63e-8（124.13 dB） |
+| insert R=1.2, pitch=0 | 00:16–00:17，占用较低 | 20.06 s | 9.02 s | 2.22× | 3.58e-7 | 5.63e-8（124.12 dB） |
+
+输出差来自 GPU sinc/cuFFT/累加路径重复运行的非确定性，与历史同配置两次 GPU 运行的 5.96e-7 同量级；计划数组本身逐位相等。40 s delete 剖面中 `_build_delete_mapping` 为 37.92 线程秒，已与原生事件规划 35.38 线程秒同量级。
+
+8×2 块级多进程（890 s、23 块、动态分派、2 s 错开）复测两对：原生分别慢 3.32 s（第一对，KeyShot 占用不对称）与 55.26 s（第二对，KeyShot 已退出）。第二对原生 CPU 平均 7.41 核（Python 轮 9.96 核）、CPU 时间合计反而少 4.4%，与等待/外部占用一致，不能归因于原生内核；worker 内已单独验证原生 delete 调用 87 次，四组输出 PCM 最大差均 4.77e-7。**8×2 下尚无稳定收益证据**，需在受控环境复测。详见归档报告第 3.3 节和日志 `logs\gpu_nativeplan_*`。
+
 ## 限制
 
 - 公开 GPU 版只支持 `veryslow`；`fast`/`ultrafast` 与旧 stereo 路径不在本版内。
-- delete 规划与 `q` 展开、分带、外围合成仍是 CPU；GPU 利用率不高，主要等待 CPU 侧零交叉/事件规划。
-- 没有 AOT 原生规划器、没有 CPU 专用的规划快速循环、没有 CPU/GPU 切换选项。
+- 原生加速只覆盖 GPU 路径的事件规划循环；零交叉、静音掩膜、分带、外围合成以及 delete 的 `q`/fade 展开仍在 CPU。delete `q` 映射是下一个明确热点。
+- CPU 默认路径仍是纯 Python；没有 CPU 产品入口，也没有 CPU/GPU 切换选项。
 - 没有主观听感盲测；没有打包 exe、没有 Release、没有向远端推送。
 - 仅在 RTX 4060 Ti 16 GB / Windows 10 x64 上实测；其它 GPU、驱动、系统未验证。

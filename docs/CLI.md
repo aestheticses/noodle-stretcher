@@ -60,7 +60,7 @@ usage: 音乐拉面师傅 GPU 版 [-h] [--ratio RATIO] [--pitch PITCH]
 
 - CPU 生成左声道浮点零交叉与周期；每个频带的右声道共享同一份左声道时间映射。
 - GPU 负责 `veryslow` 的 insert 共享映射 `q` 展开、fade 元数据/权重、分数延迟 sinc 渲染与逐带 cleanup FFT（cuFFT）。
-- insert 累计状态机走纯 Python 参考实现；本分支不包含 CPU 侧加速（AOT 原生内核、专用快速循环等已移除）。
-- delete 的规划与 `q` 展开仍在 CPU；GPU 版不提供 `fast` / `ultrafast`。
+- GPU 路径的 insert/delete 事件规划循环由 AOT 原生 C 内核执行（ABI 2，仅 `device="gpu"`；DLL 缺失时自动回退纯 Python）；CPU 默认路径仍是纯 Python，本分支没有 CPU 产品入口或专用 CPU 快速循环。
+- delete 的源时间映射 `q` 与 fade 展开仍在 CPU；GPU 版不提供 `fast` / `ultrafast`。
 - 当前 GPU 插值默认 `chunk=65536`，长文件流式 zstd spool 使用 byte-shuffle。数值验收以解码 PCM 的样本差/SNR 为准，不保证与 CPU 逐位相同。
 - 显存与临时磁盘处理的详细实现和基准见 [GPU_BACKEND.md](GPU_BACKEND.md)。
