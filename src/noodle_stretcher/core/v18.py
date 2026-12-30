@@ -24,7 +24,7 @@ import scipy.fft as _sfft
 from scipy import signal as _sp_signal
 import soundfile as sf
 
-from . import v17, zstd_spool
+from . import chunk_trace, v17, zstd_spool
 from ..gpu import gpu2pipe
 
 
@@ -2014,7 +2014,8 @@ def _stop_worker_processes(procs):
 
 
 def _render_chunks_in_processes(data, fs_int, ratio, pitch_semitones, spans,
-                                output_path, process_count, verbose):
+                                output_path, process_count, verbose,
+                                trace=None):
     """把独立外层块交给最多 MAX_CHUNK_PROCESSES 个持久工作进程渲染。
 
     工作进程只读共享的 input.raw（float32），每块写独立 chunk_XXXX.raw；
@@ -2029,9 +2030,17 @@ def _render_chunks_in_processes(data, fs_int, ratio, pitch_semitones, spans,
     job_guard = _WorkerJobGuard()
     keep_workdir = False
     t0 = time.perf_counter()
+    owned_trace = False
+    if trace is None:
+        # 正常由 _process_wav_chunked_stream 传入父进程 trace；直接调用本函数
+        # 且显式开启 trace 时仍能落一份 render 级记录。
+        trace = chunk_trace.open_trace("parent_render_trace.jsonl")
+        owned_trace = trace is not None
     try:
         raw_path = workdir / "input.raw"
+        t_input = time.perf_counter()
         np.ascontiguousarray(data, dtype="<f4").tofile(str(raw_path))
+        input_raw_s = time.perf_counter() - t_input
         specs = []
         for i, (start, end) in enumerate(spans):
             a = int(round(ratio * start))
@@ -2055,6 +2064,14 @@ def _render_chunks_in_processes(data, fs_int, ratio, pitch_semitones, spans,
         inner_workers = int(env["V20_WORKERS"])
         env["NOODLE_STRETCHER_HIDDEN_CHILD"] = "1"
         stagger_s = _chunk_start_stagger_seconds()
+        if trace is not None:
+            trace.emit("render_plan", chunks=len(specs),
+                       processes_requested=int(process_count),
+                       processes_actual=pcount, dispatch=dispatch,
+                       stagger_s=stagger_s, inner_workers=inner_workers,
+                       input_frames=int(data.shape[0]), channels=nch,
+                       input_raw_bytes=int(data.size) * 4,
+                       input_raw_s=round(input_raw_s, 6))
         for wi, bucket in enumerate(buckets):
             if not bucket:
                 continue
@@ -2064,7 +2081,8 @@ def _render_chunks_in_processes(data, fs_int, ratio, pitch_semitones, spans,
                    "shape": [int(data.shape[0]), nch], "fs": int(fs_int),
                    "pitch": float(pitch_semitones), "out_dir": str(workdir),
                    "dispatch": dispatch,
-                   "n_chunks": len(specs), "chunks": bucket}
+                   "n_chunks": len(specs), "chunks": bucket,
+                   "worker_index": int(wi)}
             job_path = workdir / f"job_{wi}.json"
             job_path.write_text(json.dumps(job), encoding="utf-8")
             log_path = workdir / f"worker_{wi}.log"
@@ -2076,6 +2094,11 @@ def _render_chunks_in_processes(data, fs_int, ratio, pitch_semitones, spans,
             job_guard.assign(proc)
             procs.append({"idx": wi, "proc": proc, "log_fh": log_fh,
                           "log_path": log_path})
+            if trace is not None:
+                trace.emit("worker_spawn", index=wi, pid=int(proc.pid),
+                           chunks=len(bucket),
+                           t_since_render_start_s=round(
+                               time.perf_counter() - t0, 6))
             if verbose and stagger_s > 0.0:
                 print("[v18] chunk worker %d launched %.1fs after t0" %
                       (wi, time.perf_counter() - t0),
@@ -2083,6 +2106,9 @@ def _render_chunks_in_processes(data, fs_int, ratio, pitch_semitones, spans,
         results = {}
         last_done = -1
         stopping = False
+        t_wait = time.perf_counter()
+        if trace is not None:
+            trace.emit("workers_wait_start", workers=len(procs))
         while True:
             all_done = True
             for item in procs:
@@ -2128,6 +2154,14 @@ def _render_chunks_in_processes(data, fs_int, ratio, pitch_semitones, spans,
                     txt = ""
                 msgs.append("worker %d rc=%d\n%s" % (wi, rc, txt))
             raise RuntimeError("chunk worker failed: " + "\n".join(msgs))
+        if trace is not None:
+            trace.emit("workers_wait_done",
+                       elapsed_s=round(time.perf_counter() - t_wait, 6),
+                       returncodes={str(k): int(v)
+                                    for k, v in sorted(results.items())})
+            trace.emit("render_done",
+                       elapsed_s=round(time.perf_counter() - t0, 6),
+                       processes=pcount, inner_workers=inner_workers)
         if verbose:
             print("[v18] chunk-process workers done %.1fs "
                   "(processes=%d workers/process=%d)" %
@@ -2147,6 +2181,8 @@ def _render_chunks_in_processes(data, fs_int, ratio, pitch_semitones, spans,
                 pass
         if not keep_workdir:
             shutil.rmtree(workdir, ignore_errors=True)
+        if owned_trace and trace is not None:
+            trace.close()
 
 
 def _process_wav_chunked_stream(data, fs_int, input_fs, n_input, up,
@@ -2186,6 +2222,16 @@ def _process_wav_chunked_stream(data, fs_int, input_fs, n_input, up,
     chunk_workdir = None
     actual_proc_count = 1
     inner_workers = None
+    trace = chunk_trace.open_trace("parent_trace.jsonl")
+    t_pipeline = time.perf_counter()
+    if trace is not None:
+        trace.emit("pipeline_start", input_frames=int(data.shape[0]),
+                   channels=nch, ratio=float(ratio),
+                   target_frames=int(M), chunk_count=len(spans),
+                   requested_processes=proc_workers,
+                   stagger_s=_chunk_start_stagger_seconds(),
+                   dispatch=_chunk_dispatch_mode(),
+                   storage_dtype=str(storage_dtype))
     try:
         spool = zstd_spool.ChunkedZstdSpool(
             tmp_path, block_bytes=int(ZSTD_SPOOL_BLOCK_BYTES),
@@ -2201,9 +2247,16 @@ def _process_wav_chunked_stream(data, fs_int, input_fs, n_input, up,
             chunk_workdir, actual_proc_count, inner_workers = \
                 _render_chunks_in_processes(
                     data, fs_int, ratio, pitch_semitones, spans,
-                    output_path, proc_workers, verbose)
+                    output_path, proc_workers, verbose, trace=trace)
+            if trace is not None:
+                trace.emit("render_request_done",
+                           elapsed_s=round(time.perf_counter() - t_pipeline, 6),
+                           chunk_processes=int(actual_proc_count),
+                           inner_workers=inner_workers)
         prev_end = 0
         t_all = time.perf_counter()
+        if trace is not None:
+            trace.emit("merge_start")
         for i, (start, end) in enumerate(spans):
             a = int(round(ratio * start))
             b = int(round(ratio * end))
@@ -2259,16 +2312,30 @@ def _process_wav_chunked_stream(data, fs_int, input_fs, n_input, up,
         expect = M * row_bytes
         if spool.size != expect:
             raise RuntimeError("chunk spool size mismatch %d != %d" % (spool.size, expect))
+        if trace is not None:
+            trace.emit("merge_done",
+                       elapsed_s=round(time.perf_counter() - t_all, 6),
+                       spool_bytes=int(spool.size))
         # 全局峰值扫描（分块读盘，不把整首放进进程内存）。
         pre = 0.0
         step_scan = 262144
+        t_peak = time.perf_counter()
+        if trace is not None:
+            trace.emit("peak_scan_start")
         for pos in range(0, M, step_scan):
             n = min(step_scan, M - pos)
             buf = np.frombuffer(spool.read_at(pos * row_bytes, n * row_bytes),
                                 dtype=storage_code)
             pre = max(pre, float(np.max(np.abs(buf))))
+        if trace is not None:
+            trace.emit("peak_scan_done",
+                       elapsed_s=round(time.perf_counter() - t_peak, 6),
+                       pre_normalize_peak=float(pre))
         norm_gain = 1.0 / pre if pre > 1.0 else 1.0
         post = pre * norm_gain if pre > 1.0 else pre
+        t_encode = time.perf_counter()
+        if trace is not None:
+            trace.emit("encode_start", output_format=str(output_format))
         if output_format == "flac":
             with sf.SoundFile(str(output_path), "w", samplerate=fs_int,
                               channels=nch, format="FLAC", subtype="PCM_24") as out:
@@ -2288,6 +2355,10 @@ def _process_wav_chunked_stream(data, fs_int, input_fs, n_input, up,
                         dtype=storage_code).reshape(n, nch).astype(np.float32)
                     enc.write(blk * np.float32(norm_gain))
                 enc.finish()
+        if trace is not None:
+            trace.emit("encode_done",
+                       elapsed_s=round(time.perf_counter() - t_encode, 6),
+                       output_format=str(output_format), output_frames=int(M))
         spool_stats = spool.stats()
     finally:
         try:
@@ -2300,6 +2371,13 @@ def _process_wav_chunked_stream(data, fs_int, input_fs, n_input, up,
                 pass
             if chunk_workdir is not None:
                 shutil.rmtree(chunk_workdir, ignore_errors=True)
+            if trace is not None:
+                try:
+                    trace.emit(
+                        "pipeline_exit",
+                        elapsed_s=round(time.perf_counter() - t_pipeline, 6))
+                finally:
+                    trace.close()
     info = {"frames": M, "fs": fs_int, "channels": int(nch),
             "device": "cpu_v21_shared_acc_stream", "input_fs": input_fs,
             "input_frames": int(n_input), "working_frames": int(N),

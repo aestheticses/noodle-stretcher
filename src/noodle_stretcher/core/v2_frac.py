@@ -50,10 +50,11 @@ import functools
 import math
 import os
 import threading
+import time
 
 import numpy as np
 
-from . import v1, v2, v19, v20
+from . import chunk_trace, v1, v2, v19, v20
 from .profiles import normalize_profile
 
 
@@ -1602,6 +1603,18 @@ def run_chunk_worker(job_path):
 
     profile = "veryslow"
     v1._profile_settings(profile)
+    trace = chunk_trace.open_worker_trace()
+    chunks_done = 0
+    exit_error = None
+    if trace is not None:
+        trace.emit("worker_start", pid=os.getpid(),
+                   worker_index=job.get("worker_index"),
+                   dispatch=job.get("dispatch", "static"),
+                   n_chunks=n_chunks, task_count=len(job["chunks"]),
+                   shape=list(shape), fs=fs, pitch=pitch,
+                   v20_workers=os.environ.get("V20_WORKERS"),
+                   chunk_processes=os.environ.get(
+                       "NOODLE_CHUNK_PROCESSES"))
     planner_native.reset_counters()
     v2frac_gpu.reset_counters()
     cleanup_fn = v2frac_gpu.fft_cleanup_gpu
@@ -1617,10 +1630,16 @@ def run_chunk_worker(job_path):
         start = int(spec["start"])
         end = int(spec["end"])
         m = int(spec["m"])
+        if trace is not None:
+            trace.emit("render_start", chunk_i=i, start=start, end=end, m=m,
+                       done_count=done_count, total_chunks=n_chunks,
+                       pid=os.getpid())
+        t_render = time.perf_counter()
         y, _ = v18._render_full_array(
             np.asarray(raw[start:end], dtype=np.float32), fs,
             m / float(end - start), pitch, verbose=False,
             out_dtype=np.float32)
+        t_render_done = time.perf_counter()
         if len(y) != m:
             if len(y) > m:
                 y = y[:m]
@@ -1630,6 +1649,13 @@ def run_chunk_worker(job_path):
         tmp_path = path + ".part"
         np.ascontiguousarray(y, dtype="<f4").tofile(tmp_path)
         os.replace(tmp_path, path)
+        if trace is not None:
+            trace.emit(
+                "render_done", chunk_i=i, done_count=done_count,
+                total_chunks=n_chunks, pid=os.getpid(),
+                frames=int(len(y)),
+                render_s=round(t_render_done - t_render, 6),
+                write_s=round(time.perf_counter() - t_render_done, 6))
         print("[chunk-worker] chunk %d/%d done i=%d pid=%d" %
               (done_count, n_chunks, i, os.getpid()), flush=True)
 
@@ -1651,16 +1677,39 @@ def run_chunk_worker(job_path):
                     finally:
                         os.close(fd)
                     done_count += 1
+                    chunks_done += 1
+                    if trace is not None:
+                        trace.emit("chunk_claim", chunk_i=i,
+                                   done_count=done_count,
+                                   total_chunks=n_chunks,
+                                   pid=os.getpid(),
+                                   lock=os.path.basename(claim))
                     _render_one(spec, done_count)
             else:
                 for pos, spec in enumerate(job["chunks"], 1):
+                    chunks_done = pos
+                    if trace is not None:
+                        trace.emit("chunk_assigned",
+                                   chunk_i=int(spec["i"]), done_count=pos,
+                                   total_chunks=n_chunks, pid=os.getpid())
                     _render_one(spec, pos)
+    except BaseException as exc:
+        exit_error = "%s: %s" % (type(exc).__name__, exc)
+        raise
     finally:
         v18.stretch_signal_v18_components = orig
         try:
             raw._mmap.close()
         except Exception:
             pass
+        if trace is not None:
+            try:
+                trace.emit("worker_exit", chunks_done=chunks_done,
+                           error=exit_error,
+                           planner_counters=planner_native.get_counters(),
+                           gpu_counters=v2frac_gpu.get_counters())
+            finally:
+                trace.close()
     return 0
 
 
