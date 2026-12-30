@@ -8,20 +8,24 @@
 - 10 s 输入，导出 12 s：约 6.8 s，**1.8 倍**实时播放（1.5 倍）。
 - 26.39 s 输入，导出 31.67 s：约 16.7 s，**1.9 倍**实时播放（1.6 倍）。
 
-## AOT 原生 insert/delete 事件规划器（仅 GPU 路径）
+## AOT 原生 insert/delete 规划器与 delete 映射构造（仅 GPU 路径）
 
 GPU 路径的 V2-frac 事件规划循环（`T>N` 的 insert 与 `T<N` 的 delete）
-已改为预编译 C 内核（`planner_kernel.dll`，ABI 2），在 CPU 宿主上通过
-ctypes 调用（调用期间释放 GIL）；不引入 JIT，不需要运行时编译。CPU 默认
-路径仍是纯 Python 参考循环，不加载原生库。
+以及 delete 的源时间映射 `q`/fade 构造已改为预编译 C 内核
+（`planner_kernel.dll`，ABI 3），在 CPU 宿主上通过 ctypes 调用（调用期间
+释放 GIL）；不引入 JIT，不需要运行时编译。CPU 默认路径仍是纯 Python 参考
+实现，不加载原生库。delete 的 `q` 仍是在 CPU 构造后上传 GPU，并非 GPU 构造。
 
-- 内核：`src/noodle_stretcher/gpu/planner_kernel.c`，`planner_abi_version()==2`；
-  保留 `plan_insert_f64`，新增 `plan_delete_f64`；编译使用
-  `-ffp-contract=off -fno-fast-math`。
+- 内核：`src/noodle_stretcher/gpu/planner_kernel.c`，`planner_abi_version()==3`；
+  保留 `plan_insert_f64`、`plan_delete_f64`，新增 `build_delete_mapping_f32`
+  （在 C 内排序并合并删除区间、填 float32 `q`、生成 fade 元数据）；编译使用
+  `-ffp-contract=off -fno-fast-math`，`q` 的两次 float32 舍入与参考一致。
 - 绑定：`src/noodle_stretcher/gpu/planner_native.py`；DLL 缺失或 ABI 不匹配时
-  返回 `None`，GPU 路径自动走 Python 参考循环。
-- 开关：`NOODLE_DISABLE_NATIVE_PLANNER=1` 强制 Python 参考；`NOODLE_PLANNER_DLL`
-  可指定 DLL 路径。仅 `device="gpu"` 生效。
+  返回 `None`，GPU 路径自动走 Python 参考实现；C 内核返回非 0 时 Python
+  抛错，不静默回退。
+- 开关：`NOODLE_DISABLE_NATIVE_PLANNER=1` 禁用全部原生（事件规划与映射）；
+  `NOODLE_DISABLE_NATIVE_MAPPING=1` 只禁用 delete 映射构造（事件规划仍走原生）；
+  `NOODLE_PLANNER_DLL` 可指定 DLL 路径。仅 `device="gpu"` 生效。
 - 构建（需要 Zig 0.17.x 的 Python 包）：
 
   ```powershell
@@ -29,23 +33,30 @@ ctypes 调用（调用期间释放 GIL）；不引入 JIT，不需要运行时�
     --zig-pythonpath <包含 ziglang 包的目录>
   ```
 
-  产物写入 `src/noodle_stretcher/gpu/planner_kernel.dll`（本机当前 223,744 B，
-  SHA256 `28711ce57849dc311d979347424ce80413fb90fa9f26f564a043d90eec97d134`）。
+  产物写入 `src/noodle_stretcher/gpu/planner_kernel.dll`（本机当前 226,304 B，
+  SHA256 `816d5ee4021ab9e551f6ff0ac71433c49edfd034e0669cbc226e826ee8c9116e`）。
   DLL 被 `.gitignore` 忽略，不随源码提交；缺失时自动回退。
 - 元数据：`gpu_planner_backend`（`native_aot_insert_delete_c` 或
   `python_reference`）、`gpu_planner_native_calls`、
   `gpu_planner_native_insert_calls`、`gpu_planner_native_delete_calls`、
+  `gpu_planner_native_delete_mapping_calls`、`gpu_delete_mapping_backend`
+  （`native_aot_delete_mapping_c` 或 `python_reference`）、
   `gpu_planner_native_scope`。
-- 正确性：原生专项 8 项测试通过；全量 137 项为 130 通过、6 项既有失败、
-  1 跳过（失败项与改前基线相同）。40 s 真实音频逐带对拍：delete 87/87、
-  insert 87/87 个频带计划全字段相等，0 不一致。
-- 单进程 40 s A/B（`veryslow`、GPU、独立进程，同一输入）：delete
-  O=0.921/pitch=-1 从 19.04 s 降至 14.76 s（1.29×），insert O=1.2 从
-  20.06 s 降至 9.02 s（2.22×）；两次输出最大样本差 4.77e-7 / 3.58e-7，
-  量级与历史 GPU 重复运行噪声一致。
-- 限制：原生化只覆盖事件规划循环；零交叉、静音掩膜、分带、外围合成以及
-  delete 的源时间映射 `q` 仍在 CPU，其中 `q` 映射是 delete 的下一个热点。
-  8×2 块级多进程下的实测见下方实验节。
+- 正确性：原生专项 14 项测试通过；全量 143 项为 136 通过、6 项既有失败、
+  1 跳过（失败项与改前基线相同）。40 s 真实音频逐带对拍：delete 计划与
+  `q`/fade 87/87 个频带、insert 计划 87/87 个频带全字段相等，0 不一致；
+  随机 500 组计划 × fade 开/关的 `q` 位模式与 fade 字段 0 不一致。
+- 单进程 40 s delete 映射 A/B（`veryslow`、GPU、R=0.921、pitch=-1、独立
+  进程，事件规划两侧都用原生，只切换映射构造）：四对 Python 映射
+  30.216/24.658/28.449/25.112 s，原生映射 12.021/11.926/10.768/11.948 s，
+  四对均原生更快，加速比 2.07–2.64×。单线程同一计划映射微基准
+  22.148 ms → 3.048 ms（7.27×）。运行期间 KeyShot 仍在活动，这些是受外部
+  占用影响的实测值，不是隔离环境的稳定上限。A/B 输出最大样本差 4.77e-7、
+  SNR 123.25–123.42 dB，与同配置重复运行噪声同级。
+- 限制：原生化覆盖 GPU 路径的事件规划循环与 delete 映射构造；零交叉、
+  静音掩膜、分带、外围合成仍在 CPU。delete `q`/fade 只在 CPU 上以 C 构造，
+  随后上传 GPU，不是 GPU 构造。8×2 块级多进程下的规划器实测见下方实验节；
+  **未做 8×2 下的映射 A/B**，不能把上面的单进程倍率外推到多进程。
 
 ## 长文件块级多进程实验（默认关闭）
 

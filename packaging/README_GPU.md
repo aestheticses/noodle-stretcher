@@ -33,7 +33,7 @@ Set-Location $wt
 - 无参数 / 双击：启动 `ui.studio_gpu` 的 GPU 界面（标题“音乐拉面师傅 GPU  v1.5.0”）。
 - 界面启动子进程时，冻结 exe 走内部标志 `--gpu-backend`，再由 `core.v1` 进入 GPU 核心；子进程带 `NOODLE_STRETCHER_HIDDEN_CHILD=1`，隐藏自己独占的控制台。`--gpu-backend` 不在公开帮助里。
 - 带参数：走 `cli_gpu.py`，固定 GPU + V2-frac + veryslow；`--version` 输出 `NOODLE STRETCHER GPU CLI 1.5.0`；`--device cpu`、`--profile fast`、`--stereo-mode v1` 返回参数错误。
-- 本 spec 产出的 2026-12-30 冻结 exe 未包含 AOT 原生规划器/DLL（该 exe 未重打）；源码分支现已恢复并扩展原生 insert/delete 规划器，DLL 被 `.gitignore` 忽略。torch 的 CUDA 运行库来自主 `.venv` 的 torch 包，PyInstaller 打包进 `_internal`。
+- 本 spec 产出的 2026-12-30 冻结 exe 未包含 AOT 原生规划器/DLL（该 exe 未重打）；源码分支现已恢复并扩展原生 insert/delete 规划器，并新增 ABI 3 的 delete 映射构造内核，DLL 被 `.gitignore` 忽略。torch 的 CUDA 运行库来自主 `.venv` 的 torch 包，PyInstaller 打包进 `_internal`。
 
 ## 验证结果（2026-12-30 修复版）
 
