@@ -56,7 +56,8 @@ GPU 路径的 V2-frac 事件规划循环（`T>N` 的 insert 与 `T<N` 的 delete
 - 限制：原生化覆盖 GPU 路径的事件规划循环与 delete 映射构造；零交叉、
   静音掩膜、分带、外围合成仍在 CPU。delete `q`/fade 只在 CPU 上以 C 构造，
   随后上传 GPU，不是 GPU 构造。8×2 块级多进程下的规划器实测见下方实验节；
-  **未做 8×2 下的映射 A/B**，不能把上面的单进程倍率外推到多进程。
+  8×2 下的映射 A/B 已完成两对（方向相反、受共享桌面噪声影响，**未通过**预注册
+  门槛，见实验节末），不能把上面的单进程倍率外推到多进程。
 
 ## 长文件块级多进程实验（默认关闭）
 
@@ -69,11 +70,22 @@ $env:NOODLE_CHUNK_PROCESSES = '12'
 $env:V20_WORKERS = '2'
 # 可选：相邻 worker 的启动间隔（秒），默认 0 表示同时启动
 $env:NOODLE_CHUNK_STAGGER_S = '2'
+# 可选：轻量 chunk 流水线 trace（默认关闭；不设置时不创建目录、文件或日志）
+# 开启时每次运行给一个全新的空目录；每个进程写独立的 JSONL
+$env:NOODLE_CHUNK_TRACE_DIR = 'F:\DSH\default-workspace\_work\proc_bench_20261230\parallel_map_20261231\trace\my_run'
 ```
 
 - 默认不设置或设为 `1` 时与原来的单进程路径相同；大于 12 的值按 12 处理。
 - `NOODLE_CHUNK_STAGGER_S` 只影响多进程模式：第 2 个 worker 起，每个在其前一个
   启动后等待该秒数再启动（默认 0，保持同时启动的旧行为）。
+- `NOODLE_CHUNK_TRACE_DIR` 只用于观测：未设置或为空白时 `open_trace` /
+  `open_worker_trace` 返回 `None`，不建目录、文件、日志；开启后父进程写
+  `parent_trace.jsonl`，每个 worker 写 `worker_trace_<实际pid>.jsonl`，记录
+  `render_plan`、`worker_spawn`、`chunk_claim` / `chunk_assigned`、`render_start` /
+  `render_done`（含 `render_s`、`write_s`、`frames`、`planner_counters`、
+  `gpu_counters`）、`worker_exit` 与父进程的合并/峰值扫描/编码跨度。job JSON 带
+  `worker_index`，汇总脚本按它对齐，避免 Windows venv 启动器 PID 与真实 worker
+  PID 不同。trace 不改变计划、计算或输出；不设置时不产生 trace 写入。
 - 仅 `device=gpu` + `profile=veryslow` 的 float32 流式路径启用。CPU、其他档位、
   float16、非流式路径以及只有 1 个外层块的短文件都忽略此开关。
 - 并行模式会在输出目录边写临时数据：一个完整的 `input.raw`（float32）、
@@ -108,4 +120,17 @@ $env:NOODLE_CHUNK_STAGGER_S = '2'
   一致，不能归因于原生内核。worker 已单独验证原生 delete 调用 87 次，四组
   输出 PCM 最大差均 4.77e-7（SNR 122.5–122.8 dB）。**8×2 下尚无稳定收益
   证据**，需在受控环境复测。
+  2026-12-31 深夜在 8×2 下验证原生 delete 映射构造（事件规划两侧都原生，仅用
+  `NOODLE_DISABLE_NATIVE_MAPPING=1` 切换映射；890 s、23 块、动态分派、错开 2 s）：
+  两对方向相反——第 1 对 Python 155.206 s → 原生 243.147 s（原生慢 56.66%），
+  第 2 对原生 178.784 s → Python 384.393 s（原生快 53.49%，2.15×）；只有 1/2 对
+  原生更快，耗时降低中位数 −1.59%（门槛 ≥5%）。两映射 GPU 计数逐项相同
+  （渲染 2001 次、fade 段 14,005,152、cleanup 4002、fallback 0），`fades` 四元组/
+  列表差异在消费端等价；快档轮自身 8.55–10.43 核，慢档 3.91–5.52 核，
+  `main_nat_r2` / `main_py_r2` 的 GPU SM 平均时钟 2132 / 1171.6 MHz、平均功耗
+  34.27 / 22.8 W，且 `main_nat_r2` 期间主机 CPU 平均 85.64%（共享桌面噪声）。
+  **主试验未通过预注册门槛，不做 4×4 / 6×3 / 8×3 调参**；第 3 对按用户指令中止、
+  不计。输出 PCM 两对最大差 4.77e-7、SNR 122.50–122.63 dB；全量测试
+  146 项：139 通过、6 项既有失败、1 跳过。详见归档报告
+  `GPU加速delete映射并行验证报告_20261231.md` 与 `logs\gpu_parallel_*`。
   见实验归档报告；以上实测均未重新打包 exe。

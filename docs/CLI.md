@@ -64,3 +64,8 @@ usage: 音乐拉面师傅 GPU 版 [-h] [--ratio RATIO] [--pitch PITCH]
 - delete 的源时间映射 `q`/fade 元数据由 AOT C 内核 `build_delete_mapping_f32` 在 CPU 上构造后上传 GPU（不是 GPU 构造；`NOODLE_DISABLE_NATIVE_MAPPING=1` 可回退 Python 参考）；GPU 版不提供 `fast` / `ultrafast`。
 - 当前 GPU 插值默认 `chunk=65536`，长文件流式 zstd spool 使用 byte-shuffle。数值验收以解码 PCM 的样本差/SNR 为准，不保证与 CPU 逐位相同。
 - 显存与临时磁盘处理的详细实现和基准见 [GPU_BACKEND.md](GPU_BACKEND.md)。
+
+## 诊断环境变量（可选，默认关闭）
+
+- `NOODLE_CHUNK_TRACE_DIR`：仅源码运行的多进程块级流水线使用。**默认不设置**：不创建 trace 目录、文件或日志。设为目录路径后，父进程写 `parent_trace.jsonl`、每个 worker 写 `worker_trace_<pid>.jsonl`，记录 worker 启动、块领取/完成、GPU/规划器计数、合并/峰值扫描/编码阶段时间；不改变计划、计算或输出。每次运行请给一个全新的空目录，避免与旧轮次混合。冻结 exe 未重打，不包含这份 trace 代码。
+- 相关多进程开关：`NOODLE_CHUNK_PROCESSES`（默认 1/关闭，上限 12）、`V20_WORKERS`、`NOODLE_CHUNK_STAGGER_S`、`NOODLE_CHUNK_DISPATCH`（默认 dynamic，`static` 回退轮询）；仅 `device=gpu` + `veryslow` 的 float32 流式路径生效。

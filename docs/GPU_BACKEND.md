@@ -71,6 +71,8 @@ GPU 不是 CPU 的逐位相同实现：sinc 的 f32 归约顺序、cuFFT 与 poc
 
 2026-12-31 加入原生双路径规划器后的全量测试：**137 项，130 通过、6 失败、1 跳过**；原生专项 8 项全部通过。同日加入原生 delete 映射构造后全量 **143 项，136 通过、6 失败、1 跳过**，6 项既有失败与基线相同（5 项 `test_ui_v1_integration` + 1 项 `test_v21_tiled`）；原生专项 14 项、GPU 专项 13 项全部通过。随机 fuzz 500 组计划 × fade 开/关，`q` 位模式与 fade 字段 0 不一致；40 s 真实音频 87 个 delete 频带的 `q`/fade 对拍 0 不一致（632,364 条 fade）。
 
+同日加入可选块级 trace 后全量 **146 项，139 通过、6 失败、1 跳过**（既有失败项不变）；`tests/test_chunk_trace.py` 3 项通过，原生专项 + GPU 专项 27 项通过。trace 由 `NOODLE_CHUNK_TRACE_DIR` 开启，默认未设置时不建目录/文件/日志，不改变计算或输出。
+
 ## 2026-12-28 历史基线（移除 CPU 加速后的 GPU 版）
 
 条件：RTX 4060 Ti 16 GB、`veryslow`、R=1.2、pitch=0、FLAC；公开 GPU CLI；每次独立进程，3 次取中位数；耗时包含 Python/PyTorch/CUDA 启动与导入。由于当时的版本移除了规划循环和 AOT 原生规划器，下面数字比历史上“GPU + CPU 加速”的组合慢；这是 2026-12-28 的历史基线，不代表 2026-12-31 恢复原生规划器后的速度。
@@ -113,11 +115,26 @@ GPU 不是 CPU 的逐位相同实现：sinc 的 f32 归约顺序、cuFFT 与 poc
 
 单线程微基准（同一 40 s 左声道整段 delete 计划，T=1,624,644，5,553 个 fade）：Python 中位 **22.148 ms**，原生中位 **3.048 ms**，**7.27×**。四对 A/B 输出间最大绝对样本差 3.58e-7 或 4.77e-7，SNR 123.25–123.42 dB；原生 vs 上轮纯 Python 输出最大差 4.77e-7、SNR 123.05 dB。数据与脚本见归档报告及 `logs\gpu_deletemapping_*`。
 
+### 2026-12-31 深夜：可选块级 trace 与 8×2 映射 A/B（未通过）
+
+**可选 trace**：新增 `src/noodle_stretcher/core/chunk_trace.py` 与 `NOODLE_CHUNK_TRACE_DIR`（默认关闭；未设置/空白时 `open_trace`/`open_worker_trace` 返回 `None`，不创建目录、文件、日志）。开启后父进程写 `parent_trace.jsonl`，每个 worker 写 `worker_trace_<实际pid>.jsonl`，事件含 `render_plan`、`worker_spawn`、`chunk_claim`/`chunk_assigned`、`render_start`/`render_done`（`render_s`、`write_s`、`frames`、`planner_counters`、`gpu_counters`）、`worker_exit` 及父进程合并/峰值扫描/编码跨度。job JSON 增加 `worker_index`，汇总脚本按编号对齐（Windows venv 启动器 PID 不等于真实 worker PID）。trace 仅写 JSONL，不参与计算；开启时每次运行应使用全新的空目录。提交 `58508c6`；全量 146 项：139 通过、6 既有失败、1 跳过。
+
+**8×2 主试验**：同一 890 s 切片、23 块、`NOODLE_CHUNK_PROCESSES=8`、`V20_WORKERS=2`、stagger 2、dynamic、`veryslow`、R=0.921、pitch=-1；两侧事件规划都走原生，仅用 `NOODLE_DISABLE_NATIVE_MAPPING=1` 切换映射。预热 1 轮不计，按 `py→nat`、`nat→py`、`py→nat` 计划三对；第 3 对第一轮中途按用户指示停止，不计。
+
+| 对 | 顺序 | Python 映射 | 原生映射 | 原生相对变化 |
+|---|---|---:|---:|---:|
+| 第 1 对 | py → nat | 155.206 s | 243.147 s | 慢 87.941 s（+56.66%） |
+| 第 2 对 | nat → py | 384.393 s | 178.784 s | 快 205.609 s（−53.49%，2.15×） |
+
+两对方向相反；只有 1/2 对原生更快；耗时降低中位数 **−1.59%**（门槛 ≥5%）；最差一对明显倒退；第 3 对缺失 → **主试验未通过，不进入 4×4 / 6×3 / 8×3 调参**，默认配置不变。原因证据：两映射 GPU 计数逐项相同（`gpu_render_calls=2001`、`gpu_fade_segments=14,005,152`、`gpu_cleanup_calls=4002`、fallback 0；原生映射调用 2001 次，Python 映射 0 次）；`fades` 四元组与列表在 `_apply_fades_cuda` 内转为相同 int64/float32 数组，已排除容器差异。轮次呈两档：快档自身 8.55–10.43 核、155–179 s，慢档 3.91–5.52 核、243–384 s；`main_nat_r2` / `main_py_r2` 的 GPU SM 平均时钟 2132 / 1171.6 MHz、平均功耗 34.27 / 22.8 W，且 `main_nat_r2` 期间主机 CPU 平均 85.64%（峰值 100%）。桌面常驻 Wallpaper Engine、Steam webhelper、EdgeWebView、微信、豆包、Photoshop 等，属共享桌面噪声，不能据此判定收益。
+
+**正确性**：9 个已完成轮次（4 冒烟 + 1 预热 + 4 主）均 `rc=0`，worker 8/8（冒烟 3/3）、块 23/23（冒烟 3/3）、`del=2001`（冒烟 261）、`map=2001/0`、全部干净退出。主输出均 36,148,329 帧 PCM24 FLAC，两对 A/B 最大差 4.77e-7、SNR 122.50–122.63 dB（同配置重复 3.58e-7），原生映射对 PCM 无可见影响。冒烟 3×4（不计判定）两对原生快 13.35% / 12.13%，仅作线索。详细数据见归档报告 `GPU加速delete映射并行验证报告_20261231.md` 与 `logs\gpu_parallel_*`。
+
 ## 限制
 
 - 公开 GPU 版只支持 `veryslow`；`fast`/`ultrafast` 与旧 stereo 路径不在本版内。
 - 原生加速覆盖 GPU 路径的事件规划循环与 delete 映射构造；零交叉、静音掩膜、分带、外围合成仍在 CPU。delete `q`/fade 由 C 在 CPU 上构造后上传 GPU，不是 GPU 构造；insert `q` 由 GPU 构造。
-- 映射 A/B 仅做了 40 s 单进程输入（`perf/gpu-chunk-processes` 期间 KeyShot 活动）；未做 8×2 下的映射 A/B，不能把单进程倍率外推到多进程。
+- 映射 A/B 的 40 s 单进程结果（2.07–2.64×）不能外推到多进程；8×2 下已完成两对验证，但方向相反、受共享桌面 GPU/CPU 噪声干扰，**未通过预注册门槛**，无稳定收益证据，也未据此调并行形状。
 - CPU 默认路径仍是纯 Python；没有 CPU 产品入口，也没有 CPU/GPU 切换选项。
 - 没有主观听感盲测；没有打包 exe、没有 Release、没有向远端推送。
 - 仅在 RTX 4060 Ti 16 GB / Windows 10 x64 上实测；其它 GPU、驱动、系统未验证。
