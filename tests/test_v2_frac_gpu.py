@@ -7,6 +7,7 @@ fast/GPU 的不支持拒绝。只验证本轮可选原型，不改 CPU 默认路
 from __future__ import annotations
 
 import os
+import json
 import subprocess
 import sys
 import tempfile
@@ -281,6 +282,62 @@ class V2FracGpuDisciplineTest(unittest.TestCase):
                 v18._chunk_worker_command("job.json"),
                 [sys.executable, "-m", "noodle_stretcher",
                  "--chunk-worker", "job.json"])
+        for raw, expected in [(None, "dynamic"), ("", "dynamic"),
+                              ("dynamic", "dynamic"), ("claim", "dynamic"),
+                              ("static", "static"), ("STATIC", "static"),
+                              ("round_robin", "static"),
+                              ("bogus", "dynamic")]:
+            with mock.patch.dict(os.environ, {}, clear=False):
+                if raw is None:
+                    os.environ.pop("NOODLE_CHUNK_DISPATCH", None)
+                else:
+                    os.environ["NOODLE_CHUNK_DISPATCH"] = raw
+                self.assertEqual(
+                    v18._chunk_dispatch_mode(), expected, raw)
+
+    def test_chunk_worker_dynamic_claim_skips_already_claimed_chunk(self):
+        from noodle_stretcher.gpu import v2frac_gpu
+
+        with tempfile.TemporaryDirectory() as td:
+            raw = np.arange(64, dtype=np.float32).reshape(32, 2)
+            raw_path = os.path.join(td, "input.raw")
+            raw.tofile(raw_path)
+            out_dir = os.path.join(td, "out")
+            os.makedirs(out_dir)
+            specs = [{"i": 2, "start": 0, "end": 16, "m": 8},
+                     {"i": 0, "start": 16, "end": 32, "m": 8}]
+            with open(os.path.join(out_dir, "claim_0002.lock"),
+                      "w", encoding="ascii") as fh:
+                fh.write("other")
+            job_path = os.path.join(td, "job.json")
+            with open(job_path, "w", encoding="utf-8") as fh:
+                json.dump({"input_raw": raw_path, "shape": [32, 2],
+                           "fs": 44100, "pitch": 0.0, "out_dir": out_dir,
+                           "n_chunks": 2, "chunks": specs,
+                           "dispatch": "dynamic"}, fh)
+            seen = []
+
+            def fake_render(data, fs_, ratio, pitch, verbose=False,
+                            out_dtype=None):
+                seen.append((len(data), ratio))
+                m = int(round(len(data) * ratio))
+                return np.zeros((m, 2), dtype=np.float32), None
+
+            with mock.patch.object(
+                    vf, "_frac_core", lambda *a, **k: nullcontext()), \
+                    mock.patch.object(vf.v1, "_profile_settings"), \
+                    mock.patch.object(v2frac_gpu, "reset_counters"), \
+                    mock.patch.object(v2frac_gpu, "fft_cleanup_gpu"), \
+                    mock.patch.object(
+                        v18, "_render_full_array",
+                        side_effect=fake_render):
+                rc = vf.run_chunk_worker(job_path)
+            self.assertEqual(rc, 0)
+            self.assertEqual(seen, [(16, 0.5)])
+            self.assertTrue(os.path.exists(
+                os.path.join(out_dir, "chunk_0000.raw")))
+            self.assertFalse(os.path.exists(
+                os.path.join(out_dir, "chunk_0002.raw")))
 
     def test_chunk_process_disabled_outside_gpu_veryslow(self):
         from noodle_stretcher.core import v1

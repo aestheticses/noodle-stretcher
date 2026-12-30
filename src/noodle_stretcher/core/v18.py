@@ -1871,6 +1871,19 @@ def _chunk_start_stagger_seconds():
     return max(0.0, n)
 
 
+def _chunk_dispatch_mode():
+    """外层块分派方式；NOODLE_CHUNK_DISPATCH=dynamic|static，默认 dynamic。
+
+    dynamic：所有 worker 共用一份“长块优先”的任务表，启动后原子领取下一块；
+    static：保持旧的 i % P 轮询预分配。无法识别的值回退到默认 dynamic。
+    """
+    raw = os.environ.get("NOODLE_CHUNK_DISPATCH", "dynamic")
+    raw = str(raw).strip().lower()
+    if raw in ("static", "round_robin", "round-robin"):
+        return "static"
+    return "dynamic"
+
+
 def _chunk_worker_command(job_path):
     job_path = str(job_path)
     if getattr(sys, "frozen", False):
@@ -2025,9 +2038,17 @@ def _render_chunks_in_processes(data, fs_int, ratio, pitch_semitones, spans,
             b = int(round(ratio * end))
             specs.append({"i": int(i), "start": int(start), "end": int(end),
                           "m": int(b - a)})
-        buckets = [[] for _ in range(pcount)]
-        for spec in specs:
-            buckets[spec["i"] % pcount].append(spec)
+        dispatch = _chunk_dispatch_mode()
+        if dispatch == "static":
+            buckets = [[] for _ in range(pcount)]
+            for spec in specs:
+                buckets[spec["i"] % pcount].append(spec)
+        else:
+            # 动态领取：每个 worker 拿同一份“长块优先”任务表，各自用原子锁
+            # 争抢下一块；先领长块可以缩短最后只剩短块/长块尾巴的等待。
+            ordered = sorted(specs, key=lambda s: (-(s["end"] - s["start"]),
+                                                    s["i"]))
+            buckets = [list(ordered) for _ in range(pcount)]
         env = os.environ.copy()
         default_inner = _chunk_inner_worker_count(pcount)
         env.setdefault("V20_WORKERS", str(default_inner))
@@ -2042,6 +2063,7 @@ def _render_chunks_in_processes(data, fs_int, ratio, pitch_semitones, spans,
             job = {"input_raw": str(raw_path),
                    "shape": [int(data.shape[0]), nch], "fs": int(fs_int),
                    "pitch": float(pitch_semitones), "out_dir": str(workdir),
+                   "dispatch": dispatch,
                    "n_chunks": len(specs), "chunks": bucket}
             job_path = workdir / f"job_{wi}.json"
             job_path.write_text(json.dumps(job), encoding="utf-8")
@@ -2171,9 +2193,10 @@ def _process_wav_chunked_stream(data, fs_int, input_fs, n_input, up,
         if proc_workers > 1 and len(spans) >= 2 and storage_dtype == np.float32:
             if verbose:
                 print("[v18] chunk-processes requested=%d spans=%d "
-                      "stagger=%.2fs; preparing workers" %
+                      "stagger=%.2fs dispatch=%s; preparing workers" %
                       (proc_workers, len(spans),
-                       _chunk_start_stagger_seconds()),
+                       _chunk_start_stagger_seconds(),
+                       _chunk_dispatch_mode()),
                       file=sys.stderr, flush=True)
             chunk_workdir, actual_proc_count, inner_workers = \
                 _render_chunks_in_processes(

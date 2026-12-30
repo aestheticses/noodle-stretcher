@@ -1536,31 +1536,55 @@ def run_chunk_worker(job_path):
             data, fs_, target_frames, verbose=False, profile=profile,
             shared_zone_acc=True, cleanup_fn=cleanup_fn)
 
+    def _render_one(spec, done_count):
+        i = int(spec["i"])
+        start = int(spec["start"])
+        end = int(spec["end"])
+        m = int(spec["m"])
+        y, _ = v18._render_full_array(
+            np.asarray(raw[start:end], dtype=np.float32), fs,
+            m / float(end - start), pitch, verbose=False,
+            out_dtype=np.float32)
+        if len(y) != m:
+            if len(y) > m:
+                y = y[:m]
+            else:
+                y = np.pad(y, ((0, m - len(y)), (0, 0)))
+        path = os.path.join(out_dir, "chunk_%04d.raw" % i)
+        tmp_path = path + ".part"
+        np.ascontiguousarray(y, dtype="<f4").tofile(tmp_path)
+        os.replace(tmp_path, path)
+        print("[chunk-worker] chunk %d/%d done i=%d pid=%d" %
+              (done_count, n_chunks, i, os.getpid()), flush=True)
+
     v18.stretch_signal_v18_components = _stretch
     try:
         with _frac_core(profile, fs=fs, device="gpu"):
-            for spec in job["chunks"]:
-                i = int(spec["i"])
-                start = int(spec["start"])
-                end = int(spec["end"])
-                m = int(spec["m"])
-                y, _ = v18._render_full_array(
-                    np.asarray(raw[start:end], dtype=np.float32), fs,
-                    m / float(end - start), pitch, verbose=False,
-                    out_dtype=np.float32)
-                if len(y) != m:
-                    if len(y) > m:
-                        y = y[:m]
-                    else:
-                        y = np.pad(y, ((0, m - len(y)), (0, 0)))
-                path = os.path.join(out_dir, "chunk_%04d.raw" % i)
-                tmp_path = path + ".part"
-                np.ascontiguousarray(y, dtype="<f4").tofile(tmp_path)
-                os.replace(tmp_path, path)
-                print("[chunk-worker] chunk %d/%d done" % (i + 1, n_chunks),
-                      flush=True)
+            if job.get("dispatch", "static") == "dynamic":
+                done_count = 0
+                for spec in job["chunks"]:
+                    i = int(spec["i"])
+                    claim = os.path.join(out_dir, "claim_%04d.lock" % i)
+                    try:
+                        fd = os.open(
+                            claim, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+                    except FileExistsError:
+                        continue
+                    try:
+                        os.write(fd, str(os.getpid()).encode("ascii"))
+                    finally:
+                        os.close(fd)
+                    done_count += 1
+                    _render_one(spec, done_count)
+            else:
+                for pos, spec in enumerate(job["chunks"], 1):
+                    _render_one(spec, pos)
     finally:
         v18.stretch_signal_v18_components = orig
+        try:
+            raw._mmap.close()
+        except Exception:
+            pass
     return 0
 
 
