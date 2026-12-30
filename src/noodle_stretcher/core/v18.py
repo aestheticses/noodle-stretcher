@@ -1842,7 +1842,7 @@ def _process_wav_chunked(data, fs_int, input_fs, n_input, up,
     return info
 
 
-MAX_CHUNK_PROCESSES = 8
+MAX_CHUNK_PROCESSES = 12
 
 
 def _chunk_process_count():
