@@ -48,6 +48,13 @@ def main(argv=None):
         # 冻结 GUI 的内部子进程入口，不进入公开帮助。
         from noodle_stretcher.core.v1 import main as backend_main
         return backend_main(args[1:])
+    if args[0] == "--chunk-worker":
+        # 长文件块级多进程的内部入口；不进入公开帮助。
+        if len(args) != 2:
+            print("--chunk-worker 需要恰好一个 job JSON 路径", file=sys.stderr)
+            return 2
+        from noodle_stretcher.core.v2_frac import run_chunk_worker
+        return run_chunk_worker(args[1])
     if args[0] in _LEGACY_FLAGS:
         print(f"未知参数：{args[0]}（GPU 版不使用 CPU 专用标志；"
               "用 --help 查看命令行用法；无参数启动 GPU 桌面界面）", file=sys.stderr)

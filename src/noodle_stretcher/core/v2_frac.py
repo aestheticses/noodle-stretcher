@@ -1506,6 +1506,64 @@ def stretch_signal_v2_frac_components(data, fs, target_frames, verbose=False,
     return hi, lo
 
 
+def run_chunk_worker(job_path):
+    """隐藏入口：在工作进程中渲染一组完整外层块，写出原始 float32 块文件。
+
+    输入是父进程一次写好的 input.raw（N×C float32）；每个块调用与
+    process_wav 完全相同的 V20+GPU V2-frac 路径，不改变块边界或参数。
+    """
+    import json
+    from . import v18
+    from ..gpu import v2frac_gpu
+
+    with open(job_path, "r", encoding="utf-8") as fh:
+        job = json.load(fh)
+    shape = tuple(int(x) for x in job["shape"])
+    raw = np.memmap(job["input_raw"], dtype=np.float32, mode="r", shape=shape)
+    fs = int(job["fs"])
+    pitch = float(job["pitch"])
+    out_dir = job["out_dir"]
+    n_chunks = int(job["n_chunks"])
+
+    profile = "veryslow"
+    v1._profile_settings(profile)
+    v2frac_gpu.reset_counters()
+    cleanup_fn = v2frac_gpu.fft_cleanup_gpu
+    orig = v18.stretch_signal_v18_components
+
+    def _stretch(data, fs_, target_frames, verbose=False):
+        return v20.stretch_signal_v20_components(
+            data, fs_, target_frames, verbose=False, profile=profile,
+            shared_zone_acc=True, cleanup_fn=cleanup_fn)
+
+    v18.stretch_signal_v18_components = _stretch
+    try:
+        with _frac_core(profile, fs=fs, device="gpu"):
+            for spec in job["chunks"]:
+                i = int(spec["i"])
+                start = int(spec["start"])
+                end = int(spec["end"])
+                m = int(spec["m"])
+                y, _ = v18._render_full_array(
+                    np.asarray(raw[start:end], dtype=np.float32), fs,
+                    m / float(end - start), pitch, verbose=False,
+                    out_dtype=np.float32)
+                if len(y) != m:
+                    if len(y) > m:
+                        y = y[:m]
+                    else:
+                        y = np.pad(y, ((0, m - len(y)), (0, 0)))
+                path = os.path.join(out_dir, "chunk_%04d.raw" % i)
+                tmp_path = path + ".part"
+                np.ascontiguousarray(y, dtype="<f4").tofile(tmp_path)
+                os.replace(tmp_path, path)
+                print("[chunk-worker] chunk %d/%d done" % (i + 1, n_chunks),
+                      flush=True)
+    finally:
+        v18.stretch_signal_v18_components = orig
+    return 0
+
+
 def process_wav(input_path, output_path, ratio=1.2, pitch_semitones=0.0,
                 verbose=True, output_format="flac", profile="veryslow",
                 device="cpu"):
@@ -1535,17 +1593,27 @@ def process_wav(input_path, output_path, ratio=1.2, pitch_semitones=0.0,
         effective = v1._profile_settings(profile)
     params = _frac_params(profile)
     fs = v1._input_working_fs(input_path, pitch_semitones)
-    with _collect_stats():
-        with _frac_core(profile, fs=fs, device=device):
-            call_kw = dict(
-                input_path=input_path, output_path=output_path, ratio=ratio,
-                pitch_semitones=pitch_semitones, verbose=verbose,
-                output_format=output_format, profile=profile,
-                shared_zone_acc=True, stream_output=True)
-            if cleanup_fn is not None:
-                call_kw["cleanup_fn"] = cleanup_fn
-            info = v20.process_wav(**call_kw)
-        stats = get_stats()
+    # 块级多进程原型只用于 GPU veryslow；其他组合即使继承了环境变量也不能
+    # 误启只支持 GPU 的 worker。
+    saved_chunk_env = os.environ.get("NOODLE_CHUNK_PROCESSES")
+    chunk_allowed = device == "gpu" and profile == "veryslow"
+    if not chunk_allowed and saved_chunk_env is not None:
+        os.environ["NOODLE_CHUNK_PROCESSES"] = "1"
+    try:
+        with _collect_stats():
+            with _frac_core(profile, fs=fs, device=device):
+                call_kw = dict(
+                    input_path=input_path, output_path=output_path, ratio=ratio,
+                    pitch_semitones=pitch_semitones, verbose=verbose,
+                    output_format=output_format, profile=profile,
+                    shared_zone_acc=True, stream_output=True)
+                if cleanup_fn is not None:
+                    call_kw["cleanup_fn"] = cleanup_fn
+                info = v20.process_wav(**call_kw)
+            stats = get_stats()
+    finally:
+        if not chunk_allowed and saved_chunk_env is not None:
+            os.environ["NOODLE_CHUNK_PROCESSES"] = saved_chunk_env
     info = dict(info)
     info["version"] = "V2-frac"
     if profile == "ultrafast":
@@ -1561,11 +1629,16 @@ def process_wav(input_path, output_path, ratio=1.2, pitch_semitones=0.0,
     if device == "gpu":
         from ..gpu import v2frac_gpu
         gpu_counters = v2frac_gpu.get_counters()
+        chunk_worker_count = int(info.get("chunk_processes", 1))
         gpu_used = (int(gpu_counters.get("gpu_render_calls", 0)) > 0
-                    or int(gpu_counters.get("gpu_cleanup_calls", 0)) > 0)
+                    or int(gpu_counters.get("gpu_cleanup_calls", 0)) > 0
+                    or chunk_worker_count > 1)
         info["device"] = ("gpu_cuda_v2_frac" if gpu_used
                           else "cpu_fallback_v2_frac")
         info["gpu_accelerated"] = bool(gpu_used)
+        info["gpu_counter_scope"] = (
+            "parent_process_only_chunk_workers_not_aggregated"
+            if chunk_worker_count > 1 else "parent_process")
         info["gpu_backend"] = (
             "torch_cuda_insert_q_shared_fade_sinc_and_fft_cleanup")
         info["gpu_accelerated_stage"] = (

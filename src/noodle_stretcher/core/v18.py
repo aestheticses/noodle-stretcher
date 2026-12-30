@@ -9,6 +9,8 @@ import argparse
 import json
 import math
 import os
+import shutil
+import subprocess
 import sys
 import tempfile
 import threading
@@ -1840,6 +1842,266 @@ def _process_wav_chunked(data, fs_int, input_fs, n_input, up,
     return info
 
 
+def _chunk_process_count():
+    raw = os.environ.get("NOODLE_CHUNK_PROCESSES", "1")
+    try:
+        n = int(raw)
+    except (TypeError, ValueError):
+        return 1
+    if n <= 1:
+        return 1
+    return min(3, n)
+
+
+def _chunk_worker_command(job_path):
+    job_path = str(job_path)
+    if getattr(sys, "frozen", False):
+        return [sys.executable, "--chunk-worker", job_path]
+    return [sys.executable, "-m", "noodle_stretcher", "--chunk-worker", job_path]
+
+
+class _WorkerJobGuard:
+    """Windows：父进程被强制结束时，由系统关闭 job 一并结束其 chunk worker。"""
+
+    def __init__(self):
+        self._handle = None
+        self._kernel32 = None
+        if os.name != "nt":
+            return
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            k = ctypes.WinDLL("kernel32", use_last_error=True)
+            k.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
+            k.CreateJobObjectW.restype = wintypes.HANDLE
+            k.SetInformationJobObject.argtypes = [
+                wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p,
+                wintypes.DWORD]
+            k.SetInformationJobObject.restype = wintypes.BOOL
+            k.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL,
+                                      wintypes.DWORD]
+            k.OpenProcess.restype = wintypes.HANDLE
+            k.AssignProcessToJobObject.argtypes = [
+                wintypes.HANDLE, wintypes.HANDLE]
+            k.AssignProcessToJobObject.restype = wintypes.BOOL
+            k.CloseHandle.argtypes = [wintypes.HANDLE]
+            k.CloseHandle.restype = wintypes.BOOL
+
+            class _IoCounters(ctypes.Structure):
+                _fields_ = [(name, ctypes.c_ulonglong) for name in (
+                    "ReadOperationCount", "WriteOperationCount",
+                    "OtherOperationCount", "ReadTransferCount",
+                    "WriteTransferCount", "OtherTransferCount")]
+
+            class _BasicLimits(ctypes.Structure):
+                _fields_ = [
+                    ("PerProcessUserTimeLimit", ctypes.c_longlong),
+                    ("PerJobUserTimeLimit", ctypes.c_longlong),
+                    ("LimitFlags", wintypes.DWORD),
+                    ("MinimumWorkingSetSize", ctypes.c_size_t),
+                    ("MaximumWorkingSetSize", ctypes.c_size_t),
+                    ("ActiveProcessLimit", wintypes.DWORD),
+                    ("Affinity", ctypes.c_size_t),
+                    ("PriorityClass", wintypes.DWORD),
+                    ("SchedulingClass", wintypes.DWORD),
+                ]
+
+            class _ExtendedLimits(ctypes.Structure):
+                _fields_ = [
+                    ("BasicLimitInformation", _BasicLimits),
+                    ("IoInfo", _IoCounters),
+                    ("ProcessMemoryLimit", ctypes.c_size_t),
+                    ("JobMemoryLimit", ctypes.c_size_t),
+                    ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                    ("PeakJobMemoryUsed", ctypes.c_size_t),
+                ]
+
+            job = k.CreateJobObjectW(None, None)
+            if not job:
+                return
+            limits = _ExtendedLimits()
+            # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE；最后一个 job 句柄关闭即杀进程。
+            limits.BasicLimitInformation.LimitFlags = 0x00002000
+            if not k.SetInformationJobObject(
+                    job, 9, ctypes.byref(limits), ctypes.sizeof(limits)):
+                k.CloseHandle(job)
+                return
+            self._handle = job
+            self._kernel32 = k
+        except Exception:
+            self._handle = None
+            self._kernel32 = None
+
+    def assign(self, proc):
+        if not self._handle:
+            return False
+        hproc = self._kernel32.OpenProcess(
+            0x0001 | 0x0100, False, int(proc.pid))  # TERMINATE | SET_QUOTA
+        if not hproc:
+            return False
+        try:
+            return bool(self._kernel32.AssignProcessToJobObject(
+                self._handle, hproc))
+        finally:
+            self._kernel32.CloseHandle(hproc)
+
+    def close(self):
+        handle, self._handle = self._handle, None
+        if handle:
+            try:
+                self._kernel32.CloseHandle(handle)
+            except Exception:
+                pass
+
+
+def _stop_worker_processes(procs):
+    """终止并等待 worker，避免强杀父进程或异常后留下 GPU/临时文件占位。"""
+    for item in procs:
+        proc = item["proc"]
+        if proc.poll() is None:
+            try:
+                proc.terminate()
+            except OSError:
+                pass
+    deadline = time.perf_counter() + 5.0
+    for item in procs:
+        proc = item["proc"]
+        if proc.poll() is not None:
+            continue
+        try:
+            proc.wait(timeout=max(0.1, deadline - time.perf_counter()))
+        except subprocess.TimeoutExpired:
+            try:
+                proc.kill()
+            except OSError:
+                pass
+            try:
+                proc.wait(timeout=5.0)
+            except Exception:
+                pass
+
+
+def _render_chunks_in_processes(data, fs_int, ratio, pitch_semitones, spans,
+                                output_path, process_count, verbose):
+    """把独立外层块交给最多 3 个持久工作进程渲染。
+
+    工作进程只读共享的 input.raw（float32），每块写独立 chunk_XXXX.raw；
+    父进程随后按原顺序写 spool 并做重叠区 blending，协议与串行路径一致。
+    """
+    nch = int(data.shape[1])
+    pcount = max(2, min(3, int(process_count), len(spans)))
+    parent = Path(output_path).resolve().parent
+    base_dir = parent if parent.exists() else Path(tempfile.gettempdir())
+    workdir = Path(tempfile.mkdtemp(prefix=".noodle_chunks_", dir=str(base_dir)))
+    procs = []
+    job_guard = _WorkerJobGuard()
+    keep_workdir = False
+    t0 = time.perf_counter()
+    try:
+        raw_path = workdir / "input.raw"
+        np.ascontiguousarray(data, dtype="<f4").tofile(str(raw_path))
+        specs = []
+        for i, (start, end) in enumerate(spans):
+            a = int(round(ratio * start))
+            b = int(round(ratio * end))
+            specs.append({"i": int(i), "start": int(start), "end": int(end),
+                          "m": int(b - a)})
+        buckets = [[] for _ in range(pcount)]
+        for spec in specs:
+            buckets[spec["i"] % pcount].append(spec)
+        env = os.environ.copy()
+        default_inner = max(2, min(4, (os.cpu_count() or 8) // pcount))
+        env.setdefault("V20_WORKERS", str(default_inner))
+        inner_workers = int(env["V20_WORKERS"])
+        env["NOODLE_STRETCHER_HIDDEN_CHILD"] = "1"
+        for wi, bucket in enumerate(buckets):
+            if not bucket:
+                continue
+            job = {"input_raw": str(raw_path),
+                   "shape": [int(data.shape[0]), nch], "fs": int(fs_int),
+                   "pitch": float(pitch_semitones), "out_dir": str(workdir),
+                   "n_chunks": len(specs), "chunks": bucket}
+            job_path = workdir / f"job_{wi}.json"
+            job_path.write_text(json.dumps(job), encoding="utf-8")
+            log_path = workdir / f"worker_{wi}.log"
+            log_fh = open(log_path, "wb")
+            cmd = _chunk_worker_command(job_path)
+            proc = subprocess.Popen(
+                cmd, env=env, stdout=log_fh, stderr=subprocess.STDOUT,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            job_guard.assign(proc)
+            procs.append({"idx": wi, "proc": proc, "log_fh": log_fh,
+                          "log_path": log_path})
+        results = {}
+        last_done = -1
+        stopping = False
+        while True:
+            all_done = True
+            for item in procs:
+                rc = item["proc"].poll()
+                if rc is None:
+                    all_done = False
+                elif item["idx"] not in results:
+                    results[item["idx"]] = rc
+            done = sum(
+                1 for spec in specs
+                if (workdir / ("chunk_%04d.raw" % spec["i"])).exists())
+            if verbose and done != last_done:
+                now = time.perf_counter() - t0
+                print("[v18] chunk %d/%d done %.1fs total %.1fs "
+                      "(chunk-processes=%d)" %
+                      (done, len(specs), now, now, pcount),
+                      file=sys.stderr, flush=True)
+                last_done = done
+            if all_done:
+                break
+            if not stopping and any(rc != 0 for rc in results.values()):
+                stopping = True
+                _stop_worker_processes(procs)
+                continue
+            time.sleep(0.5)
+        for item in procs:
+            try:
+                item["log_fh"].close()
+            except Exception:
+                pass
+        failed = []
+        for item in procs:
+            rc = results.get(item["idx"], item["proc"].wait())
+            if rc != 0:
+                failed.append((item["idx"], rc, item["log_path"]))
+        if failed:
+            msgs = []
+            for wi, rc, lp in failed:
+                try:
+                    txt = Path(lp).read_text(encoding="utf-8",
+                                             errors="replace")[-2000:]
+                except Exception:
+                    txt = ""
+                msgs.append("worker %d rc=%d\n%s" % (wi, rc, txt))
+            raise RuntimeError("chunk worker failed: " + "\n".join(msgs))
+        if verbose:
+            print("[v18] chunk-process workers done %.1fs "
+                  "(processes=%d workers/process=%d)" %
+                  (time.perf_counter() - t0, pcount, inner_workers),
+                  file=sys.stderr, flush=True)
+        keep_workdir = True
+        return str(workdir), pcount, inner_workers
+    except BaseException:
+        _stop_worker_processes(procs)
+        raise
+    finally:
+        job_guard.close()
+        for item in procs:
+            try:
+                item["log_fh"].close()
+            except Exception:
+                pass
+        if not keep_workdir:
+            shutil.rmtree(workdir, ignore_errors=True)
+
+
 def _process_wav_chunked_stream(data, fs_int, input_fs, n_input, up,
                                 output_path, ratio, pitch_semitones,
                                 verbose, output_format,
@@ -1873,10 +2135,23 @@ def _process_wav_chunked_stream(data, fs_int, input_fs, n_input, up,
     os.close(fd)
     spool = None
     row_bytes = nch * storage_dtype.itemsize
+    proc_workers = _chunk_process_count()
+    chunk_workdir = None
+    actual_proc_count = 1
+    inner_workers = None
     try:
         spool = zstd_spool.ChunkedZstdSpool(
             tmp_path, block_bytes=int(ZSTD_SPOOL_BLOCK_BYTES),
             level=int(ZSTD_SPOOL_LEVEL), shuffle_lanes=int(row_bytes))
+        if proc_workers > 1 and len(spans) >= 2 and storage_dtype == np.float32:
+            if verbose:
+                print("[v18] chunk-processes requested=%d spans=%d; "
+                      "preparing workers" % (proc_workers, len(spans)),
+                      file=sys.stderr, flush=True)
+            chunk_workdir, actual_proc_count, inner_workers = \
+                _render_chunks_in_processes(
+                    data, fs_int, ratio, pitch_semitones, spans,
+                    output_path, proc_workers, verbose)
         prev_end = 0
         t_all = time.perf_counter()
         for i, (start, end) in enumerate(spans):
@@ -1884,9 +2159,18 @@ def _process_wav_chunked_stream(data, fs_int, input_fs, n_input, up,
             b = int(round(ratio * end))
             m = b - a
             t0 = time.perf_counter()
-            y, _ = _render_full_array(
-                data[start:end], fs_int, m / float(end - start),
-                pitch_semitones, verbose=False, out_dtype=storage_dtype)
+            if chunk_workdir is not None:
+                chunk_path = os.path.join(chunk_workdir,
+                                          "chunk_%04d.raw" % i)
+                y = np.fromfile(chunk_path, dtype=np.float32).reshape(m, nch)
+                try:
+                    os.unlink(chunk_path)
+                except OSError:
+                    pass
+            else:
+                y, _ = _render_full_array(
+                    data[start:end], fs_int, m / float(end - start),
+                    pitch_semitones, verbose=False, out_dtype=storage_dtype)
             if len(y) != m:
                 if len(y) > m:
                     y = y[:m]
@@ -1914,10 +2198,13 @@ def _process_wav_chunked_stream(data, fs_int, input_fs, n_input, up,
                                    np.ascontiguousarray(y[ov:], dtype=storage_code).tobytes())
             prev_end = b
             del y
-            if verbose:
+            if verbose and chunk_workdir is None:
                 print("[v18] chunk %d/%d done %.1fs total %.1fs" %
                       (i + 1, len(spans), time.perf_counter() - t0,
                        time.perf_counter() - t_all), file=sys.stderr, flush=True)
+        if verbose and chunk_workdir is not None:
+            print("[v18] chunk-process merge done %.1fs" %
+                  (time.perf_counter() - t_all), file=sys.stderr, flush=True)
         spool.flush()
         expect = M * row_bytes
         if spool.size != expect:
@@ -1961,6 +2248,8 @@ def _process_wav_chunked_stream(data, fs_int, input_fs, n_input, up,
                 os.unlink(tmp_path)
             except OSError:
                 pass
+            if chunk_workdir is not None:
+                shutil.rmtree(chunk_workdir, ignore_errors=True)
     info = {"frames": M, "fs": fs_int, "channels": int(nch),
             "device": "cpu_v21_shared_acc_stream", "input_fs": input_fs,
             "input_frames": int(n_input), "working_frames": int(N),
@@ -1975,6 +2264,8 @@ def _process_wav_chunked_stream(data, fs_int, input_fs, n_input, up,
             "path": str(output_path), "output_format": output_format,
             "audio_dtype": "float16" if storage_dtype == np.float16 else "float32",
             "long_file_chunked": True, "streaming_output": True,
+            "chunk_processes": int(actual_proc_count),
+            "chunk_process_internal_workers": inner_workers,
             "chunk_input_frames": int(length), "chunk_overlap_frames": int(overlap),
             "chunk_count": int(len(starts)),
             "chunk_cut_mode": "low_loudness" if cut_records else "uniform_fallback",

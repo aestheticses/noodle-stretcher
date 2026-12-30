@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import nullcontext
 from contextlib import redirect_stderr
 from io import StringIO
 from unittest import mock
@@ -242,6 +243,78 @@ class V2FracGpuTest(unittest.TestCase):
 
 
 class V2FracGpuDisciplineTest(unittest.TestCase):
+    def test_chunk_process_env_default_and_cap(self):
+        cases = [(None, 1), ("", 1), ("abc", 1), ("0", 1), ("1", 1),
+                 ("2", 2), ("3", 3), ("8", 3)]
+        for raw, expected in cases:
+            with mock.patch.dict(os.environ, {}, clear=False):
+                if raw is None:
+                    os.environ.pop("NOODLE_CHUNK_PROCESSES", None)
+                else:
+                    os.environ["NOODLE_CHUNK_PROCESSES"] = raw
+                self.assertEqual(
+                    v18._chunk_process_count(), expected, raw)
+        with mock.patch.object(v18.sys, "frozen", True, create=True):
+            self.assertEqual(
+                v18._chunk_worker_command("job.json"),
+                [sys.executable, "--chunk-worker", "job.json"])
+        with mock.patch.object(v18.sys, "frozen", False, create=True):
+            self.assertEqual(
+                v18._chunk_worker_command("job.json"),
+                [sys.executable, "-m", "noodle_stretcher",
+                 "--chunk-worker", "job.json"])
+
+    def test_chunk_process_disabled_outside_gpu_veryslow(self):
+        from noodle_stretcher.core import v1
+        seen = []
+
+        def fake_process(**kwargs):
+            seen.append(os.environ.get("NOODLE_CHUNK_PROCESSES"))
+            return {"chunk_processes": 1}
+
+        with mock.patch.dict(
+                os.environ, {"NOODLE_CHUNK_PROCESSES": "3"}):
+            with mock.patch.object(
+                    v1, "_input_working_fs", return_value=44100), \
+                    mock.patch.object(
+                        vf, "_frac_core",
+                        lambda *args, **kwargs: nullcontext()), \
+                    mock.patch.object(vf, "_collect_stats", nullcontext), \
+                    mock.patch.object(
+                        v1, "_profile_settings",
+                        return_value=v1._profile_settings("fast")), \
+                    mock.patch.object(
+                        vf.v20, "process_wav", side_effect=fake_process):
+                info = vf.process_wav(
+                    "in.wav", "out.flac", profile="fast", device="cpu",
+                    verbose=False)
+            self.assertEqual(seen, ["1"])
+            self.assertEqual(
+                os.environ.get("NOODLE_CHUNK_PROCESSES"), "3")
+            self.assertEqual(info["device"], "cpu_v2_frac")
+            self.assertFalse(info["gpu_accelerated"])
+
+    def test_chunk_worker_failure_propagates_and_cleans_workdir(self):
+        with tempfile.TemporaryDirectory() as td:
+            data = np.zeros((128, 2), dtype=np.float32)
+            spans = [(0, 64), (64, 128)]
+            failing = [sys.executable, "-c",
+                       "import sys; print('simulated worker failure', "
+                       "flush=True); sys.exit(7)"]
+            with mock.patch.object(
+                    v18, "_chunk_worker_command", return_value=failing):
+                with self.assertRaises(RuntimeError) as caught:
+                    v18._render_chunks_in_processes(
+                        data, 44100, 1.0, 0.0, spans,
+                        os.path.join(td, "out.wav"), 2, False)
+            message = str(caught.exception)
+            self.assertIn("chunk worker failed", message)
+            self.assertIn("rc=7", message)
+            self.assertIn("simulated worker failure", message)
+            self.assertEqual(
+                [x for x in os.listdir(td)
+                 if x.startswith(".noodle_chunks_")], [])
+
     def test_cpu_default_import_does_not_load_torch(self):
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         env = os.environ.copy()
