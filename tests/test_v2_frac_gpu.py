@@ -98,6 +98,32 @@ class V2FracGpuTest(unittest.TestCase):
             self.assertLess(float(np.max(np.abs(d))), 5e-4)
         self.assertGreater(gpu_stats["fades_applied"], 0)
 
+    def test_render_channels_skips_tail_fade_starting_at_output_end(self):
+        from noodle_stretcher.gpu import v2frac_gpu
+        n = 6000
+        T = 3000
+        q = (np.arange(T, dtype=np.float32) * np.float32(0.75)
+             + np.float32(3.0))
+        x = np.ascontiguousarray(_band_signal(n=n), dtype=np.float16)
+        channels = [x[:, 0], x[:, 1]]
+        # 最后一条记录 n0 == T：长度为 0，CPU 会跳过；
+        # 回归用例保证 GPU 的 cs_prev[starts] 不越界。
+        fades = [
+            (100, 50, 13.5, 2000.0),
+            (T, 3, -13.0, float(n)),
+        ]
+        cpu_ys, cpu_stats = vf._render_channels(
+            channels, q, fades, taps=32, phases=16, beta=8.6)
+        gpu_ys, gpu_stats = v2frac_gpu.render_channels_fractional_gpu(
+            channels, q, fades, taps=32, phases=16, beta=8.6)
+        self.assertEqual(cpu_stats, gpu_stats)
+        self.assertEqual(gpu_stats["fades_applied"], 1)
+        self.assertEqual(gpu_stats["fades_skipped"], 1)
+        for cpu, gpu in zip(cpu_ys, gpu_ys):
+            self.assertTrue(np.isfinite(gpu).all())
+            d = gpu.astype(np.float32) - cpu.astype(np.float32)
+            self.assertLess(float(np.max(np.abs(d))), 5e-4)
+
     def test_cleanup_gpu_matches_cpu(self):
         from noodle_stretcher.gpu import v2frac_gpu
         rng = np.random.default_rng(7)

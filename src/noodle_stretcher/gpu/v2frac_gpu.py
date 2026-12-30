@@ -194,7 +194,10 @@ def _apply_fades_cuda(gpu_ys, xpads, q_t, tab_t, n, half, phases, chunk,
     cs = torch.cumsum(bad, 0)
     cs_prev = torch.cat([
         torch.zeros(1, dtype=torch.int64, device=device), cs[:-1]])
-    base_bad = cs_prev[starts]
+    # n0 >= T 的尾部 fade 不参与淡化，但它的 start 会等于 total；
+    # 这些记录不在 seg_ids 中，索引 cs_prev 前把 starts 夹到最后一个有效位置，
+    # 避免 CUDA 的 index out of bounds 断言。
+    base_bad = cs_prev[torch.clamp(starts, max=total - 1)]
     prefix_ok = (cs == base_bad[seg_ids]) & (F0[seg_ids] > 0)
     valid_len = torch.zeros(E, dtype=torch.int64, device=device)
     valid_len.index_add_(0, seg_ids, prefix_ok.to(torch.int64))
