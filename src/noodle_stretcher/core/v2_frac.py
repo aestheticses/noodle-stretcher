@@ -467,13 +467,16 @@ def fractional_zero_crossings(x, scale=None):
 
 
 def plan_events_frac_v2(x, target_frames, dither_seed=None, profile=None,
-                        quiet_mask=None, period_denom=None):
+                        quiet_mask=None, period_denom=None,
+                        insert_accel=None, delete_accel=None):
     """V2-frac：左声道浮点零交叉/浮点周期/浮点累计误差的 insert/delete 计划。
 
     T==N identity；T>N insert（counts + gap_zero_insert）；T<N delete
     （skip + gap_delete_start/len，removed 为浮点周期之和）。
     静音平台处理沿用 V1：长 quiet 平台切活动岛，平台处补/删整数个零样本。
     返回 dict；kind ∈ {identity, silence_all, fallback_endpoint, insert, delete}。
+    ``insert_accel`` / ``delete_accel`` 是可选的原生循环回调（GPU 路径
+    使用）；None 时完全走本函数的纯 Python 参考循环，CPU 默认行为不变。
     """
     x = np.asarray(x, dtype=np.float64)
     if x.ndim != 1:
@@ -586,7 +589,30 @@ def plan_events_frac_v2(x, target_frames, dither_seed=None, profile=None,
     ge_py = gap_ends.tolist()
     T_over_N = T / float(N)
     td_over_N = (T - N) / float(N)
+    has_dither = (dither_mode == "uniform" and dither_amplitude != 0.0)
     if T > N:
+        if insert_accel is not None:
+            # 等价于下面的 Python 循环；counts/gap_zero/inserted 由已验证
+            # 的原生内核计算，失败时抛错而不是静默改走另一套结果。
+            gap_starts_i = np.asarray(gap_starts, dtype=np.int64)
+            gap_ends_i = np.asarray(gap_ends, dtype=np.int64)
+            counts, gap_zero, inserted = insert_accel(
+                N=N, T=T, anchors=anchors, periods=periods, dither=dither,
+                gap_starts=gap_starts_i, gap_ends=gap_ends_i,
+                rule_zero_sign=(rule == "zero_sign"),
+                has_dither=has_dither)
+            counts = np.asarray(counts, dtype=np.int32, order="C")
+            gap_zero = np.asarray(gap_zero, dtype=np.int64, order="C")
+            raw_zero = int(gap_zero.sum())
+            plan.update(
+                kind="insert", anchors=anchors, ends=ends, periods=periods,
+                counts=counts, inserted=float(inserted),
+                gap_zero_insert=gap_zero,
+                gap_starts=gap_starts_i, gap_ends=gap_ends_i,
+                raw_zero_inserted=raw_zero,
+                natural_len=float(N + inserted + raw_zero),
+            )
+            return plan
         gap_zero = np.zeros(ng, dtype=np.int64)
         counts_py = []
         extra = 0.0          # 已插入的额外输出帧数（浮点：副本 p 之和 + 整数补零）
@@ -651,6 +677,33 @@ def plan_events_frac_v2(x, target_frames, dither_seed=None, profile=None,
     # 2*err < -p 就跳过当前整周期；跳过下一锚点（i += 2）避免与当前周期重叠。
     # 长静音平台只从平台末尾删整数零样本，round 规则 floor(-err+0.5) 同 V1 的
     # (-err_end_num + N//2)//N；gap_delete_start/len 为整数。
+    if delete_accel is not None:
+        # 等价于下面的 Python 循环；skip/gap_delete/计数由原生内核计算。
+        # removed 仍由本函数对 periods[skip] 做 np.sum，与参考逐位一致。
+        gap_starts_i = np.asarray(gap_starts, dtype=np.int64)
+        gap_ends_i = np.asarray(gap_ends, dtype=np.int64)
+        (skip, gap_delete_start, gap_delete_len,
+         skip_count, _removed_total) = delete_accel(
+            N=N, T=T, anchors=anchors, periods=periods, dither=dither,
+            gap_starts=gap_starts_i, gap_ends=gap_ends_i,
+            rule_zero_sign=(rule == "zero_sign"))
+        skip = np.asarray(skip, dtype=bool, order="C")
+        gap_delete_start = np.asarray(
+            gap_delete_start, dtype=np.int64, order="C")
+        gap_delete_len = np.asarray(
+            gap_delete_len, dtype=np.int64, order="C")
+        removed = float(np.sum(periods[skip])) if np.any(skip) else 0.0
+        raw_deleted = int(gap_delete_len.sum())
+        plan.update(
+            kind="delete", anchors=anchors, ends=ends, periods=periods,
+            skip=skip, removed=removed, skip_count=int(skip_count),
+            gap_delete_start=gap_delete_start,
+            gap_delete_len=gap_delete_len,
+            gap_starts=gap_starts_i, gap_ends=gap_ends_i,
+            raw_deleted=raw_deleted,
+            natural_len=float(N - removed - raw_deleted),
+        )
+        return plan
     gap_delete_start = np.full(ng, -1, dtype=np.int64)
     gap_delete_len = np.zeros(ng, dtype=np.int64)
     skip = np.zeros(m, dtype=bool)
@@ -1332,9 +1385,19 @@ def stretch_band_v2_frac_joint(x, fs, target_frames, lo_hz, hi_hz,
     quiet_mask = None
     if nc == 2:
         quiet_mask = _quiet_mask(L) & _quiet_mask(R)
+    insert_accel = None
+    delete_accel = None
+    if device == "gpu":
+        # 原生规划器仅 GPU 路径启用；CPU 默认继续走纯 Python 参考循环。
+        from ..gpu import planner_native
+        insert_accel = planner_native.get_insert_accelerator()
+        if insert_accel is not None:
+            delete_accel = planner_native.get_delete_accelerator()
     plan = plan_events_frac_v2(L, T, dither_seed=v1.V1_DITHER_SEED,
                                profile=profile, quiet_mask=quiet_mask,
-                               period_denom=params["period_denom"])
+                               period_denom=params["period_denom"],
+                               insert_accel=insert_accel,
+                               delete_accel=delete_accel)
     kind = plan["kind"]
     if kind == "identity":
         _add_stats(bands_total=1, bands_identity=1)
@@ -1489,7 +1552,8 @@ def stretch_signal_v2_frac_components(data, fs, target_frames, verbose=False,
         data, dtype=np.float16 if profile == "ultrafast" else np.float32)
     cleanup_fn = None
     if device == "gpu":
-        from ..gpu import v2frac_gpu
+        from ..gpu import planner_native, v2frac_gpu
+        planner_native.reset_counters()
         v2frac_gpu.reset_counters()
         cleanup_fn = v2frac_gpu.fft_cleanup_gpu
     with _collect_stats():
@@ -1514,7 +1578,7 @@ def run_chunk_worker(job_path):
     """
     import json
     from . import v18
-    from ..gpu import v2frac_gpu
+    from ..gpu import planner_native, v2frac_gpu
 
     with open(job_path, "r", encoding="utf-8") as fh:
         job = json.load(fh)
@@ -1527,6 +1591,7 @@ def run_chunk_worker(job_path):
 
     profile = "veryslow"
     v1._profile_settings(profile)
+    planner_native.reset_counters()
     v2frac_gpu.reset_counters()
     cleanup_fn = v2frac_gpu.fft_cleanup_gpu
     orig = v18.stretch_signal_v18_components
@@ -1601,7 +1666,8 @@ def process_wav(input_path, output_path, ratio=1.2, pitch_semitones=0.0,
             "GPU backend first milestone supports profile='veryslow' only; "
             "use --device cpu for %s" % (profile,))
     if device == "gpu":
-        from ..gpu import v2frac_gpu
+        from ..gpu import planner_native, v2frac_gpu
+        planner_native.reset_counters()
         v2frac_gpu.reset_counters()
     cleanup_fn = None
     if device == "gpu":
@@ -1651,8 +1717,9 @@ def process_wav(input_path, output_path, ratio=1.2, pitch_semitones=0.0,
         info["algorithm_label"] = "V2-frac veryslow (float period + fractional delay)"
     gpu_counters = None
     if device == "gpu":
-        from ..gpu import v2frac_gpu
+        from ..gpu import planner_native, v2frac_gpu
         gpu_counters = v2frac_gpu.get_counters()
+        planner_counters = planner_native.get_counters()
         chunk_worker_count = int(info.get("chunk_processes", 1))
         gpu_used = (int(gpu_counters.get("gpu_render_calls", 0)) > 0
                     or int(gpu_counters.get("gpu_cleanup_calls", 0)) > 0
@@ -1667,6 +1734,20 @@ def process_wav(input_path, output_path, ratio=1.2, pitch_semitones=0.0,
             "torch_cuda_insert_q_shared_fade_sinc_and_fft_cleanup")
         info["gpu_accelerated_stage"] = (
             "insert_q_mapping_seam_fade_sinc_render_and_fft_cleanup")
+        native_insert_calls = int(
+            planner_counters.get("native_insert_calls", 0))
+        native_delete_calls = int(
+            planner_counters.get("native_delete_calls", 0))
+        native_calls = native_insert_calls + native_delete_calls
+        info["gpu_planner_backend"] = (
+            "native_aot_insert_delete_c" if native_calls
+            else "python_reference")
+        info["gpu_planner_native_calls"] = native_calls
+        info["gpu_planner_native_insert_calls"] = native_insert_calls
+        info["gpu_planner_native_delete_calls"] = native_delete_calls
+        info["gpu_planner_native_scope"] = (
+            "parent_process_only_chunk_workers_not_aggregated"
+            if chunk_worker_count > 1 else "parent_process")
         info["gpu_render_calls"] = int(gpu_counters.get("gpu_render_calls", 0))
         info["gpu_render_fallbacks"] = int(
             gpu_counters.get("gpu_render_fallbacks", 0))
