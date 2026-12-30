@@ -245,8 +245,8 @@ class V2FracGpuTest(unittest.TestCase):
 class V2FracGpuDisciplineTest(unittest.TestCase):
     def test_chunk_process_env_default_and_cap(self):
         cases = [(None, 1), ("", 1), ("abc", 1), ("0", 1), ("1", 1),
-                 ("2", 2), ("3", 3), ("5", 5), ("6", 6), ("7", 6),
-                 ("8", 6)]
+                 ("2", 2), ("3", 3), ("5", 5), ("6", 6), ("7", 7),
+                 ("8", 8), ("9", 8), ("16", 8)]
         for raw, expected in cases:
             with mock.patch.dict(os.environ, {}, clear=False):
                 if raw is None:
@@ -258,9 +258,19 @@ class V2FracGpuDisciplineTest(unittest.TestCase):
         for processes, expected in [(1, 4), (2, 4), (3, 4), (4, 4),
                                     (5, 3), (6, 2), (7, 2),
                                     (8, 2)]:
-            self.assertEqual(
-                v18._chunk_inner_worker_count(processes), expected,
-                processes)
+                self.assertEqual(
+                    v18._chunk_inner_worker_count(processes), expected,
+                    processes)
+        for raw, expected in [(None, 0.0), ("", 0.0), ("abc", 0.0),
+                              ("-1", 0.0), ("0", 0.0), ("0.5", 0.5),
+                              ("2", 2.0), ("2.5", 2.5)]:
+            with mock.patch.dict(os.environ, {}, clear=False):
+                if raw is None:
+                    os.environ.pop("NOODLE_CHUNK_STAGGER_S", None)
+                else:
+                    os.environ["NOODLE_CHUNK_STAGGER_S"] = raw
+                self.assertEqual(
+                    v18._chunk_start_stagger_seconds(), expected, raw)
         with mock.patch.object(v18.sys, "frozen", True, create=True):
             self.assertEqual(
                 v18._chunk_worker_command("job.json"),

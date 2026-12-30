@@ -1842,7 +1842,7 @@ def _process_wav_chunked(data, fs_int, input_fs, n_input, up,
     return info
 
 
-MAX_CHUNK_PROCESSES = 6
+MAX_CHUNK_PROCESSES = 8
 
 
 def _chunk_process_count():
@@ -1859,6 +1859,16 @@ def _chunk_process_count():
 def _chunk_inner_worker_count(process_count):
     """每个 chunk worker 的 V20 带内线程默认值，随进程数收紧。"""
     return max(2, min(4, (os.cpu_count() or 8) // int(process_count)))
+
+
+def _chunk_start_stagger_seconds():
+    """相邻 chunk worker 的启动间隔（秒）；NOODLE_CHUNK_STAGGER_S，默认 0。"""
+    raw = os.environ.get("NOODLE_CHUNK_STAGGER_S", "0")
+    try:
+        n = float(raw)
+    except (TypeError, ValueError):
+        return 0.0
+    return max(0.0, n)
 
 
 def _chunk_worker_command(job_path):
@@ -2023,9 +2033,12 @@ def _render_chunks_in_processes(data, fs_int, ratio, pitch_semitones, spans,
         env.setdefault("V20_WORKERS", str(default_inner))
         inner_workers = int(env["V20_WORKERS"])
         env["NOODLE_STRETCHER_HIDDEN_CHILD"] = "1"
+        stagger_s = _chunk_start_stagger_seconds()
         for wi, bucket in enumerate(buckets):
             if not bucket:
                 continue
+            if stagger_s > 0.0 and procs:
+                time.sleep(stagger_s)
             job = {"input_raw": str(raw_path),
                    "shape": [int(data.shape[0]), nch], "fs": int(fs_int),
                    "pitch": float(pitch_semitones), "out_dir": str(workdir),
@@ -2041,6 +2054,10 @@ def _render_chunks_in_processes(data, fs_int, ratio, pitch_semitones, spans,
             job_guard.assign(proc)
             procs.append({"idx": wi, "proc": proc, "log_fh": log_fh,
                           "log_path": log_path})
+            if verbose and stagger_s > 0.0:
+                print("[v18] chunk worker %d launched %.1fs after t0" %
+                      (wi, time.perf_counter() - t0),
+                      file=sys.stderr, flush=True)
         results = {}
         last_done = -1
         stopping = False
@@ -2153,8 +2170,10 @@ def _process_wav_chunked_stream(data, fs_int, input_fs, n_input, up,
             level=int(ZSTD_SPOOL_LEVEL), shuffle_lanes=int(row_bytes))
         if proc_workers > 1 and len(spans) >= 2 and storage_dtype == np.float32:
             if verbose:
-                print("[v18] chunk-processes requested=%d spans=%d; "
-                      "preparing workers" % (proc_workers, len(spans)),
+                print("[v18] chunk-processes requested=%d spans=%d "
+                      "stagger=%.2fs; preparing workers" %
+                      (proc_workers, len(spans),
+                       _chunk_start_stagger_seconds()),
                       file=sys.stderr, flush=True)
             chunk_workdir, actual_proc_count, inner_workers = \
                 _render_chunks_in_processes(
