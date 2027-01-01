@@ -46,7 +46,7 @@
   最终多倍率后EQ表、双语试听页与 `docs/audio/<四首>/` 40 个约 220 kbps Opus；旧顶层
   8 个 180 kbps Opus 保留。Release 说明位于 GitHub Release 页面（不入 zip，避免 zip
   自身哈希自引用）；zip 与 9 份第三方源码归档的大小/SHA256 见 Release 附件
-  `noodle-stretcher_v1.5.0_SHA256SUMS.txt`。同一 `v1.5.0` Release 的预编译 zip 与总校验
+  `SHA256SUMS.txt`。同一 `v1.5.0` Release 的预编译 zip 与总校验
   附件原地替换。
 - **源码回归（2027-01-01 实测）**：全量 **121 项：114 通过、6 项失败、1 项跳过**。
   6 项失败仍为既有问题（5 项 `test_ui_v1_integration` 逐样本严格相等、1 项
