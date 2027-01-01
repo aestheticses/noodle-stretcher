@@ -52,11 +52,11 @@ V21_TILE_SECONDS = float(os.environ.get("V21_TILE_SECONDS", "5.0"))
 V21_FULL_CLEANUP_MAX_RATE = int(os.environ.get("V21_FULL_CLEANUP_MAX_RATE", "16000"))
 
 
-def _profile_tables(profile):
+def _profile_tables(profile, ratio=1.0):
     profile = normalize_profile(profile)
     if profile == "veryslow":
         return (v20.V20_BAND_EDGES, v20.V20_CORE_BAND_TARGET_FS,
-                v20.V20_FIXED_GAINS, v20.V20_POSTEQ_TABLE)
+                v20.V20_FIXED_GAINS, v20.v20_posteq_table_for_ratio(ratio))
     if profile == "fast":
         return (v20.V20_FAST_BAND_EDGES, v20.V20_FAST_BAND_TARGET_FS,
                 v20.V20_FAST_FIXED_GAINS, v20.V20_FAST_POSTEQ_TABLE)
@@ -491,7 +491,9 @@ def _stretch_signal_v21_tiled_impl(data, fs, target_frames, verbose=False,
     T = int(target_frames)
     if T < 1:
         raise ValueError("target_frames must be >=1")
-    edges, band_target_fs, fixed_gains, posteq_table = _profile_tables(profile)
+    core_ratio = float(T) / float(N)
+    edges, band_target_fs, fixed_gains, posteq_table = _profile_tables(
+        profile, core_ratio)
     if fixed_gains is None:
         raise ValueError("V21 tiled requires the fixed calibration gains of veryslow/fast")
     last = len(edges) - 1
@@ -509,7 +511,7 @@ def _stretch_signal_v21_tiled_impl(data, fs, target_frames, verbose=False,
     t0 = time.perf_counter()
     freqs = np.fft.rfftfreq(N, 1.0 / float(fs))
     df = gpu2pipe.STANDARD_BAND_FS / float(N)
-    widths = v19._v19_transition_widths(edges, df)
+    widths = v19._v19_transition_widths(edges, df, ratio=float(T) / float(N))
     nyq = float(fs) / 2.0
     Xs = []
     low_out = np.empty((T, nc), dtype=np.float64)

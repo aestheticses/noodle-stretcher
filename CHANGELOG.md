@@ -4,6 +4,27 @@
 
 仅 GPU 分支 `perf/gpu-chunk-processes`；`main` 仍为 1.5.0。
 
+### 2027-01-01 算法修复：最终多倍率后EQ与联动过渡带（版本号仍为 1.5.1）
+- **veryslow 后EQ**：以 `posteq5_tables_final.npz` 取代旧单倍率后EQ表
+  （`posteq_table_sha256=3cb3ea29bb22db24857c577ce9f4de000822fb2d2baa53b324cc56e81da92117`）。
+  按实际核心倍率 `r=T/N` 选表：`r≤0.5` 用 0.5 行；0.5/0.8/1.0/1.038/1.1/1.25/2.0
+  之间按 `log2(r)` 插值；`r==1.0` 为零表旁路；`1<r≤1.038` 直接用 1.038 表以跨过
+  1× 旁路的不连续点；范围外夹端点。1.25× 行采用 dB 增益减半版；fast/ultrafast
+  保留原有单倍率表，最终表也只按 veryslow 核心标定。
+- **过渡带宽度**：V19 的 `_v19_transition_widths(..., ratio)` 在顺序与并行路径都按
+  `T/N` 联动；`r≤1` 为 0.02×较窄带宽，1.25× 为 0.03，2× 为 0.08，之后平滑饱和
+  趋近约 0.0843，仍受 `4df` 下界约束。
+- **调用链路**：V20 veryslow（核心降采样与非降采样）、V21 veryslow、V21-tiled
+  veryslow 均使用动态表；`v2_frac` 输出元数据写 `posteq_table`、
+  `posteq_table_sha256`、`posteq_selection`、`core_ratio`（非 veryslow 保留各自旧表说明）。
+- **打包**：`packaging/noodle_stretcher_gpu.spec` 的显式 `datas` 加入
+  `posteq5_tables_final.npz`；`pyproject.toml` 的 `core/*.npz` 规则已覆盖安装包。
+  本次**未重建 exe**；2026-12-31 的本地 1.5.1 exe 不含本次修复。
+- **测试**：新增/同步 `tests/test_posteq_final.py`（7 项）与
+  `tests/test_v19_transition_ratio.py`（5 项）。全量 **160 项：153 通过、6 项既有失败、
+  1 跳过**（既有失败为 5 项 `test_ui_v1_integration` 与 1 项 `test_v21_tiled`，与改前
+  记录同名）。新增与 V20 相关专项 18 项全部通过；本机 RTX 4060 Ti CUDA 可用。
+
 ### 长文件多进程改为默认自动
 - 长文件 GPU veryslow（float32 流式）路径不再要求手动设置 `NOODLE_CHUNK_PROCESSES`，
   按外层约 40 秒的块数 `N` 自动推导并行形状（沿用“先除法、再向上取整”的思路）：

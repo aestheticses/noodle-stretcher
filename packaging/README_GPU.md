@@ -6,6 +6,11 @@
 
 仅 GPU 分支 `perf/gpu-chunk-processes`（`main` 仍为 1.5.0）。本版默认长文件自动多进程（`B=ceil(N/8)`、`P=ceil(N/B)`、`W=min(4,ceil(9/P))`），并把 AOT 原生内核打入 exe。
 
+> **2027-01-01 源码修复（版本号仍为 1.5.1）**：新增最终多倍率后EQ表
+> `core/posteq5_tables_final.npz` 与联动过渡带；`noodle_stretcher_gpu.spec` 已把该表加入
+> `datas`。**下列 2026-12-31 构建的 1.5.1 exe 未重建，不含本次修复**；下次同版本重建时
+> 会一并打入。仓库仍只提交源码，不发布 exe。
+
 - 构建目录：`_work\gpu_v151_build_20261231\dist\音乐拉面师傅_GPU\`
 - 本地自用副本：`F:\DSH\publish\noodle-stretcher_GPU_v1.5.1_20261231\音乐拉面师傅_GPU\`
 - 共 **2,557 文件 / 4,607,612,312 B（约 4,393.9 MiB）**；exe **39,616,255 B**，SHA256

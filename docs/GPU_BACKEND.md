@@ -68,6 +68,14 @@ $env:PYTHONPATH = "$PWD\src"
 
 `v19`/`v20` 只增加可选 `cleanup_fn` 透传；不传时调用路径与签名语义保持原样。GPU 运行在元数据中写 `device="gpu_cuda_v2_frac"`、`gpu_accelerated`、`gpu_backend`、渲染/cleanup 调用计数与设备名，以及 `gpu_planner_backend`、`gpu_planner_native_calls`、`gpu_planner_native_insert_calls`、`gpu_planner_native_delete_calls`、`gpu_planner_native_delete_mapping_calls`、`gpu_delete_mapping_backend`、`gpu_planner_native_scope`。DLL 缺失或 ABI 不匹配时自动回退纯 Python；`NOODLE_DISABLE_NATIVE_PLANNER=1` 禁用全部原生，`NOODLE_DISABLE_NATIVE_MAPPING=1` 只禁用 delete 映射构造；`NOODLE_PLANNER_DLL` 可指定 DLL 路径。
 
+2027-01-01 起，veryslow 的后EQ虽仍在 CPU 宿主执行，但表改为按每次核心调用的
+实际倍率 `T/N` 从 `posteq5_tables_final.npz` 选行/按 `log2(T/N)` 插值（V19 顺序/并行、
+V20、V21、V21-tiled 的 veryslow 入口一致；fast/ultrafast 保留原表单）。过渡带宽度
+同样按 `T/N` 联动（≤1 为 0.02，1.25× 为 0.03，2× 为 0.08，之后趋近约 0.0843，受
+`4df` 下界约束）。GPU 替换边界（延迟导入 torch、sinc/fade/cleanup 在 GPU、分带外围
+与后EQ在 CPU）不变；`v2_frac` 输出元数据新增 `posteq_table`、`posteq_table_sha256`、
+`posteq_selection` 与 `core_ratio`。**版本号仍为 1.5.1。**
+
 共享映射不变量保持不变：
 
 - `stereo_mode="per_band_left_fractional_plan_shared_by_right"`
@@ -91,6 +99,8 @@ GPU 不是 CPU 的逐位相同实现：sinc 的 f32 归约顺序、cuFFT 与 poc
 2026-12-31 加入原生双路径规划器后的全量测试：**137 项，130 通过、6 失败、1 跳过**；原生专项 8 项全部通过。同日加入原生 delete 映射构造后全量 **143 项，136 通过、6 失败、1 跳过**，6 项既有失败与基线相同（5 项 `test_ui_v1_integration` + 1 项 `test_v21_tiled`）；原生专项 14 项、GPU 专项 13 项全部通过。随机 fuzz 500 组计划 × fade 开/关，`q` 位模式与 fade 字段 0 不一致；40 s 真实音频 87 个 delete 频带的 `q`/fade 对拍 0 不一致（632,364 条 fade）。
 
 同日加入可选块级 trace 后全量 **146 项，139 通过、6 失败、1 跳过**（既有失败项不变）；`tests/test_chunk_trace.py` 3 项通过，原生专项 + GPU 专项 27 项通过。trace 由 `NOODLE_CHUNK_TRACE_DIR` 开启，默认未设置时不建目录/文件/日志，不改变计算或输出。
+
+2027-01-01 移植最终多倍率后EQ表与联动过渡带后全量 **160 项：153 通过、6 失败、1 跳过**（6 项失败与上列既有失败同名：5 项 `test_ui_v1_integration` + 1 项 `test_v21_tiled`）。新增 `test_posteq_final` 7 项、`test_v19_transition_ratio` 5 项与 `test_v20` 6 项共 18 项全部通过；版本号仍为 1.5.1。
 
 ## 2026-12-28 历史基线（移除 CPU 加速后的 GPU 版）
 

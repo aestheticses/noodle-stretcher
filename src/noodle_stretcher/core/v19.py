@@ -25,7 +25,18 @@ from . import v17, v18
 from ..gpu import gpu2pipe
 
 # 2026-12-26 用户要求：V19 频带数量不变，分频过渡带相对宽度 0.10→0.02。
+# 2027-01-01 用户要求：过渡带宽度与拉长倍率联动，但不要宽到完全盖住带间凹陷。
+# 标定点：ratio<=1 为 0.02；1.25x 为 0.03；2x 为 0.08。
+# 1x 处斜率为 0，2x 处斜率不为 0；用平滑饱和曲线
+#   t=ratio-1, f=0.02 + GAIN*(1-exp(-K*t^2)) 拟合这三点。
+# K、GAIN 由 1.25x 和 2x 两个标定点在构建时求出；曲线在 2x 之后继续缓慢
+# 趋近约 0.0843，不在 2x 截平。过渡比仍受 4df 下界约束。
 V19_TRANSITION_WIDTH_RATIO = 0.02
+V19_TRANSITION_WIDTH_RATIO_AT_1_25 = 0.03
+V19_TRANSITION_WIDTH_RATIO_AT_2 = 0.08
+V19_TRANSITION_WIDTH_RATIO_KNEE = 2.0
+V19_TRANSITION_WIDTH_SMOOTH_K = 2.704465208885661
+V19_TRANSITION_WIDTH_SMOOTH_GAIN = 0.06430220975908302
 # 2026-12-27 WP-D1：整段 FFT 频域滤波是圆周卷积，窗口末尾的后振铃会绕回开头。
 # 开头是低电平静音（如《幽蘭操 1》前 0.34s）时，被逐带独立拉伸破坏带间抵消后
 # 就成为可听见的衰减杂音。rfft 前在末尾补 V19_FFT_PAD_SECONDS 秒零（只吸收
@@ -42,13 +53,31 @@ def _rms_f32(x):
     return math.sqrt(s / float(x.size))
 
 
-def _v19_transition_widths(edges, df):
-    """V19 的 0.02 相对过渡宽；V20 复用该函数但传自己的边界。"""
+def _v19_transition_ratio(ratio):
+    """按拉伸倍率求过渡比；压缩和原速返回基准值（向后兼容）。"""
+    ratio = float(ratio)
+    base = float(V19_TRANSITION_WIDTH_RATIO)
+    if not math.isfinite(ratio) or ratio <= 1.0:
+        return base
+    t = ratio - 1.0
+    gain = float(V19_TRANSITION_WIDTH_SMOOTH_GAIN)
+    k = float(V19_TRANSITION_WIDTH_SMOOTH_K)
+    return base + gain * (1.0 - math.exp(-k * t * t))
+
+
+def _v19_transition_widths(edges, df, ratio=1.0):
+    """V19 相对过渡宽；ratio 为拉伸倍率（target_frames/n_frames）。
+
+    ratio<=1 时沿用旧版固定 V19_TRANSITION_WIDTH_RATIO；ratio>1 时按
+    _v19_transition_ratio 的联动曲线加宽。V20/V21 复用该函数，
+    但各自传自己的边界和实际拉伸倍率。
+    """
+    factor = _v19_transition_ratio(ratio)
     widths = [0.0] * len(edges)
     for k in range(1, len(edges) - 1):
         wl = float(edges[k]) - float(edges[k - 1])
         wr = float(edges[k + 1]) - float(edges[k])
-        widths[k] = max(4.0 * float(df), V19_TRANSITION_WIDTH_RATIO * min(wl, wr))
+        widths[k] = max(4.0 * float(df), factor * min(wl, wr))
     return widths
 
 
@@ -283,7 +312,7 @@ def stretch_signal_v19_components(data, fs, target_frames, verbose=False, edges=
     nfft = N + fft_pad
     freqs = np.fft.rfftfreq(nfft, 1.0 / float(fs)).astype(np.float32)
     df = gpu2pipe.STANDARD_BAND_FS / float(N)
-    widths = _v19_transition_widths(edges, df)
+    widths = _v19_transition_widths(edges, df, ratio=float(T) / float(N))
     nyq = float(fs) / 2.0
     Xs = []
     zprevs = []
@@ -397,7 +426,7 @@ def _stretch_signal_v19_components_parallel(data, fs, target_frames, verbose,
     nfft = N + fft_pad
     freqs = np.fft.rfftfreq(nfft, 1.0 / float(fs)).astype(np.float32)
     df = gpu2pipe.STANDARD_BAND_FS / float(N)
-    widths = _v19_transition_widths(edges, df)
+    widths = _v19_transition_widths(edges, df, ratio=float(T) / float(N))
     nyq = float(fs) / 2.0
     t0 = time.perf_counter()
     Xs = []

@@ -19,6 +19,8 @@ a = Analysis(
          "noodle_stretcher/core"),
         (str(ROOT / "src" / "noodle_stretcher" / "core" / "v20_fast_calibration.npz"),
          "noodle_stretcher/core"),
+        (str(ROOT / "src" / "noodle_stretcher" / "core" / "posteq5_tables_final.npz"),
+         "noodle_stretcher/core"),
         # AOT insert/delete 规划与 delete 映射内核（.gitignore 忽略 DLL，
         # 构建前需用 tools/build_planner_native.py 生成）。
         (str(ROOT / "src" / "noodle_stretcher" / "gpu" / "planner_kernel.dll"),
