@@ -1,0 +1,293 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Three-Algorithm Listening · 4 Original Files</title>
+<style>
+  :root { --bg:#2a2c2f; --panel:#33363a; --head:#2d3033; --line:#484c52; --text:#dedfdb; --dim:#a6aab0; --link:#c9b481; --focus:#d1b26a; }
+  * { box-sizing:border-box; }
+  html { color-scheme:dark; }
+  body { margin:0; background:var(--bg); color:var(--text); font:12px/1.45 "Segoe UI","Microsoft YaHei","PingFang SC",system-ui,sans-serif; }
+  main { max-width:1180px; margin:0 auto; padding:15px 18px 22px; }
+  header { padding:0 0 3px; }
+  h1 { margin:0 0 4px; font-size:18px; line-height:1.25; font-weight:600; letter-spacing:.01em; }
+  .sub { margin:0; color:var(--dim); font-size:11px; }
+  .track { margin-top:11px; background:var(--panel); border:1px solid var(--line); border-radius:5px; overflow:hidden; }
+  .thead { display:flex; gap:10px 16px; align-items:baseline; flex-wrap:wrap; padding:7px 11px; background:var(--head); border-bottom:1px solid var(--line); }
+  .tno { color:var(--dim); font-size:11px; font-variant-numeric:tabular-nums; }
+  .ttitle { font-size:13px; font-weight:600; letter-spacing:.005em; }
+  .tmeta { color:var(--dim); font-size:10px; margin-left:auto; white-space:nowrap; }
+  .twrap { overflow-x:auto; }
+  table { width:100%; border-collapse:collapse; min-width:760px; table-layout:fixed; }
+  col.c1 { width:132px; }
+  th, td { padding:4px 8px; border-top:1px solid var(--line); vertical-align:middle; }
+  tr:first-child > * { border-top:0; }
+  th { background:#2d3033; color:#c9ccd0; font-size:10.5px; font-weight:600; text-align:left; letter-spacing:.02em; padding-top:5px; padding-bottom:5px; }
+  td.c { font-size:11px; color:#dedfdb; }
+  td.c .dim { color:var(--dim); font-size:10px; }
+  audio { display:block; width:100%; height:27px; background:#24272a; border-radius:3px; }
+  tr.original audio { height:28px; }
+  .cell-note { display:block; margin:0 0 2px 1px; color:var(--dim); font-size:9.5px; line-height:1.25; }
+  .attr { padding:5px 11px 7px; border-top:1px solid var(--line); color:var(--dim); font-size:10px; line-height:1.45; }
+  .attr a { color:var(--link); text-decoration:none; }
+  .attr a:hover { text-decoration:underline; }
+  footer { margin-top:10px; color:var(--dim); font-size:10px; line-height:1.55; }
+  footer a { color:var(--link); text-decoration:none; }
+  @media (max-width:720px) { main { padding:11px 10px 18px; } .tmeta { width:100%; margin-left:0; white-space:normal; } h1 { font-size:16px; } }
+</style>
+</head>
+<body>
+<main>
+<header>
+<div class="hrow">
+<h1>Three-Algorithm Listening · 4 Original Files</h1>
+<nav class="langs" aria-label="Language"><a href="listening.html" lang="zh-CN" hreflang="zh-CN">中文</a><span aria-current="true">English</span></nav>
+</div>
+<p class="sub">40 listening files: each track = 1 original file + 3 algorithms × 3 conditions (0.8× duration with −2 semitones / 1.25× / 2×). Updated 2027-01-01.</p>
+<p class="sub">Ogg Opus · VBR, about 220 kbps (measured 204.6–232.4 kbps; mean 219.1 kbps) · 48 kHz · stereo. Transcoded only from 24-bit / 44.1 kHz FLAC masters; no audio was re-rendered. <strong>These are lossy listening previews.</strong> Objective readings shown here, such as −22.805 LUFS, apply to the FLAC masters only (39 aligned to −22.805 LUFS; the shortened 02 original.flac master measures −22.850 LUFS, 0.045 LU lower), not to decoded Opus. Loudness alignment of the masters used static gain only, with no compression or limiting.</p>
+<p class="sub">SLCI-TSM 1.5.1 GPU (veryslow, final ratio-linked transition widths + final postEQ; the halved dB gain for the 1.25× row was adopted, table selected by actual core ratio) · Tachyon 2.2.1 Q4 Demo · Rubber Band 4.0.0 R3 (--fine). No blind testing; all labels are shown. The Tachyon 0.8× / −2 semitone cell is “Tachyon time compression + resampling pitch shift”.</p>
+<p class="sub">Master update log: the 1.25× row of the final postEQ table was halved in dB and adopted; the four SLCI-TSM 1.25× files were redone with the new table. The 02 original remains 510,329 frames / 11.572 s; the other 36 files are unchanged. This delivery only transcodes the 40 finished FLAC files to Opus; neither the audio algorithms nor the masters were changed.</p>
+</header>
+<section class="track">
+<div class="thead">
+<span class="tno">01</span>
+<span class="ttitle">Symphony No. 5, Op. 67 – IV. Allegro</span>
+<span class="tmeta">Original length 14.510 s · Public Domain Mark 1.0 Universal</span>
+</div>
+<div class="twrap"><table>
+<colgroup><col class="c1"><col><col><col></colgroup>
+<thead><tr>
+<th>Condition</th>
+<th>SLCI-TSM</th>
+<th>Tachyon</th>
+<th>Rubber Band R3</th>
+</tr></thead>
+<tbody>
+<tr class="original">
+<td class="c">Original<br><span class="dim">1.0× speed</span></td>
+<td colspan="3"><audio controls preload="none" aria-label="Symphony No. 5, Op. 67 – IV. Allegro, original file" src="audio/01_symphony_no5_iv/original.opus"></audio></td>
+</tr>
+<tr>
+<td class="c">0.8× duration<br><span class='dim'>−2 semitones</span></td>
+<td>
+<audio controls preload="none" aria-label="Symphony No. 5, Op. 67 – IV. Allegro, SLCI-TSM, 0.8× duration · −2 semitones" src="audio/01_symphony_no5_iv/slci-tsm__x0.8_p-2st.opus"></audio>
+</td>
+<td>
+<span class="cell-note">Tachyon time compression + resampling pitch shift</span>
+<audio controls preload="none" aria-label="Symphony No. 5, Op. 67 – IV. Allegro, Tachyon, 0.8× duration · −2 semitones" src="audio/01_symphony_no5_iv/tachyon__x0.8_p-2st.opus"></audio>
+</td>
+<td>
+<audio controls preload="none" aria-label="Symphony No. 5, Op. 67 – IV. Allegro, Rubber Band R3, 0.8× duration · −2 semitones" src="audio/01_symphony_no5_iv/rubberband-r3__x0.8_p-2st.opus"></audio>
+</td>
+</tr>
+<tr>
+<td class="c">1.25× duration</td>
+<td>
+<audio controls preload="none" aria-label="Symphony No. 5, Op. 67 – IV. Allegro, SLCI-TSM, 1.25× duration" src="audio/01_symphony_no5_iv/slci-tsm__x1.25.opus"></audio>
+</td>
+<td>
+<audio controls preload="none" aria-label="Symphony No. 5, Op. 67 – IV. Allegro, Tachyon, 1.25× duration" src="audio/01_symphony_no5_iv/tachyon__x1.25.opus"></audio>
+</td>
+<td>
+<audio controls preload="none" aria-label="Symphony No. 5, Op. 67 – IV. Allegro, Rubber Band R3, 1.25× duration" src="audio/01_symphony_no5_iv/rubberband-r3__x1.25.opus"></audio>
+</td>
+</tr>
+<tr>
+<td class="c">2× duration</td>
+<td>
+<audio controls preload="none" aria-label="Symphony No. 5, Op. 67 – IV. Allegro, SLCI-TSM, 2× duration" src="audio/01_symphony_no5_iv/slci-tsm__x2.opus"></audio>
+</td>
+<td>
+<audio controls preload="none" aria-label="Symphony No. 5, Op. 67 – IV. Allegro, Tachyon, 2× duration" src="audio/01_symphony_no5_iv/tachyon__x2.opus"></audio>
+</td>
+<td>
+<audio controls preload="none" aria-label="Symphony No. 5, Op. 67 – IV. Allegro, Rubber Band R3, 2× duration" src="audio/01_symphony_no5_iv/rubberband-r3__x2.opus"></audio>
+</td>
+</tr>
+</tbody></table></div>
+<div class="attr">Source and license: Ludwig van Beethoven (composer) · Davis High School Symphony Orchestra (performer) · <a href="https://creativecommons.org/publicdomain/mark/1.0/">Public Domain Mark 1.0 Universal</a></div>
+</section>
+<section class="track">
+<div class="thead">
+<span class="tno">02</span>
+<span class="ttitle">little windy forest</span>
+<span class="tmeta">Original length 11.572 s · CC BY 4.0</span>
+</div>
+<div class="twrap"><table>
+<colgroup><col class="c1"><col><col><col></colgroup>
+<thead><tr>
+<th>Condition</th>
+<th>SLCI-TSM</th>
+<th>Tachyon</th>
+<th>Rubber Band R3</th>
+</tr></thead>
+<tbody>
+<tr class="original">
+<td class="c">Original<br><span class="dim">1.0× speed</span></td>
+<td colspan="3"><audio controls preload="none" aria-label="little windy forest, original file" src="audio/02_little_windy_forest/original.opus"></audio></td>
+</tr>
+<tr>
+<td class="c">0.8× duration<br><span class='dim'>−2 semitones</span></td>
+<td>
+<audio controls preload="none" aria-label="little windy forest, SLCI-TSM, 0.8× duration · −2 semitones" src="audio/02_little_windy_forest/slci-tsm__x0.8_p-2st.opus"></audio>
+</td>
+<td>
+<span class="cell-note">Tachyon time compression + resampling pitch shift</span>
+<audio controls preload="none" aria-label="little windy forest, Tachyon, 0.8× duration · −2 semitones" src="audio/02_little_windy_forest/tachyon__x0.8_p-2st.opus"></audio>
+</td>
+<td>
+<audio controls preload="none" aria-label="little windy forest, Rubber Band R3, 0.8× duration · −2 semitones" src="audio/02_little_windy_forest/rubberband-r3__x0.8_p-2st.opus"></audio>
+</td>
+</tr>
+<tr>
+<td class="c">1.25× duration</td>
+<td>
+<audio controls preload="none" aria-label="little windy forest, SLCI-TSM, 1.25× duration" src="audio/02_little_windy_forest/slci-tsm__x1.25.opus"></audio>
+</td>
+<td>
+<audio controls preload="none" aria-label="little windy forest, Tachyon, 1.25× duration" src="audio/02_little_windy_forest/tachyon__x1.25.opus"></audio>
+</td>
+<td>
+<audio controls preload="none" aria-label="little windy forest, Rubber Band R3, 1.25× duration" src="audio/02_little_windy_forest/rubberband-r3__x1.25.opus"></audio>
+</td>
+</tr>
+<tr>
+<td class="c">2× duration</td>
+<td>
+<audio controls preload="none" aria-label="little windy forest, SLCI-TSM, 2× duration" src="audio/02_little_windy_forest/slci-tsm__x2.opus"></audio>
+</td>
+<td>
+<audio controls preload="none" aria-label="little windy forest, Tachyon, 2× duration" src="audio/02_little_windy_forest/tachyon__x2.opus"></audio>
+</td>
+<td>
+<audio controls preload="none" aria-label="little windy forest, Rubber Band R3, 2× duration" src="audio/02_little_windy_forest/rubberband-r3__x2.opus"></audio>
+</td>
+</tr>
+</tbody></table></div>
+<div class="attr">Source and license: Kyster · <a href="https://freesound.org/people/Kyster/sounds/99281/">Source page</a> · <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a></div>
+</section>
+<section class="track">
+<div class="thead">
+<span class="tno">03</span>
+<span class="ttitle">Welcome to the new world</span>
+<span class="tmeta">Original length 12.162 s · CC BY 4.0</span>
+</div>
+<div class="twrap"><table>
+<colgroup><col class="c1"><col><col><col></colgroup>
+<thead><tr>
+<th>Condition</th>
+<th>SLCI-TSM</th>
+<th>Tachyon</th>
+<th>Rubber Band R3</th>
+</tr></thead>
+<tbody>
+<tr class="original">
+<td class="c">Original<br><span class="dim">1.0× speed</span></td>
+<td colspan="3"><audio controls preload="none" aria-label="Welcome to the new world, original file" src="audio/03_welcome_to_the_new_world/original.opus"></audio></td>
+</tr>
+<tr>
+<td class="c">0.8× duration<br><span class='dim'>−2 semitones</span></td>
+<td>
+<audio controls preload="none" aria-label="Welcome to the new world, SLCI-TSM, 0.8× duration · −2 semitones" src="audio/03_welcome_to_the_new_world/slci-tsm__x0.8_p-2st.opus"></audio>
+</td>
+<td>
+<span class="cell-note">Tachyon time compression + resampling pitch shift</span>
+<audio controls preload="none" aria-label="Welcome to the new world, Tachyon, 0.8× duration · −2 semitones" src="audio/03_welcome_to_the_new_world/tachyon__x0.8_p-2st.opus"></audio>
+</td>
+<td>
+<audio controls preload="none" aria-label="Welcome to the new world, Rubber Band R3, 0.8× duration · −2 semitones" src="audio/03_welcome_to_the_new_world/rubberband-r3__x0.8_p-2st.opus"></audio>
+</td>
+</tr>
+<tr>
+<td class="c">1.25× duration</td>
+<td>
+<audio controls preload="none" aria-label="Welcome to the new world, SLCI-TSM, 1.25× duration" src="audio/03_welcome_to_the_new_world/slci-tsm__x1.25.opus"></audio>
+</td>
+<td>
+<audio controls preload="none" aria-label="Welcome to the new world, Tachyon, 1.25× duration" src="audio/03_welcome_to_the_new_world/tachyon__x1.25.opus"></audio>
+</td>
+<td>
+<audio controls preload="none" aria-label="Welcome to the new world, Rubber Band R3, 1.25× duration" src="audio/03_welcome_to_the_new_world/rubberband-r3__x1.25.opus"></audio>
+</td>
+</tr>
+<tr>
+<td class="c">2× duration</td>
+<td>
+<audio controls preload="none" aria-label="Welcome to the new world, SLCI-TSM, 2× duration" src="audio/03_welcome_to_the_new_world/slci-tsm__x2.opus"></audio>
+</td>
+<td>
+<audio controls preload="none" aria-label="Welcome to the new world, Tachyon, 2× duration" src="audio/03_welcome_to_the_new_world/tachyon__x2.opus"></audio>
+</td>
+<td>
+<audio controls preload="none" aria-label="Welcome to the new world, Rubber Band R3, 2× duration" src="audio/03_welcome_to_the_new_world/rubberband-r3__x2.opus"></audio>
+</td>
+</tr>
+</tbody></table></div>
+<div class="attr">Source and license: Alex feat. Jeris · <a href="https://ccmixter.org/files/AlexBeroza/71377">Source page</a> · <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a></div>
+</section>
+<section class="track">
+<div class="thead">
+<span class="tno">04</span>
+<span class="ttitle">Love is the answer (2024 reworked)</span>
+<span class="tmeta">Original length 11.290 s · NonCommercial Sampling Plus 1.0</span>
+</div>
+<div class="twrap"><table>
+<colgroup><col class="c1"><col><col><col></colgroup>
+<thead><tr>
+<th>Condition</th>
+<th>SLCI-TSM</th>
+<th>Tachyon</th>
+<th>Rubber Band R3</th>
+</tr></thead>
+<tbody>
+<tr class="original">
+<td class="c">Original<br><span class="dim">1.0× speed</span></td>
+<td colspan="3"><audio controls preload="none" aria-label="Love is the answer (2024 reworked), original file" src="audio/04_love_is_the_answer_2024/original.opus"></audio></td>
+</tr>
+<tr>
+<td class="c">0.8× duration<br><span class='dim'>−2 semitones</span></td>
+<td>
+<audio controls preload="none" aria-label="Love is the answer (2024 reworked), SLCI-TSM, 0.8× duration · −2 semitones" src="audio/04_love_is_the_answer_2024/slci-tsm__x0.8_p-2st.opus"></audio>
+</td>
+<td>
+<span class="cell-note">Tachyon time compression + resampling pitch shift</span>
+<audio controls preload="none" aria-label="Love is the answer (2024 reworked), Tachyon, 0.8× duration · −2 semitones" src="audio/04_love_is_the_answer_2024/tachyon__x0.8_p-2st.opus"></audio>
+</td>
+<td>
+<audio controls preload="none" aria-label="Love is the answer (2024 reworked), Rubber Band R3, 0.8× duration · −2 semitones" src="audio/04_love_is_the_answer_2024/rubberband-r3__x0.8_p-2st.opus"></audio>
+</td>
+</tr>
+<tr>
+<td class="c">1.25× duration</td>
+<td>
+<audio controls preload="none" aria-label="Love is the answer (2024 reworked), SLCI-TSM, 1.25× duration" src="audio/04_love_is_the_answer_2024/slci-tsm__x1.25.opus"></audio>
+</td>
+<td>
+<audio controls preload="none" aria-label="Love is the answer (2024 reworked), Tachyon, 1.25× duration" src="audio/04_love_is_the_answer_2024/tachyon__x1.25.opus"></audio>
+</td>
+<td>
+<audio controls preload="none" aria-label="Love is the answer (2024 reworked), Rubber Band R3, 1.25× duration" src="audio/04_love_is_the_answer_2024/rubberband-r3__x1.25.opus"></audio>
+</td>
+</tr>
+<tr>
+<td class="c">2× duration</td>
+<td>
+<audio controls preload="none" aria-label="Love is the answer (2024 reworked), SLCI-TSM, 2× duration" src="audio/04_love_is_the_answer_2024/slci-tsm__x2.opus"></audio>
+</td>
+<td>
+<audio controls preload="none" aria-label="Love is the answer (2024 reworked), Tachyon, 2× duration" src="audio/04_love_is_the_answer_2024/tachyon__x2.opus"></audio>
+</td>
+<td>
+<audio controls preload="none" aria-label="Love is the answer (2024 reworked), Rubber Band R3, 2× duration" src="audio/04_love_is_the_answer_2024/rubberband-r3__x2.opus"></audio>
+</td>
+</tr>
+</tbody></table></div>
+<div class="attr">Source and license: Siobhan Dakay feat. Snowflake, Ms. Vybe (Kendra) · <a href="https://ccmixter.org/files/SiobhanD/69154">Source page</a> · <a href="https://creativecommons.org/licenses/nc-sampling+/1.0/">NonCommercial Sampling Plus 1.0</a></div>
+</section>
+<footer>
+Processing parameters, source attribution, per-file readings and reproduction notes are in <a href="listening_README.md">README.md (Chinese)</a> and <a href="listening_metrics.json">metrics.json</a>. Objective readings do not constitute listening conclusions.
+</footer>
+</main>
+</body>
+</html>

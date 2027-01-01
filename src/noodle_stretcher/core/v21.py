@@ -1,6 +1,7 @@
 """V21：V20核心算法 + V17式内存优化（第一阶段）。
 
-与V20相同的veryslow(87带，旧名standard)/fast(44带)算法、六区核心降采样、固定校准表；
+与V20相同的veryslow(87带，旧名standard)/fast(44带)算法、六区核心降采样、固定逐带增益；
+veryslow 的静态后EQ按实际核心倍率使用最终多倍率表，fast 保留原有单倍率后EQ表；
 区别只在内存/输出路径：
 1. 所有worker直接累加到全进程唯一的6个大区累加数组（按大区加锁）；
 2. 长音频分块仍为45s/2s交叠，但结果写普通临时float32文件，不再映射整首输出。
@@ -25,7 +26,8 @@ def stretch_signal_v21_components(data, fs, target_frames, verbose=False,
         edges = v20.V20_BAND_EDGES
         target = v20.V20_CORE_BAND_TARGET_FS
         gains = v20.V20_FIXED_GAINS
-        posteq = v20.V20_POSTEQ_TABLE
+        posteq = v20.v20_posteq_table_for_ratio(
+            float(target_frames) / float(data.shape[0]))
     elif profile == "fast":
         edges = v20.V20_FAST_BAND_EDGES
         target = v20.V20_FAST_BAND_TARGET_FS

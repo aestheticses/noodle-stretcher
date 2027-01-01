@@ -1,3 +1,5 @@
+[English](README_en.md)
+
 # 音乐拉面师傅 · NOODLE STRETCHER
 
 **开源的音频变调器 / 保音高变速工具（time-stretch & pitch-shift）：把音乐拉长、缩短而尽量不改音高，也能独立变调；支持 Windows 桌面界面与命令行。**
@@ -7,6 +9,12 @@
 > **关键词 / Keywords**：音频变调器算法 · 变速不变调 · 保音高时长拉伸 · 音频时间伸缩 · 独立变调 · 音高偏移 · pitch shifter · pitch shifting · time-stretch algorithm · time-scale modification · TSM · SLCI-TSM
 
 当前版本：**v1.5.0** · 项目源码许可证：**MPL-2.0** · [下载预编译包 v1.5.0](https://github.com/aestheticses/noodle-stretcher/releases/tag/v1.5.0)
+
+> **待发布主干更新（2027-01-01，当前不改变版本号、不计入 v1.5.0 预编译包）**
+> - **频带间过渡带宽度与拉伸倍率联动**：实际核心倍率 `r=T/N≤1` 时保持 0.02×相邻较窄带宽；`r>1` 时按平滑曲线加宽，1.25× 为 0.03、2× 为 0.08，之后缓慢趋近约 0.0843；仍受 `4df` 下界约束。
+> - **veryslow 默认后EQ改用最终多倍率表 `posteq5_tables_final.npz`**：在 0.5/0.8/1.0（零表）/1.038/1.1/1.25（dB 增益减半版）/2.0 之间按实际核心倍率 `r=T/N` 选表或按 `log2(r)` 插值；`1<r≤1.038` 直接使用 1.038 表以跨过 1× 旁路的不连续点。该最终表在 44.1 kHz、veryslow 默认核心下标定；fast 与 ultrafast 仍保留原有单倍率后EQ表。
+>
+> 完整记录见 [CHANGELOG.md](CHANGELOG.md)。
 
 > **V1.5.0（2026-12-28）更新说明**
 > - **本次更新的重点：解决双声道相位漂移，声像结像准确。** 默认 V2-frac 线路每个频带先由左声道浮点过零点生成时间映射，**右声道共享同一份时间映射**（输出元数据 `stereo_mode="per_band_left_fractional_plan_shared_by_right"`），不再左右各自选择周期而在输出中相对漂移；立体声声像定位与结像随之稳定。旧 `--stereo-mode v1` 兼容线路仍为左右独立事件，保留作对照。
@@ -47,25 +55,14 @@ V1 先把每个声道通过 **FFT 分成许多细频段**（veryslow 为 87 条�
                    └── 跳过整个自然周期 ──┘
 ```
 
-### 试听对照：Pop ×1.2 与 氛围人声 ×1.2
+### 试听
 
-两段真实素材，**保持音高地把时长拉长到1.2倍**。下面每格是一个小的「▶ 播放」按钮，点开进入试听页并自动选中该版本；同一素材的四个版本可在相同播放位置切换 A/B。表头的版本名链接是对应 Opus（180kbps VBR）。
+新试听包（4 首原文件 × 3 算法 × 3 条件，共 40 个文件）提供中英文两个页面，两版共用同一组 Opus VBR 约 220 kbps 试听文件：
 
-#### Pop（22,050 Hz单声道 · 8.632s → 10.359s）
+- [中文版试听页](https://aestheticses.github.io/noodle-stretcher/listening.html)
+- [English listening page](https://aestheticses.github.io/noodle-stretcher/listening_en.html)
 
-| [原声](docs/audio/pop_original.opus) | [V1.5.0 fast（本项目）](docs/audio/pop_slci_tsm.opus) | [Rubber Band R3](docs/audio/pop_rubberband_r3.opus) | [FFmpeg atempo](docs/audio/pop_ffmpeg_atempo.opus) |
-|:---:|:---:|:---:|:---:|
-| [▶ 播放](https://aestheticses.github.io/noodle-stretcher/listening.html?track=pop&v=original&autoplay=1) | [▶ 播放](https://aestheticses.github.io/noodle-stretcher/listening.html?track=pop&v=slci_tsm&autoplay=1) | [▶ 播放](https://aestheticses.github.io/noodle-stretcher/listening.html?track=pop&v=rubberband_r3&autoplay=1) | [▶ 播放](https://aestheticses.github.io/noodle-stretcher/listening.html?track=pop&v=ffmpeg_atempo&autoplay=1) |
-
-#### 氛围人声（48,000 Hz双声道 · 26.390s → 31.668s）
-
-| [原声](docs/audio/ambience_vocal_original.opus) | [V1.5.0 fast（本项目）](docs/audio/ambience_vocal_slci_tsm.opus) | [Rubber Band R3](docs/audio/ambience_vocal_rubberband_r3.opus) | [FFmpeg atempo](docs/audio/ambience_vocal_ffmpeg_atempo.opus) |
-|:---:|:---:|:---:|:---:|
-| [▶ 播放](https://aestheticses.github.io/noodle-stretcher/listening.html?track=ambience_vocal&v=original&autoplay=1) | [▶ 播放](https://aestheticses.github.io/noodle-stretcher/listening.html?track=ambience_vocal&v=slci_tsm&autoplay=1) | [▶ 播放](https://aestheticses.github.io/noodle-stretcher/listening.html?track=ambience_vocal&v=rubberband_r3&autoplay=1) | [▶ 播放](https://aestheticses.github.io/noodle-stretcher/listening.html?track=ambience_vocal&v=ffmpeg_atempo&autoplay=1) |
-
-**试听条件**：三个拉伸结果都到同一目标帧数。试听页播放 libopus **180kbps VBR**（complexity 9，输出 48 kHz）Opus 预览；有损编码，所以不应用这些预览做客观打分。完整规格、统一增益、峰值、SHA256与复现命令见 [docs/audio/README.md](docs/audio/README.md)；原始对齐数据在 [previews.json](docs/audio/previews.json)。本项目列是 **V1.5.0 fast（V2-frac，CPU，左右共享时间映射）** 的 1.2× 输出；其他参照保持同条件。
-
-**怎么用**：Pop可重点听鼓点/瞬态起音是否清楚、有没有拖尾或机械重复；氛围人声可听长音的稳定、气声/齿音、空间宽度、是否有颤动/水下感。这里只提供同条件对照，**不替耳朵下“我们全面更好”的结论**；欢迎带具体时间点反馈。
+试听音频为 Ogg Opus 有损预览（48 kHz 立体声，实测平均约 219 kbps），由等响 FLAC 母版直接转码而来；客观读数只针对 FLAC 母版。页面无盲听、标签明示，客观读数不等于听感结论。
 
 ### 周期插删示意图
 
@@ -164,7 +161,7 @@ err_num = T*a − N*(a + delta)
 - **逐带零相位cleanup**：4阶 Butterworth 的幅频平方 `|H_sos(e^jw)|²`，零相位频域处理；veryslow 87 条活动带、fast 44 条都走此步，极低频线性支路不做 cleanup。
 - **逐带能量校正**：每条活动带记录拉伸前的输入均方 `pin`，cleanup 后再算 `pout`，用 `sqrt(pin/pout)` 做增益并限制在 ±12 dB 内。
 - **相加与RMS恢复**：该声道的活动带按同一目标帧数对齐后相加，再恢复到输入该声道信号的活动带合成支路 RMS。
-- **静态后EQ**：veryslow 与 fast 各用自己的固定后 EQ 表做零相位频域幅度均衡，恢复带边小谷；这一步之后保持 RMS。
+- **静态后EQ**：veryslow 按本次核心的实际倍率 `r=T/N` 从最终多倍率表 `posteq5_tables_final.npz` 选行或按 `log2(r)` 插值（`1.25×` 行为 dB 增益减半版）；fast 与 ultrafast 仍用各自原有的单倍率表。再做零相位频域幅度均衡，恢复带边小谷；这一步之后保持 RMS。最终多倍率表在 44.1 kHz、veryslow 默认核心下标定，频率轴 0–22050 Hz。
 - **峰值保护**：若整段峰值 `> 1`，所有声道所有样点乘同一个增益归一到 0 dBFS，再写 FLAC PCM24；否则保持原电平，声道间比例不变。
 
 所以最终输出不是某一个带的“听感”，而是多条处理后带的相干叠加：**每条声道各有整套活动带（veryslow 87 / fast 44）再加一条极低频线性时间插值支路**。`cleanup/EQ` 决定伸缩后各带怎样重新合成。
@@ -220,10 +217,10 @@ V1 的入口在 [`src/noodle_stretcher/core/v1.py`](src/noodle_stretcher/core/v1
 | 整周期缩放 | **关闭** | 插入的周期原样复制；删除不重采样邻周期；仅输出末端裁/补 |
 | cleanup | 4阶 Butterworth 幅频平方，零相位 | 活动带逐带；极低频线性支路不做 |
 | 逐带能量校正 | `sqrt(pin/pout)`，限幅 ±12dB | cleanup 后回到输入带功率 |
-| 后EQ | 分档固定表 | 零相位频域，均衡后保持 RMS |
+| 后EQ | veryslow：最终多倍率表按实际核心倍率 `T/N` 选表/插值；fast/ultrafast：原有单倍率表 | 零相位频域，均衡后保持 RMS |
 | 输出/峰值 | FLAC PCM24；`pre_peak>1` 时全段统一归一到0dBFS | 各声道共享同一增益；OPUS/AAC 为可选有损输出 |
 
-这些常量集中在 `v1.py`、`v20.py`、`v19.py`、`v18.py` 与校准表里；改带表、阈值、抖动或 cleanup 前应先重跑数值/界面/打包测试并重新试听。
+这些常量集中在 `v1.py`、`v20.py`、`v19.py`、`v18.py` 与校准表里；`v20.py` 的 `v20_posteq_table_for_ratio()` 负责最终后EQ选表/插值，`posteq5_tables_final.npz` 的 SHA-256 为 `3cb3ea29bb22db24857c577ce9f4de000822fb2d2baa53b324cc56e81da92117`。改带表、阈值、抖动或 cleanup 前应先重跑数值/界面/打包测试并重新试听。
 
 ---
 
@@ -340,7 +337,7 @@ src/noodle_stretcher/
   ui/studio.py            PySide6 桌面界面（默认调用标准 V2-frac 线路）
   gpu/gpu2pipe.py         V1 复用的 CPU 数值/带表函数（不是 GPU 后端）
   export/audio.py         Opus/AAC 编码
-docs/audio/               试听 Opus（180k VBR）、试听说明、previews.json
+docs/audio/               试听 Opus（新试听包 220k VBR 子目录；顶层保留旧 180k 对照）、旧说明与 previews.json
 docs/images/              V1 自然周期插删示意图（SVG/PNG）
 docs/CLI.md               命令行用法
 docs/PERFORMANCE.md       性能方法、前后数据、失败尝试与已知限制
@@ -356,8 +353,8 @@ licenses/                 第三方许可全文/SBOM
 - 性能数字来自本机单次合成 8 s 样本的 5 次中位；其他机器、音频和参数需自行实测。长文件按块处理且可能耗很久，请保留原始文件。
 - `veryslow`（旧名 `standard` / `meticulous`）允许通过 `V1_*` 环境变量做对照实验；日常使用保持默认，环境覆盖后的输出不属于 veryslow 档默认结果。
 - `R=1.2、pitch=0` 是测试/试听较充分的路径；通用倍率/变调经数值与流程验证，但不对所有素材/参数承诺同等听感优势。
-- Opus 只允许输入采样率<88.2kHz；AAC 纯质量 VBR q3 为 FFmpeg 实验性模式，实际码率不固定，请试听验收。试听里的 Opus 180kbps VBR 是有损预览，不能当作无损母版或客观音质评分。
-- 试听里的原声与拉伸版本时长不同（原声是输入，拉伸版到同目标帧数）；四版已按共同 RMS 对齐，但原声未拉伸。
+- Opus 只允许输入采样率<88.2kHz；AAC 纯质量 VBR q3 为 FFmpeg 实验性模式，实际码率不固定，请试听验收。试听页的 Opus VBR 约 220 kbps 是有损预览，不能当作无损母版或客观音质评分。
+- 试听页的原声保留其原始时长，拉伸版到各自目标帧数；等响对齐与客观读数只针对 FLAC 母版，不用于 Opus 预览打分。
 - 这是 v1.5.0 正式发布版；原始素材请自行备份。**试听反馈请注明素材、算法对比版和具体时间点。**
 
 ## 许可与第三方

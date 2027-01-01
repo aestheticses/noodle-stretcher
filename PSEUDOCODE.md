@@ -8,7 +8,7 @@
 
 - 下面写的是**算法结构**，不是可执行代码；变量下标和区间均按数学语义书写。
 - 参数取默认 **veryslow** 档；本文不写性能优化/工程加速部分（并行、分块、缓存、GPU、分带多速率、低精度或整型坐标快路径等均不展开），它们不应改变这里的事件、共享映射和合成关系。
-- 整轨外层复用现有 V20/V19 的分带、cleanup、增益、RMS、静态后 EQ 和末端重采样框架；本文完整写出 V2-frac 替换的“单带事件核心”，并保留它与外层衔接所需的全部帧数和坐标关系。
+- 整轨外层复用现有 V20/V19 的分带、cleanup、增益、RMS、静态后 EQ（veryslow 按实际核心倍率选最终多倍率表）和末端重采样框架；本文完整写出 V2-frac 替换的“单带事件核心”，并保留它与外层衔接所需的全部帧数和坐标关系。
 - 文件末尾的附录 A、B 是 README 原有 V1 记录的原文存档，只作历史对照，不是当前默认线路的伪代码。
 
 ## 0. 记号与默认常量
@@ -41,7 +41,7 @@ T = round(M * S)                  # 核心目标帧数（源码中记作 L）
 
 ## 1. 整轨流程
 
-外层继续使用 V20 的分带/cleanup/固定增益/RMS/静态后 EQ 框架；V2-frac 只替换每个活动带的伸缩核心。
+外层继续使用 V20 的分带/cleanup/固定增益/RMS/静态后 EQ 框架；veryslow 的最终后EQ表按本次核心实际倍率 `r=T/N` 选表/插值，fast/ultrafast 保留各自原有的单倍率表。V2-frac 只替换每个活动带的伸缩核心。
 输入解码、低采样率输入预处理等条件继续沿用外层；下面的 `x` 指进入核心分带前的 `N × C` 声道数据。
 
 ```text
@@ -117,13 +117,15 @@ CORE_AND_SUM(x[N, C], fs, T):
             high[:, c] += g * z
 
     > 3) 每个声道的活动带合成结果恢复到输入该声道整段的 RMS，
-    >    再做本档固定的零相位静态后 EQ；EQ 后保持 RMS。
+    >    再做零相位静态后 EQ（veryslow 用最终多倍率表并按 r=T/N 选表/插值；
+    >    fast/ultrafast 用原有单倍率表）；EQ 后保持 RMS。
     for c in 0 .. C-1:
         r_in = RMS(x[:, c])
         r_hi = RMS(high[:, c])
         if r_in > 0 and r_hi > 0:
             high[:, c] *= r_in / r_hi
-        high[:, c] = STATIC_POST_EQ(high[:, c], fs, veryslow_EQ_table)
+        high[:, c] = STATIC_POST_EQ(
+            high[:, c], fs, veryslow_EQ_TABLE_FOR_RATIO(T / N))
 
     return high, low_out
 ```
@@ -146,7 +148,8 @@ ZERO_PHASE_CLEANUP(b, lo, hi, fs):
     return IRFFT(RFFT(b) * gain)
 
 STATIC_POST_EQ(y, fs, table):
-    # 固定频率-增益表，按频率线性插值出 dB 值，零相位频域幅度均衡。
+    # 频率-增益表（veryslow 按实际核心倍率选取），按频率线性插值出 dB 值，
+    # 零相位频域幅度均衡。
     gain_db(f) = INTERP(table.freq, table.gain_db, f)
     out = IRFFT(RFFT(y) * 10^(gain_db(f) / 20))
     r0 = RMS(y)

@@ -1,11 +1,13 @@
 """V20：V19重建版累计误差/共享立体声核心；三种质量档位。
 
-profile="veryslow"（默认，旧名 standard / meticulous）：87活动带、半音中点边界、最快6区核心降采样；
+profile="veryslow"（默认，旧名 standard / meticulous）：87活动带、半音中点边界、最快6区核心降采样、
+最终多倍率后EQ（按实际核心倍率 T/N 选表/插值）与联动过渡带；
 profile="fast"（低质量更快）：44活动带H46 merged表、同六区/抽帧/大区累计；
 profile="ultrafast"（最快，仅 V2-frac 使用）：32活动带U32表、七区（含2/3×fs）、
 准入0.24、全链FP16存储；由 v2_frac 的 _frac_core 驱动，固定逐带增益改为动态校准。
-veryslow/fast 各有自己的固定逐带增益与后EQ校准表；ultrafast 用动态逐带增益并沿用
-fast 的后EQ表。
+veryslow/fast 各有自己的固定逐带增益；veryslow 使用最终多倍率后EQ表
+posteq5_tables_final.npz（按实际核心倍率选择），fast 与 ultrafast 仍使用各自原有的
+单倍率后EQ校准表；最终多倍率表只按 veryslow 核心标定，不代表 fast/ultrafast 的校准结果。
 
 频带设计（A4=440，十二平均律）：
 - 极低频支路：0–B1（B1=A0/A#0中点=28.3058Hz），线性插值，不设更低边界；
@@ -15,11 +17,15 @@ fast 的后EQ表。
 - 活动带87：[21714.33Hz,+inf)，最上面一带不设上限。
 合计1条极低频支路 + 87个活动带 = 88个总频带（H46 merged为45总/44活动）。
 所有有限边界均为 MIDI n+0.5（相邻标准音的几何中点）。
-分频过渡带沿用V19的0.02×相邻较窄带宽（下限4df）。
+分频过渡带沿用V19的宽度函数：基准0.02×相邻较窄带宽（下限4df），
+拉伸时由V19按target_frames/N联动加宽（1.25x为0.03、2x为0.08，
+之后继续平滑趋近约0.084，均以相邻较窄带宽为基准），压缩和原速保持0.02。
 """
 from __future__ import annotations
 
 import argparse
+import json
+import math
 import os
 
 import numpy as np
@@ -59,6 +65,85 @@ with np.load(_CAL_PATH) as _cal:
     V20_POSTEQ_FREQ = _cal["posteq_freq"].astype(np.float64).copy()
     V20_POSTEQ_GAIN_DB = _cal["posteq_gain_db"].astype(np.float64).copy()
 V20_POSTEQ_TABLE = np.column_stack([V20_POSTEQ_FREQ, V20_POSTEQ_GAIN_DB])
+
+# ---- veryslow 最终多倍率后EQ（2027-01-01 用户采纳；1.25x 行 dB 增益×0.5）----
+# 该表由 44.1 kHz、veryslow 默认核心的多倍率白噪声标定得到；频率轴 0–22050 Hz。
+# V20_POSTEQ_TABLE 是旧单倍率校准，保留给旧实验/兼容调用；生产 veryslow 路径
+# 改为按每次核心调用的实际倍率 T/N 从下表选行/插值。
+V20_POSTEQ_FINAL_PATH = os.path.join(
+    os.path.dirname(__file__), "posteq5_tables_final.npz")
+V20_POSTEQ_FINAL_SHA256 = (
+    "3cb3ea29bb22db24857c577ce9f4de000822fb2d2baa53b324cc56e81da92117")
+V20_POSTEQ_FINAL_SELECTION_RULE = (
+    "r<=0.5: 0.5 row; 0.5<r<=0.8: log2 interpolation 0.5/0.8; "
+    "0.8<r<1.0: log2 interpolation 0.8/1.0(zero); r==1.0: zero row; "
+    "1.0<r<=1.038: 1.038 row; 1.038<r<2.0: log2 interpolation among "
+    "1.038/1.1/1.25/2.0; r>=2.0: 2.0 row")
+with np.load(V20_POSTEQ_FINAL_PATH, allow_pickle=False) as _final:
+    V20_POSTEQ_FINAL_FREQ = _final["freq_hz"].astype(np.float64).copy()
+    V20_POSTEQ_FINAL_RATIOS = _final["ratios"].astype(np.float64).copy()
+    V20_POSTEQ_FINAL_GAINS_DB = _final["gains_db"].astype(np.float64).copy()
+    V20_POSTEQ_FINAL_NOTES = json.loads(str(_final["notes"].item()))
+
+if V20_POSTEQ_FINAL_FREQ.shape != (32769,):
+    raise RuntimeError("final postEQ frequency axis has unexpected shape")
+if not np.array_equal(
+        V20_POSTEQ_FINAL_RATIOS,
+        np.asarray([0.5, 0.8, 1.0, 1.038, 1.1, 1.25, 2.0])):
+    raise RuntimeError("final postEQ ratio axis mismatch")
+if V20_POSTEQ_FINAL_GAINS_DB.shape != (7, 32769):
+    raise RuntimeError("final postEQ gains have unexpected shape")
+if not np.all(np.isfinite(V20_POSTEQ_FINAL_GAINS_DB)):
+    raise RuntimeError("final postEQ gains contain non-finite values")
+if not np.all(V20_POSTEQ_FINAL_GAINS_DB[2] == 0.0):
+    raise RuntimeError("final postEQ unity row must be exactly zero dB")
+V20_POSTEQ_FINAL_ROW = {
+    float(r): i for i, r in enumerate(V20_POSTEQ_FINAL_RATIOS.tolist())
+}
+
+
+def v20_posteq_table_for_ratio(core_ratio):
+    """按实际核心倍率 T/N 返回 veryslow 的最终后EQ表（freq, gain_db）。
+
+    1x 完全旁路，零表只用于 r==1.0 本身；1x 以上立即进入分带核心，
+    1<r<=1.038 直接取 1.038 表以跨过这一物理不连续点。0.5x 以下和
+    2x 以上夹取端点表；区间内以 log2(r) 为权重线性插值 dB 增益。
+    表本身已经包含用户采纳的 1.25x 行减半，调用方不得再次缩放。
+    """
+    r = float(core_ratio)
+    if not math.isfinite(r) or r <= 0.0:
+        raise ValueError("core_ratio must be a finite positive number")
+
+    def gain(anchor):
+        return V20_POSTEQ_FINAL_GAINS_DB[V20_POSTEQ_FINAL_ROW[anchor]]
+
+    def interp(r0, r1):
+        w = math.log2(r / r0) / math.log2(r1 / r0)
+        return (1.0 - w) * gain(r0) + w * gain(r1)
+
+    if r <= 0.5:
+        g = gain(0.5)
+    elif r < 1.0:
+        if r <= 0.8:
+            g = interp(0.5, 0.8)
+        else:
+            g = interp(0.8, 1.0)
+    elif r == 1.0:
+        g = np.zeros_like(V20_POSTEQ_FINAL_FREQ)
+    elif r <= 1.038:
+        g = gain(1.038)
+    elif r < 2.0:
+        for r0, r1 in ((1.038, 1.1), (1.1, 1.25), (1.25, 2.0)):
+            if r0 <= r <= r1:
+                g = interp(r0, r1)
+                break
+        else:
+            raise AssertionError("final postEQ interpolation range not matched")
+    else:
+        g = gain(2.0)
+    return np.column_stack(
+        [V20_POSTEQ_FINAL_FREQ, np.asarray(g, dtype=np.float64)]).astype(
+            np.float64, copy=False)
 
 
 def _make_band_target_fs(edges):
@@ -206,18 +291,20 @@ def stretch_signal_v20_components(data, fs, target_frames, verbose=False,
             cleanup_order=int(V20_FAST_CLEANUP_ORDER))
     if profile != "veryslow":
         raise ValueError("unknown V20 profile: %r" % (profile,))
+    core_ratio = float(target_frames) / float(data.shape[0])
+    posteq_table = v20_posteq_table_for_ratio(core_ratio)
     if V20_CORE_DOWN:
         # 默认：核心/cleanup都用最快6区（0.22×采样率准入、抽帧+大区累计）。
         # 固定逐带增益与后EQ已按这条路径重新标定。
         return v19.stretch_signal_v19_components(
             data, fs, target_frames, verbose=verbose, edges=V20_BAND_EDGES,
             workers=int(workers), band_target_fs=V20_CORE_BAND_TARGET_FS,
-            fixed_gains=V20_FIXED_GAINS, posteq_table=V20_POSTEQ_TABLE,
+            fixed_gains=V20_FIXED_GAINS, posteq_table=posteq_table,
             downsample_core=True, shared_zone_acc=bool(shared_zone_acc))
     return v19.stretch_signal_v19_components(
         data, fs, target_frames, verbose=verbose, edges=V20_BAND_EDGES,
         workers=int(workers), band_target_fs=V20_BAND_TARGET_FS,
-        fixed_gains=None, posteq_table=V20_POSTEQ_TABLE,
+        fixed_gains=None, posteq_table=posteq_table,
         shared_zone_acc=bool(shared_zone_acc))
 
 
@@ -236,10 +323,20 @@ def process_wav(input_path, output_path, ratio=1.038, pitch_semitones=0.0,
     try:
         dtype_kw = ({"decode_dtype": "float16", "fp16_chain": True}
                     if profile == "ultrafast" else {})
-        return v18.process_wav(input_path, output_path, ratio=ratio,
-                               pitch_semitones=pitch_semitones, verbose=verbose,
-                               output_format=output_format,
-                               stream_output=bool(stream_output), **dtype_kw)
+        info = v18.process_wav(
+            input_path, output_path, ratio=ratio,
+            pitch_semitones=pitch_semitones, verbose=verbose,
+            output_format=output_format,
+            stream_output=bool(stream_output), **dtype_kw)
+        info = dict(info)
+        if profile == "veryslow":
+            info["posteq_table"] = "posteq5_tables_final.npz"
+            info["posteq_table_sha256"] = V20_POSTEQ_FINAL_SHA256
+            info["posteq_selection"] = V20_POSTEQ_FINAL_SELECTION_RULE
+        else:
+            info["posteq_table"] = "v20_fast_calibration.npz"
+            info["posteq_selection"] = "legacy single-ratio table for this profile"
+        return info
     finally:
         v18.stretch_signal_v18_components = orig
 

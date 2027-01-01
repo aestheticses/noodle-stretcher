@@ -3,123 +3,291 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="color-scheme" content="dark">
-<title>V1.5.0 试听对照 · 音乐拉面师傅</title>
+<title>三算法试听 · 4 首原文件</title>
 <style>
-:root{--bg:#100d0b;--panel:#1c1613;--panel2:#241c17;--line:#3d2e25;--text:#f5ebdf;--muted:#b9a797;--dim:#89776c;--teal:#62e3c4;--orange:#ffb66b;--purple:#b7a4ff;--blue:#a9bfd0;--r:18px}
-*{box-sizing:border-box}
-html{background:var(--bg)}
-body{margin:0;color:var(--text);font-family:"Microsoft YaHei","Noto Sans SC","PingFang SC","Segoe UI",Arial,sans-serif;background:radial-gradient(circle at 30% 0%,#302117 0%,#17110e 48%,#100d0b 100%);min-height:100vh;line-height:1.65}
-main{max-width:900px;margin:0 auto;padding:34px 20px 46px}
-.eyebrow{font-size:12px;letter-spacing:.16em;color:var(--teal);font-weight:700;margin:0 0 8px}
-h1{font-size:clamp(26px,5vw,38px);line-height:1.2;margin:0 0 12px;font-weight:800}
-.lede{color:var(--muted);margin:0 0 22px;max-width:760px}
-.card{background:linear-gradient(160deg,rgba(41,30,23,.96),rgba(24,19,16,.98));border:1px solid var(--line);border-radius:var(--r);padding:18px;box-shadow:0 18px 45px rgba(0,0,0,.28)}
-.tracks{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:18px}
-.tracks button{flex:1 1 180px;text-align:left;cursor:pointer;border-radius:13px;border:1px solid var(--line);padding:10px 14px;background:#1a1411;color:var(--text);font:inherit}
-.tracks button small{display:block;color:var(--dim);font-size:12px;margin-top:1px}
-.tracks button[aria-pressed="true"]{border-color:rgba(98,227,196,.65);background:rgba(98,227,196,.10)}
-.tracks button:hover{border-color:#72594b}
-.track-head{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;margin:0 0 10px}
-.track-head h2{font-size:19px;margin:0}
-.track-head span{color:var(--muted);font-size:13px}
-.versions{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin:0 0 16px}
-.versions button{appearance:none;border:1px solid #4a382d;background:#211914;color:var(--text);border-radius:12px;padding:9px 6px;cursor:pointer;font:600 13px/1.25 inherit;min-height:48px;transition:transform .08s ease,border-color .12s ease,background .12s ease}
-.versions button:hover{border-color:#8d6f5e;background:#2a201a;transform:translateY(-1px)}
-.versions button[aria-pressed="true"][data-v="original"]{border-color:var(--blue);color:var(--blue);background:rgba(169,191,208,.10)}
-.versions button[aria-pressed="true"][data-v="slci_tsm"]{border-color:var(--teal);color:var(--teal);background:rgba(98,227,196,.11)}
-.versions button[aria-pressed="true"][data-v="rubberband_r3"]{border-color:var(--purple);color:var(--purple);background:rgba(183,164,255,.11)}
-.versions button[aria-pressed="true"][data-v="ffmpeg_atempo"]{border-color:var(--orange);color:var(--orange);background:rgba(255,182,107,.11)}
-audio{width:100%;height:54px;display:block;border-radius:11px;background:#100d0b;color-scheme:dark}
-.now{margin:13px 0 0;min-height:48px;color:var(--muted);font-size:14px}
-.now strong{color:var(--text);margin-right:8px}
-.downloads{display:flex;gap:12px;flex-wrap:wrap;margin-top:6px}
-.downloads a{color:var(--teal);text-decoration:none;font-size:13px;border-bottom:1px dashed rgba(98,227,196,.45)}
-.downloads a:hover{border-bottom-style:solid}
-.help{margin:16px 0 0;padding-top:13px;border-top:1px solid var(--line);color:var(--dim);font-size:12.5px}
-footer{margin-top:18px;color:var(--dim);font-size:12.5px;display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap}
-footer a{color:var(--muted)}
-.pill{display:inline-block;border:1px solid var(--line);border-radius:999px;padding:1px 9px;color:var(--muted);font-size:12px;margin-left:5px}
-@media(max-width:620px){.versions{grid-template-columns:repeat(2,minmax(0,1fr))}main{padding-top:22px}.card{padding:14px}}
+  :root { --bg:#2a2c2f; --panel:#33363a; --head:#2d3033; --line:#484c52; --text:#dedfdb; --dim:#a6aab0; --link:#c9b481; --focus:#d1b26a; }
+  * { box-sizing:border-box; }
+  html { color-scheme:dark; }
+  body { margin:0; background:var(--bg); color:var(--text); font:12px/1.45 "Segoe UI","Microsoft YaHei","PingFang SC",system-ui,sans-serif; }
+  main { max-width:1180px; margin:0 auto; padding:15px 18px 22px; }
+  header { padding:0 0 3px; }
+  h1 { margin:0 0 4px; font-size:18px; line-height:1.25; font-weight:600; letter-spacing:.01em; }
+  .sub { margin:0; color:var(--dim); font-size:11px; }
+  .track { margin-top:11px; background:var(--panel); border:1px solid var(--line); border-radius:5px; overflow:hidden; }
+  .thead { display:flex; gap:10px 16px; align-items:baseline; flex-wrap:wrap; padding:7px 11px; background:var(--head); border-bottom:1px solid var(--line); }
+  .tno { color:var(--dim); font-size:11px; font-variant-numeric:tabular-nums; }
+  .ttitle { font-size:13px; font-weight:600; letter-spacing:.005em; }
+  .tmeta { color:var(--dim); font-size:10px; margin-left:auto; white-space:nowrap; }
+  .twrap { overflow-x:auto; }
+  table { width:100%; border-collapse:collapse; min-width:760px; table-layout:fixed; }
+  col.c1 { width:132px; }
+  th, td { padding:4px 8px; border-top:1px solid var(--line); vertical-align:middle; }
+  tr:first-child > * { border-top:0; }
+  th { background:#2d3033; color:#c9ccd0; font-size:10.5px; font-weight:600; text-align:left; letter-spacing:.02em; padding-top:5px; padding-bottom:5px; }
+  td.c { font-size:11px; color:#dedfdb; }
+  td.c .dim { color:var(--dim); font-size:10px; }
+  audio { display:block; width:100%; height:27px; background:#24272a; border-radius:3px; }
+  tr.original audio { height:28px; }
+  .cell-note { display:block; margin:0 0 2px 1px; color:var(--dim); font-size:9.5px; line-height:1.25; }
+  .attr { padding:5px 11px 7px; border-top:1px solid var(--line); color:var(--dim); font-size:10px; line-height:1.45; }
+  .attr a { color:var(--link); text-decoration:none; }
+  .attr a:hover { text-decoration:underline; }
+  footer { margin-top:10px; color:var(--dim); font-size:10px; line-height:1.55; }
+  footer a { color:var(--link); text-decoration:none; }
+  @media (max-width:720px) { main { padding:11px 10px 18px; } .tmeta { width:100%; margin-left:0; white-space:normal; } h1 { font-size:16px; } }
 </style>
 </head>
 <body>
 <main>
-  <p class="eyebrow">NOODLE STRETCHER · V1.5.0 · LISTENING ROOM</p>
-  <h1>试听对照：同一段素材，四个版本</h1>
-  <p class="lede">时长拉伸 <strong>×1.2</strong>、保持音高。点版本按钮可在同一播放位置切换，适合来回 A/B；从 README 的「▶ 播放」进入时会自动选中对应版本并尝试开始播放。</p>
-  <section class="card" aria-label="试听播放器">
-    <div class="tracks" role="group" aria-label="选择素材">
-      <button type="button" data-track="pop">Pop<small>22,050 Hz · 单声道 · 8.632s → 10.359s</small></button>
-      <button type="button" data-track="ambience_vocal">氛围人声<small>48,000 Hz · 双声道 · 26.390s → 31.668s</small></button>
-    </div>
-    <div class="track-head"><h2 id="trackName">Pop</h2><span id="trackMeta"></span></div>
-    <div class="versions" role="group" aria-label="选择版本">
-      <button type="button" data-v="original">原声</button>
-      <button type="button" data-v="slci_tsm">V1.5.0 fast（本项目）</button>
-      <button type="button" data-v="rubberband_r3">Rubber Band R3</button>
-      <button type="button" data-v="ffmpeg_atempo">FFmpeg atempo</button>
-    </div>
-    <audio id="player" controls preload="metadata">你的浏览器不支持原生 audio 播放。</audio>
-    <p class="now" aria-live="polite"><strong id="versionName"></strong><span id="versionDesc"></span></p>
-    <div class="downloads">
-      <a id="opusLink" download>下载本版本 Opus（180k VBR）</a>
-    </div>
-    <p class="help">切换版本会保留当前播放位置和播放状态；切换素材从开头播放。这里用的是 libopus <code>180kbps VBR</code>（complexity 9，输出 48 kHz）有损预览，四版已统一到相同 RMS，不能代替无损母版或客观音质评分。细节与复现命令见仓库 <a href="audio/README.md">docs/audio/README.md</a>。</p>
-  </section>
-  <footer><span>V1.5.0 · 音乐拉面师傅 / NOODLE STRETCHER</span><span><a href="../README.md">README</a> · <a href="images/slci_cycle_insert_delete.svg">V1 算法示意图</a></span></footer>
+<header>
+<div class="hrow">
+<h1>三算法试听 · 4 首原文件</h1>
+<nav class="langs" aria-label="语言"><span aria-current="true">中文</span><a href="listening_en.html" lang="en" hreflang="en">English</a></nav>
+</div>
+<p class="sub">40 个试听文件：每首 = 1 个原文件 + 3 个算法 × 3 个条件（0.8× 且降 2 半音 / 1.25× / 2×）。2027-01-01 更新版。</p>
+<p class="sub">Ogg Opus · VBR 约 220 kbps（实测 204.6–232.4 kbps，平均 219.1 kbps）· 48 kHz · 立体声。由 24-bit / 44.1 kHz FLAC 母版仅转码而来，未重新渲染；<strong>下方为有损试听预览</strong>。页面所列 −22.805 LUFS 等客观读数只针对 FLAC 母版（39 个统一为 −22.805 LUFS；02 的 original.flac 母版保留改短后的文件，实测 −22.850 LUFS，低 0.045 LU），不是 Opus 解码后的测量值。母版的等响只施加静态增益，无压缩、无限幅。</p>
+<p class="sub">SLCI-TSM 1.5.1 GPU（veryslow，最终联动过渡带 + 最终 postEQ；1.25× 行 dB 增益×0.5 已采纳，按实际核心倍率选表）· Tachyon 2.2.1 Q4 Demo · Rubber Band 4.0.0 R3（--fine）。无盲听功能，标签全部明示；Tachyon 的 0.8× / −2 半音格为“Tachyon 时长压缩 + 重采样移调”。</p>
+<p class="sub">母版更新记录：最终 postEQ 表的 1.25× 行 dB 增益减半并采纳；四首的 SLCI-TSM 1.25× 已按新表重做。02 原文件保持 510,329 帧 / 11.572 秒；其余 36 个文件保持原样。本次交付仅把 40 个 FLAC 成品转为 Opus，未改动音频算法或母版。</p>
+</header>
+<section class="track">
+<div class="thead">
+<span class="tno">01</span>
+<span class="ttitle">Symphony No. 5, Op. 67 – IV. Allegro</span>
+<span class="tmeta">原长 14.510 秒 · Public Domain Mark 1.0 Universal</span>
+</div>
+<div class="twrap"><table>
+<colgroup><col class="c1"><col><col><col></colgroup>
+<thead><tr>
+<th>条件</th>
+<th>SLCI-TSM</th>
+<th>Tachyon</th>
+<th>Rubber Band R3</th>
+</tr></thead>
+<tbody>
+<tr class="original">
+<td class="c">原文件<br><span class="dim">原速 1.0×</span></td>
+<td colspan="3"><audio controls preload="none" aria-label="Symphony No. 5, Op. 67 – IV. Allegro，原文件" src="audio/01_symphony_no5_iv/original.opus"></audio></td>
+</tr>
+<tr>
+<td class="c">0.8× 时长<br><span class='dim'>−2 半音</span></td>
+<td>
+<audio controls preload="none" aria-label="Symphony No. 5, Op. 67 – IV. Allegro，SLCI-TSM，0.8× 时长 · −2 半音" src="audio/01_symphony_no5_iv/slci-tsm__x0.8_p-2st.opus"></audio>
+</td>
+<td>
+<span class="cell-note">Tachyon 时长压缩 + 重采样移调</span>
+<audio controls preload="none" aria-label="Symphony No. 5, Op. 67 – IV. Allegro，Tachyon，0.8× 时长 · −2 半音" src="audio/01_symphony_no5_iv/tachyon__x0.8_p-2st.opus"></audio>
+</td>
+<td>
+<audio controls preload="none" aria-label="Symphony No. 5, Op. 67 – IV. Allegro，Rubber Band R3，0.8× 时长 · −2 半音" src="audio/01_symphony_no5_iv/rubberband-r3__x0.8_p-2st.opus"></audio>
+</td>
+</tr>
+<tr>
+<td class="c">1.25× 时长</td>
+<td>
+<audio controls preload="none" aria-label="Symphony No. 5, Op. 67 – IV. Allegro，SLCI-TSM，1.25× 时长" src="audio/01_symphony_no5_iv/slci-tsm__x1.25.opus"></audio>
+</td>
+<td>
+<audio controls preload="none" aria-label="Symphony No. 5, Op. 67 – IV. Allegro，Tachyon，1.25× 时长" src="audio/01_symphony_no5_iv/tachyon__x1.25.opus"></audio>
+</td>
+<td>
+<audio controls preload="none" aria-label="Symphony No. 5, Op. 67 – IV. Allegro，Rubber Band R3，1.25× 时长" src="audio/01_symphony_no5_iv/rubberband-r3__x1.25.opus"></audio>
+</td>
+</tr>
+<tr>
+<td class="c">2× 时长</td>
+<td>
+<audio controls preload="none" aria-label="Symphony No. 5, Op. 67 – IV. Allegro，SLCI-TSM，2× 时长" src="audio/01_symphony_no5_iv/slci-tsm__x2.opus"></audio>
+</td>
+<td>
+<audio controls preload="none" aria-label="Symphony No. 5, Op. 67 – IV. Allegro，Tachyon，2× 时长" src="audio/01_symphony_no5_iv/tachyon__x2.opus"></audio>
+</td>
+<td>
+<audio controls preload="none" aria-label="Symphony No. 5, Op. 67 – IV. Allegro，Rubber Band R3，2× 时长" src="audio/01_symphony_no5_iv/rubberband-r3__x2.opus"></audio>
+</td>
+</tr>
+</tbody></table></div>
+<div class="attr">来源与许可：Ludwig van Beethoven（作曲）· Davis High School Symphony Orchestra（演奏） · <a href="https://creativecommons.org/publicdomain/mark/1.0/">Public Domain Mark 1.0 Universal</a></div>
+</section>
+<section class="track">
+<div class="thead">
+<span class="tno">02</span>
+<span class="ttitle">little windy forest</span>
+<span class="tmeta">原长 11.572 秒 · CC BY 4.0</span>
+</div>
+<div class="twrap"><table>
+<colgroup><col class="c1"><col><col><col></colgroup>
+<thead><tr>
+<th>条件</th>
+<th>SLCI-TSM</th>
+<th>Tachyon</th>
+<th>Rubber Band R3</th>
+</tr></thead>
+<tbody>
+<tr class="original">
+<td class="c">原文件<br><span class="dim">原速 1.0×</span></td>
+<td colspan="3"><audio controls preload="none" aria-label="little windy forest，原文件" src="audio/02_little_windy_forest/original.opus"></audio></td>
+</tr>
+<tr>
+<td class="c">0.8× 时长<br><span class='dim'>−2 半音</span></td>
+<td>
+<audio controls preload="none" aria-label="little windy forest，SLCI-TSM，0.8× 时长 · −2 半音" src="audio/02_little_windy_forest/slci-tsm__x0.8_p-2st.opus"></audio>
+</td>
+<td>
+<span class="cell-note">Tachyon 时长压缩 + 重采样移调</span>
+<audio controls preload="none" aria-label="little windy forest，Tachyon，0.8× 时长 · −2 半音" src="audio/02_little_windy_forest/tachyon__x0.8_p-2st.opus"></audio>
+</td>
+<td>
+<audio controls preload="none" aria-label="little windy forest，Rubber Band R3，0.8× 时长 · −2 半音" src="audio/02_little_windy_forest/rubberband-r3__x0.8_p-2st.opus"></audio>
+</td>
+</tr>
+<tr>
+<td class="c">1.25× 时长</td>
+<td>
+<audio controls preload="none" aria-label="little windy forest，SLCI-TSM，1.25× 时长" src="audio/02_little_windy_forest/slci-tsm__x1.25.opus"></audio>
+</td>
+<td>
+<audio controls preload="none" aria-label="little windy forest，Tachyon，1.25× 时长" src="audio/02_little_windy_forest/tachyon__x1.25.opus"></audio>
+</td>
+<td>
+<audio controls preload="none" aria-label="little windy forest，Rubber Band R3，1.25× 时长" src="audio/02_little_windy_forest/rubberband-r3__x1.25.opus"></audio>
+</td>
+</tr>
+<tr>
+<td class="c">2× 时长</td>
+<td>
+<audio controls preload="none" aria-label="little windy forest，SLCI-TSM，2× 时长" src="audio/02_little_windy_forest/slci-tsm__x2.opus"></audio>
+</td>
+<td>
+<audio controls preload="none" aria-label="little windy forest，Tachyon，2× 时长" src="audio/02_little_windy_forest/tachyon__x2.opus"></audio>
+</td>
+<td>
+<audio controls preload="none" aria-label="little windy forest，Rubber Band R3，2× 时长" src="audio/02_little_windy_forest/rubberband-r3__x2.opus"></audio>
+</td>
+</tr>
+</tbody></table></div>
+<div class="attr">来源与许可：Kyster · <a href="https://freesound.org/people/Kyster/sounds/99281/">来源页</a> · <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a></div>
+</section>
+<section class="track">
+<div class="thead">
+<span class="tno">03</span>
+<span class="ttitle">Welcome to the new world</span>
+<span class="tmeta">原长 12.162 秒 · CC BY 4.0</span>
+</div>
+<div class="twrap"><table>
+<colgroup><col class="c1"><col><col><col></colgroup>
+<thead><tr>
+<th>条件</th>
+<th>SLCI-TSM</th>
+<th>Tachyon</th>
+<th>Rubber Band R3</th>
+</tr></thead>
+<tbody>
+<tr class="original">
+<td class="c">原文件<br><span class="dim">原速 1.0×</span></td>
+<td colspan="3"><audio controls preload="none" aria-label="Welcome to the new world，原文件" src="audio/03_welcome_to_the_new_world/original.opus"></audio></td>
+</tr>
+<tr>
+<td class="c">0.8× 时长<br><span class='dim'>−2 半音</span></td>
+<td>
+<audio controls preload="none" aria-label="Welcome to the new world，SLCI-TSM，0.8× 时长 · −2 半音" src="audio/03_welcome_to_the_new_world/slci-tsm__x0.8_p-2st.opus"></audio>
+</td>
+<td>
+<span class="cell-note">Tachyon 时长压缩 + 重采样移调</span>
+<audio controls preload="none" aria-label="Welcome to the new world，Tachyon，0.8× 时长 · −2 半音" src="audio/03_welcome_to_the_new_world/tachyon__x0.8_p-2st.opus"></audio>
+</td>
+<td>
+<audio controls preload="none" aria-label="Welcome to the new world，Rubber Band R3，0.8× 时长 · −2 半音" src="audio/03_welcome_to_the_new_world/rubberband-r3__x0.8_p-2st.opus"></audio>
+</td>
+</tr>
+<tr>
+<td class="c">1.25× 时长</td>
+<td>
+<audio controls preload="none" aria-label="Welcome to the new world，SLCI-TSM，1.25× 时长" src="audio/03_welcome_to_the_new_world/slci-tsm__x1.25.opus"></audio>
+</td>
+<td>
+<audio controls preload="none" aria-label="Welcome to the new world，Tachyon，1.25× 时长" src="audio/03_welcome_to_the_new_world/tachyon__x1.25.opus"></audio>
+</td>
+<td>
+<audio controls preload="none" aria-label="Welcome to the new world，Rubber Band R3，1.25× 时长" src="audio/03_welcome_to_the_new_world/rubberband-r3__x1.25.opus"></audio>
+</td>
+</tr>
+<tr>
+<td class="c">2× 时长</td>
+<td>
+<audio controls preload="none" aria-label="Welcome to the new world，SLCI-TSM，2× 时长" src="audio/03_welcome_to_the_new_world/slci-tsm__x2.opus"></audio>
+</td>
+<td>
+<audio controls preload="none" aria-label="Welcome to the new world，Tachyon，2× 时长" src="audio/03_welcome_to_the_new_world/tachyon__x2.opus"></audio>
+</td>
+<td>
+<audio controls preload="none" aria-label="Welcome to the new world，Rubber Band R3，2× 时长" src="audio/03_welcome_to_the_new_world/rubberband-r3__x2.opus"></audio>
+</td>
+</tr>
+</tbody></table></div>
+<div class="attr">来源与许可：Alex feat. Jeris · <a href="https://ccmixter.org/files/AlexBeroza/71377">来源页</a> · <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a></div>
+</section>
+<section class="track">
+<div class="thead">
+<span class="tno">04</span>
+<span class="ttitle">Love is the answer (2024 reworked)</span>
+<span class="tmeta">原长 11.290 秒 · NonCommercial Sampling Plus 1.0</span>
+</div>
+<div class="twrap"><table>
+<colgroup><col class="c1"><col><col><col></colgroup>
+<thead><tr>
+<th>条件</th>
+<th>SLCI-TSM</th>
+<th>Tachyon</th>
+<th>Rubber Band R3</th>
+</tr></thead>
+<tbody>
+<tr class="original">
+<td class="c">原文件<br><span class="dim">原速 1.0×</span></td>
+<td colspan="3"><audio controls preload="none" aria-label="Love is the answer (2024 reworked)，原文件" src="audio/04_love_is_the_answer_2024/original.opus"></audio></td>
+</tr>
+<tr>
+<td class="c">0.8× 时长<br><span class='dim'>−2 半音</span></td>
+<td>
+<audio controls preload="none" aria-label="Love is the answer (2024 reworked)，SLCI-TSM，0.8× 时长 · −2 半音" src="audio/04_love_is_the_answer_2024/slci-tsm__x0.8_p-2st.opus"></audio>
+</td>
+<td>
+<span class="cell-note">Tachyon 时长压缩 + 重采样移调</span>
+<audio controls preload="none" aria-label="Love is the answer (2024 reworked)，Tachyon，0.8× 时长 · −2 半音" src="audio/04_love_is_the_answer_2024/tachyon__x0.8_p-2st.opus"></audio>
+</td>
+<td>
+<audio controls preload="none" aria-label="Love is the answer (2024 reworked)，Rubber Band R3，0.8× 时长 · −2 半音" src="audio/04_love_is_the_answer_2024/rubberband-r3__x0.8_p-2st.opus"></audio>
+</td>
+</tr>
+<tr>
+<td class="c">1.25× 时长</td>
+<td>
+<audio controls preload="none" aria-label="Love is the answer (2024 reworked)，SLCI-TSM，1.25× 时长" src="audio/04_love_is_the_answer_2024/slci-tsm__x1.25.opus"></audio>
+</td>
+<td>
+<audio controls preload="none" aria-label="Love is the answer (2024 reworked)，Tachyon，1.25× 时长" src="audio/04_love_is_the_answer_2024/tachyon__x1.25.opus"></audio>
+</td>
+<td>
+<audio controls preload="none" aria-label="Love is the answer (2024 reworked)，Rubber Band R3，1.25× 时长" src="audio/04_love_is_the_answer_2024/rubberband-r3__x1.25.opus"></audio>
+</td>
+</tr>
+<tr>
+<td class="c">2× 时长</td>
+<td>
+<audio controls preload="none" aria-label="Love is the answer (2024 reworked)，SLCI-TSM，2× 时长" src="audio/04_love_is_the_answer_2024/slci-tsm__x2.opus"></audio>
+</td>
+<td>
+<audio controls preload="none" aria-label="Love is the answer (2024 reworked)，Tachyon，2× 时长" src="audio/04_love_is_the_answer_2024/tachyon__x2.opus"></audio>
+</td>
+<td>
+<audio controls preload="none" aria-label="Love is the answer (2024 reworked)，Rubber Band R3，2× 时长" src="audio/04_love_is_the_answer_2024/rubberband-r3__x2.opus"></audio>
+</td>
+</tr>
+</tbody></table></div>
+<div class="attr">来源与许可：Siobhan Dakay feat. Snowflake、Ms. Vybe（Kendra） · <a href="https://ccmixter.org/files/SiobhanD/69154">来源页</a> · <a href="https://creativecommons.org/licenses/nc-sampling+/1.0/">NonCommercial Sampling Plus 1.0</a></div>
+</section>
+<footer>
+处理参数、响应来源、逐文件读数与复现说明见 <a href="listening_README.md">README.md</a> 和 <a href="listening_metrics.json">metrics.json</a>。客观读数不等于听感结论。
+</footer>
 </main>
-<script>
-(() => {
-  const tracks = {
-    pop: {name: "Pop", meta: "22,050 Hz · 单声道 · 8.632s → 10.359s", short: "8.632 → 10.359 s"},
-    ambience_vocal: {name: "氛围人声", meta: "48,000 Hz · 双声道 · 26.390s → 31.668s", short: "26.390 → 31.668 s"}
-  };
-  const variants = {
-    original: {name: "原声", desc: "未拉伸参考 · 原始时长（仅转成同一监听编码）"},
-    slci_tsm: {name: "V1.5.0 fast（本项目）", desc: "V1.5.0 fast · V2-frac 共享时间映射 · CPU · 时长×1.2、音高不变"},
-    rubberband_r3: {name: "Rubber Band R3", desc: "Rubber Band Library 4.0.0 · R3 finer 引擎 · 时长×1.2"},
-    ffmpeg_atempo: {name: "FFmpeg atempo", desc: "FFmpeg 9.0.2 · atempo=1/1.2 · 时长×1.2"}
-  };
-  const audio = document.getElementById("player");
-  const params = new URLSearchParams(location.search);
-  const state = {
-    track: Object.hasOwn(tracks, params.get("track")) ? params.get("track") : "pop",
-    variant: Object.hasOwn(variants, params.get("v")) ? params.get("v") : "original"
-  };
-  const initialAutoplay = params.get("autoplay") === "1";
-  function srcFor(track, variant) { return `audio/${track}_${variant}.opus`; }
-  function paint() {
-    document.querySelectorAll("[data-track]").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.track === state.track)));
-    document.querySelectorAll("[data-v]").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.v === state.variant)));
-    document.getElementById("trackName").textContent = tracks[state.track].name;
-    document.getElementById("trackMeta").textContent = tracks[state.track].meta;
-    document.getElementById("versionName").textContent = variants[state.variant].name;
-    document.getElementById("versionDesc").textContent = variants[state.variant].desc;
-    document.getElementById("opusLink").href = srcFor(state.track, state.variant);
-    document.title = `${tracks[state.track].name} · ${variants[state.variant].name} · V1.5.0 试听`;
-  }
-  function load(nextTrack, nextVariant, opts = {}) {
-    const sameTrack = nextTrack === state.track;
-    const offset = opts.preserve && sameTrack ? Math.max(0, audio.currentTime || 0) : 0;
-    const wasPlaying = opts.preserve && sameTrack && !audio.paused && !audio.ended;
-    state.track = nextTrack; state.variant = nextVariant; paint();
-    try { const clean = new URL(location.href); clean.search = `?track=${state.track}&v=${state.variant}`; history.replaceState(null, "", clean); } catch (_) {}
-    audio.src = srcFor(state.track, state.variant);
-    audio.load();
-    audio.addEventListener("loadedmetadata", () => {
-      if (offset > 0) { try { audio.currentTime = Math.min(offset, Math.max(0, audio.duration - 0.05)); } catch (_) {} }
-      if (opts.autoplay || wasPlaying) {
-        const p = audio.play();
-        if (p && typeof p.catch === "function") p.catch(() => {});
-      }
-    }, {once: true});
-  }
-  document.querySelectorAll("[data-track]").forEach(b => b.addEventListener("click", () => load(b.dataset.track, state.variant, {preserve: false})));
-  document.querySelectorAll("[data-v]").forEach(b => b.addEventListener("click", () => load(state.track, b.dataset.v, {preserve: true})));
-  paint();
-  load(state.track, state.variant, {autoplay: initialAutoplay, preserve: false});
-})();
-</script>
 </body>
 </html>
