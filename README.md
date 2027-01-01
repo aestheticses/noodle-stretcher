@@ -10,9 +10,10 @@
 
 当前版本：**v1.5.0** · 项目源码许可证：**MPL-2.0** · [下载预编译包 v1.5.0](https://github.com/aestheticses/noodle-stretcher/releases/tag/v1.5.0)
 
-> **待发布主干更新（2027-01-01，当前不改变版本号、不计入 v1.5.0 预编译包）**
+> **已包含在 2027-01-01 重建的 v1.5.0 CPU 预编译包（版本号仍为 1.5.0）**
 > - **频带间过渡带宽度与拉伸倍率联动**：实际核心倍率 `r=T/N≤1` 时保持 0.02×相邻较窄带宽；`r>1` 时按平滑曲线加宽，1.25× 为 0.03、2× 为 0.08，之后缓慢趋近约 0.0843；仍受 `4df` 下界约束。
 > - **veryslow 默认后EQ改用最终多倍率表 `posteq5_tables_final.npz`**：在 0.5/0.8/1.0（零表）/1.038/1.1/1.25（dB 增益减半版）/2.0 之间按实际核心倍率 `r=T/N` 选表或按 `log2(r)` 插值；`1<r≤1.038` 直接使用 1.038 表以跨过 1× 旁路的不连续点。该最终表在 44.1 kHz、veryslow 默认核心下标定；fast 与 ultrafast 仍保留原有单倍率后EQ表。
+> - **预编译包已重建并原地替换**：CPU 单一统一 exe 已重新编译、重签并重打 `noodle-stretcher_v1.5.0_CPU_win-x64.zip`；同一 `v1.5.0` Release 的 zip 与总校验附件已更新。包内新增最终后EQ表、`README_en.md`、`PSEUDOCODE.md` 与双语试听页（40 个约 220 kbps Opus；旧顶层 8 个 180 kbps Opus 保留）。最终 zip 大小与 SHA256 以 Release 正文及总 `SHA256SUMS.txt` 为准。
 >
 > 完整记录见 [CHANGELOG.md](CHANGELOG.md)。
 
@@ -21,7 +22,7 @@
 > - **质量档**：默认质量档更名为 **`veryslow`**（旧名 `standard`、短暂用过的 `meticulous` 仍为兼容别名，统一归一为 `veryslow`；87 带 / 0.16 准入 / 1/16 样本网格 / 32-tap / 16 相位 / always fade 的算法与输出不变）；`fast` 升级为 44 带 / 0.20 准入 / 1/4 样本网格 q4 整数坐标 / 16-tap Kaiser（β=5.50）/ 关闭 fade；新增 **`ultrafast`**（仅 v2frac）——32 带 U32 表、准入 0.24、七区增加 2/3×fs 大区、输入解码后立即转 FP16 且后续音频缓冲保持 FP16、cleanup 保持 4 阶。旧 V1/V2/V3 的 fast 参数不变。
 > - **桌面界面**：双语界面简化为**单语界面**；窗口右下角新增两个小方块 **“□ 中文　□ ENGLISH”**，点击即时切换整套界面语言（默认中文；`NOODLE_STRETCHER_LANG=en` 可指定启动语言）。质量下拉仍只有两项（中文“标准 / 快速”，英文“Standard / Fast”），既有布局与功能不变；界面“标准”底层仍传旧名 `standard`，由 CLI 归一为默认档 `veryslow`。
 > - **版本号**：GUI 与 CLI 统一 **v1.5.0**（`python -m noodle_stretcher --version` 输出 `NOODLE STRETCHER CLI 1.5.0`）。
-> - **Windows x64 预编译包**：已提供 CPU-only 包 `noodle-stretcher_v1.5.0_CPU_win-x64.zip`（单一 exe，含 GUI 与 CLI、文档与许可），见 [v1.5.0 Release](https://github.com/aestheticses/noodle-stretcher/releases/tag/v1.5.0)。
+> - **Windows x64 预编译包**：已提供 CPU-only 包 `noodle-stretcher_v1.5.0_CPU_win-x64.zip`（单一 exe，含 GUI 与 CLI、文档与许可；2027-01-01 重建包已原地替换，见上方），见 [v1.5.0 Release](https://github.com/aestheticses/noodle-stretcher/releases/tag/v1.5.0)。
 > - **试听更新（2026-12-28）**：`docs/audio` 全部换为 **180kbps VBR Opus**（libopus complexity 9，48 kHz）；本项目一路由 V1 standard 换为 **V1.5.0 fast（V2-frac，左右共享时间映射）**，原声 / Rubber Band R3 / FFmpeg atempo 三路保留，四版重新对齐到相同 RMS（Pop 0.150501、氛围人声 0.164888）。
 > - **实测（同机、ratio 1.2、pitch 0、FLAC PCM24，单次 wall）**：`test.wav`（48 kHz、26.39 s）`ultrafast` **6.63 s / 0.869 GB**（fast 9.56 s、veryslow 37.69 s）；第三民族交响乐前 40 s（44.1 kHz）**9.69 s / 1.199 GB**（fast 13.11 s、veryslow 52.98 s）；幽兰操 20–30 s 切片 **2.20 s / 0.392 GB**（fast 3.18 s、veryslow 13.23 s）。`ultrafast` 未做主观听感验收；`test.wav` 上 RMS 比 fast 低约 1.13 dB、比 veryslow 低约 1.68 dB（另两例 RMS 差 <0.001 dB），详见 [CHANGELOG.md](CHANGELOG.md) 与 [RELEASE_NOTES_v1.5.0.md](RELEASE_NOTES_v1.5.0.md)。
 > - **长文件分块**：外层分段改为**标称 40 s、在 ±5 s 内按 10 ms hop 搜索 0.2 s 最低 RMS 细窗剪口、重叠 0.2 s**；搜索仍受 `V18_CHUNK_WORK_FRAMES` 工作帧预算约束。
@@ -32,7 +33,7 @@
 > - 桌面界面、命令行与打包统一入口：两者合并为同一个 exe，无参数/双击打开界面，带参数走命令行。旧 V1 可显式用 `--stereo-mode v1`。
 > - V1 事件算法改为**全过零候选、整自然周期零缩放**；`veryslow`（当时称 `standard`）87 带 / 0.16 准入 / **关闭时间误差抖动**，`fast` 44 带 / 0.16 准入 / 关闭抖动；六档目标采样率随输入采样率联动（48k 参考比例 1/6,1/5,1/4,1/3,1/2,1）。
 > - 界面文案精简（质量只显示“标准 / 快速”），新增 **Opus 输入**，默认输出到原始文件夹。
-> - 试听对照当时已用 V1 standard 重新生成；V1.5.0 已更新为 fast + Opus 180k VBR，见上方更新说明。完整变更见 [CHANGELOG.md](CHANGELOG.md)。
+> - 试听对照当时已用 V1 standard 重新生成；此后先改为 fast + Opus 180k VBR，2027-01-01 又更新为三算法 × 四原文件的双语 Opus 约 220 kbps 试听集（见下方“试听”）。完整变更见 [CHANGELOG.md](CHANGELOG.md)。
 
 ---
 

@@ -21,6 +21,8 @@ a = Analysis(
          "noodle_stretcher/core"),
         (str(ROOT / "src" / "noodle_stretcher" / "core" / "v20_fast_calibration.npz"),
          "noodle_stretcher/core"),
+        (str(ROOT / "src" / "noodle_stretcher" / "core" / "posteq5_tables_final.npz"),
+         "noodle_stretcher/core"),
     ],
     hiddenimports=[
         "noodle_stretcher.ui.studio",

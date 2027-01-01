@@ -1,6 +1,37 @@
 # 音乐拉面师傅 / NOODLE STRETCHER v1.5.0
 
-2026-12-28 发布（Windows x64 CPU-only 预编译包 + 源码）
+2026-12-28 首次发布；2027-01-01 重建并原地替换同一 v1.5.0 预编译包（Windows x64 CPU-only + 源码，版本号不变）。
+
+## 2027-01-01 重建发布（版本号仍为 1.5.0）
+
+本次不升版本、不新建 tag 或 Release；同一 `v1.5.0` 入口只原地替换 CPU 预编译 zip 与总
+校验附件，`main` 的文档与打包 spec 同步提交。重建后的 CPU 预编译包现已包含 2027-01-01
+主干的以下修复：
+
+- **频带间过渡带宽度与核心拉伸倍率联动**：`r=T/N≤1` 保持 0.02×相邻较窄带宽；`r>1` 按
+  平滑饱和曲线加宽，1.25× 为 0.03、2× 为 0.08，之后趋近约 0.0843，仍取 `max(4df, …)`
+  下界。V19 顺序/并行、V20、V21 与 V21-tiled 按本次实际核心倍率传参。
+- **veryslow 后EQ改用最终多倍率表 `posteq5_tables_final.npz`**：按实际核心倍率 `r=T/N`
+  在 0.5 / 0.8 / 1.0（零表）/ 1.038 / 1.1 / 1.25（dB 增益减半版）/ 2.0 之间选行或按
+  `log2(r)` 插值；`1<r≤1.038` 直接用 1.038 表以跨过 1× 旁路的不连续点，范围外夹取
+  端点。`fast` 与 `ultrafast` 保留原有单倍率表。最终表在 44.1 kHz、veryslow 默认核心下
+  标定，频率轴 0–22050 Hz；元数据记录表名、SHA-256 与选表规则。
+- **打包**：`packaging/noodle_stretcher_cpu.spec` 显式加入该表，CPU 单一统一 exe 重新
+  编译、重签、重打 zip；版本常量、GUI 标题与 `--version` 仍为 **1.5.0**。
+
+### 本次重建最终校验值（2027-01-01）
+
+- zip：`noodle-stretcher_v1.5.0_CPU_win-x64.zip`，**137,876,237 B（131.49 MiB）**，
+  SHA256 `5261c6af1fab9746a546b2ce9df6faf1fdb3d364dd1081d9398718e3e642a8d6`。
+- 解压后 **480 个文件** / 321,117,964 B（306.24 MiB），内层 `SHA256SUMS.txt` 覆盖其余
+  479 个文件。
+- 主 exe：签名后 **11,064,368 B**，SHA256
+  `0eaecc32ce16120f0cad34deb8ff3d3b84877e9cf3b3fce16d90c711f85fdd78`；签名前
+  11,062,588 B，SHA256
+  `174d4c232143983a1c40b53aaf49a78f75b351da7787a72c21456b3976a78570`。
+- onedir 程序部分 **332 个文件 / 297,369,112 B（283.6 MiB）**，含
+  `_internal/noodle_stretcher/core/posteq5_tables_final.npz`：1,608,659 B，SHA256
+  `3cb3ea29bb22db24857c577ce9f4de000822fb2d2baa53b324cc56e81da92117`。
 
 ## 本次更新的重点：双声道相位漂移已解决
 
@@ -16,14 +47,15 @@
 ## 下载与校验
 
 - **CPU-only Windows x64 包**：`noodle-stretcher_v1.5.0_CPU_win-x64.zip`
-- 大小：**117,813,246 B（112.36 MiB）**
-- SHA256：`bf0330201724305bf903495a0a839bc19ae03ef370d83481fdae085baee044a4`
-- 解压后 434 个文件（含 README、文档、试听、许可与内层 `SHA256SUMS.txt`）。
+- 大小：**137,876,237 B（131.49 MiB）**
+- SHA256：`5261c6af1fab9746a546b2ce9df6faf1fdb3d364dd1081d9398718e3e642a8d6`
+- 解压后 480 个文件（含 README、README_en、PSEUDOCODE、CHANGELOG、文档、试听、许可与
+  内层 `SHA256SUMS.txt`）。
 - 解压后运行 `noodle-stretcher_v1.5.0_CPU_win-x64\音乐拉面师傅_CPU.exe`：
   **双击 / 无参数 = 桌面界面；带参数 = 命令行**。
-- 包内主 exe：**11,060,792 B**，SHA256
-  `c2c0dd3ea58dcc0070be15fbb64defea130709dae35f2a485047208dcb27144e`
-  （程序 onedir 部分 331 文件 / 282.1 MiB；zip 另含文档、许可、打包记录与内层校验清单）。
+- 包内主 exe：**11,064,368 B**，SHA256
+  `0eaecc32ce16120f0cad34deb8ff3d3b84877e9cf3b3fce16d90c711f85fdd78`
+  （程序 onedir 部分 332 文件 / 283.6 MiB；zip 另含文档、许可、打包记录与内层校验清单）。
 - Release 另附 9 份第三方对应源码归档与总 `SHA256SUMS.txt`（zip + 9 份源码）。
 
 ## 档位与性能
@@ -66,39 +98,44 @@
 - 长文件外层分段为标称 40 s、在 ±5 s 内按 10 ms hop 搜索 0.2 s 最低 RMS 细窗剪口、
   重叠 0.2 s；搜索仍受 `V18_CHUNK_WORK_FRAMES` 工作帧预算约束。
 
-## 试听对照（2026-12-28 更新）
+## 试听对照（2027-01-01 更新）
 
-- `docs/audio` 的 8 个预览全部换为 **Opus 180kbps VBR**（libopus complexity 9，输出
-  48 kHz；Pop 单声道、氛围人声双声道），取代旧 8 个 MP3 + 8 个 MP4；目标 180kbps，
-  实际含容器平均约 **177.7–189.3 kbps**（VBR 随素材/版本浮动）。
-- 本项目一路由 V1 standard 换为 **V1.5.0 fast**（V2-frac 默认共享立体声时间映射，
-  44 带 / 0.20 准入 / q4 1/4 网格 / 16-tap Kaiser β=5.50 / fade off，FLAC PCM24 母版）；
-  原声、Rubber Band R3、FFmpeg atempo 三路保留。共同 RMS 不变（Pop 0.150501、
-  氛围人声 0.164888）；fast raw RMS 为 Pop 0.179404395、氛围人声 0.190592084，
-  对齐增益分别 0.838891、0.865133。
-- `docs/listening.html` 与 README 表头链接同步改用 `.opus`，播放器标签更新为
-  “V1.5.0 fast（本项目）”；所有预览均为有损编码，不能替代无损母版或客观音质评分。
+- 双语试听页与 `docs/audio/<四首>/` 共提供 **40 个 Opus**：4 个原文件 + 3 个算法 × 3 个
+  条件 × 4 首 = 4 + 36。三个算法为 **SLCI-TSM 1.5.1 GPU、Tachyon 2.2.1 Demo、
+  Rubber Band 4.0.0 R3**；每首三个条件为 `0.8× 时长且降 2 个半音`、`1.25×`、`2×`。
+  其中 Tachyon 的 `0.8× / −2 半音` 格是“Tachyon + 重采样”混合流程，其余两格为纯时长
+  拉伸；SLCI-TSM（含 1.25× 减半后EQ行）为 GPU 路线试听，不是本 CPU 包的输出。
+- 全部为 Ogg Opus VBR，48 kHz 双声道（libopus，目标 220 kbps、complexity 9），由等响
+  FLAC 母版直接转码；实测 40 个文件平均 **219.05 kbps**（逐文件 204.65–232.36 kbps，
+  中位数 220.80 kbps），合计 17,848,045 B，解码总时长 651.374 s。FLAC 母版只留作测量与
+  追溯，不随包交付；客观读数只针对 FLAC 母版，不等于听感结论。
+- 入口为 `docs/listening.html`（中文）与 `docs/listening_en.html`（English），两页共用
+  同一组 40 个文件，标签逐项明示算法与条件，无盲听、无 JavaScript。详细方法、逐文件
+  指标与复现记录见 `docs/listening_README.md`、`docs/listening_metrics.json`。
+- `docs/audio/` 顶层原 8 个 **Opus 180kbps VBR** 预览（Pop 与氛围人声、2026-12-28 的
+  two-sample 对照）仍保留，供历史链接与旧说明使用；新试听集不覆盖它们。
+- 此前 `docs/audio` 顶层 180kbps VBR 说明、四路同 RMS 对齐与 fast 对照记录继续见
+  `docs/audio/README.md`；本次更新仅新增三算法双语试听集，不改旧文件字节。
 
 ## 预编译包验证
 
-- 以本机 PyInstaller 6.22.3 重建单一统一 exe；签名后实测 `--version` 为 1.5.0，
-  `--help` 正常含三档与 `--stereo-mode`。
-- 冻结版冒烟（1.5 s / 48 kHz / 双声道、ratio 1.2、pitch 0）：`veryslow` / `fast` /
-  `ultrafast` FLAC 均成功，与源码同参数输出帧数一致（86,400 帧）；`veryslow`、`fast`
-  与源码差异最大为 512 个 int32 单位（2.38e-7 满量程、差异 RMS 约 −145 dBFS），
-  `ultrafast` 差异最大 0.000732 满量程、差异 RMS −87.01 dBFS（FP16 并行末位差）。
-  `--profile standard` 与 `veryslow`、`--backend-v1` 与默认 CLI 的 fast 输出均在同样
-  的末位差范围内；`ultrafast` 配 `--stereo-mode v1` 正确返回 2。
-- 冻结版 `fast` 的 Opus、AAC 直出均可解码（48 kHz、双声道、86,400 帧）；Opus 文件作为
-  输入再转 FLAC 成功。
-- 冻结 GUI 无参数启动成功：可见窗口只有 Qt 主窗、无可见控制台；中文标题为
-  `音乐拉面师傅  v1.5.0 - 音乐拉面师傅`，以 `NOODLE_STRETCHER_LANG=en` 启动为
-  `NOODLE STRETCHER  v1.5.0 - NOODLE STRETCHER`，`WM_CLOSE` 正常退出。
-- 试听更新后已重新生成 zip 并替换 Release 附件：exe 字节未变（SHA256 同上），
-  包内 434 文件，内层逐文件校验 433/433 通过。
-- 源码回归：核心/CLI/UI 静态与 i18n 测试 **95 项通过（1 项跳过）**（含新增的 3 项
-  `test_ui_i18n`）。历史遗留的 5 项界面端到端逐位对比失败与 `test_v21_tiled` fast 失败
-  在改动前 HEAD 同样存在，不属于本次改动范围，未在本次修复。
+- **构建**：本机 PyInstaller 6.22.3（Python 3.12.14）重建单一统一 exe，exit 0；输出
+  332 个文件 / 297,369,112 B（283.6 MiB）。未签 exe 11,062,588 B，签名后 11,064,368 B
+  （SHA256 见上）；重签证书、SHA-256 与 `Status=UnknownError` 说明见下节。
+- **版本与帮助**：签名后 `--version` → `NOODLE STRETCHER CLI 1.5.0`（exit 0）；
+  `--help` exit 0 并列出 `veryslow` / `fast` / `ultrafast` 与 `--stereo-mode`。
+- **真实处理**：1.0 s / 48 kHz / 双声道输入，`--ratio 1.25 --pitch 0 --profile veryslow
+  --output-format flac`，exit 0；输出 60,000 帧 / 48 kHz / 双声道 / PCM24，全部有限值，
+  RMS 约 0.1581，无缺表错误。包内最终表哈希与源码一致（见上）。
+- **数值差异**：冻结版与源码同参数输出的 PCM 最大绝对差 `2.38e-7`、约 25,230/120,000
+  个采样值有差；同构建重复运行之间也为 `2.38e-7` 量级（并行浮点累加顺序），故该路径
+  不是逐位确定，不能要求 FLAC 文件哈希相同。
+- **zip 完整性**：最终候选 `testzip` 无坏条目，独立解压得到 480 文件 / 321,117,964 B；
+  内层逐文件校验 **479/479 通过**，无缺失、无多余文件；解出的 exe 再跑 `--version` 与
+  上述 1.25× 处理均 exit 0，输出 60,000 帧 PCM24 且全部有限。
+- **源码回归（实测）**：全量 **121 项：114 通过、6 项失败、1 项跳过**。6 项失败为既有
+  遗留（5 项 `test_ui_v1_integration` 逐样本严格相等，1 项 `test_v21_tiled` 的 fast
+  参考比较），与本次新增 12 项后EQ/过渡带测试无关；新增 12 项均通过。
 
 ## 自签开发者签名
 
@@ -129,5 +166,8 @@ v1.5.0 与 v1.0.0 使用同一组运行时依赖，9 份第三方对应源码归
   下载/源码/命令行用法。
 - [CHANGELOG.md](CHANGELOG.md)、[docs/CLI.md](docs/CLI.md)、
   [packaging/README.md](packaging/README.md)：档位、接口、构建与冒烟记录。
-- [docs/audio/README.md](docs/audio/README.md) 与 [docs/listening.html](docs/listening.html)：
-  V1.5.0 fast 试听说明、180kbps VBR Opus 预览与复现命令。
+- [docs/listening_README.md](docs/listening_README.md)、
+  [docs/listening.html](docs/listening.html) 与 [docs/listening_en.html](docs/listening_en.html)：
+  2027-01-01 三算法 × 四原文件双语试听集（40 个约 220 kbps Opus）的方法、逐文件指标与
+  复现记录；[docs/audio/README.md](docs/audio/README.md) 保留旧顶层 8 个 180kbps 两样本
+  fast 对照的说明。

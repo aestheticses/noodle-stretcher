@@ -19,17 +19,51 @@ $env:PYTHONPATH = "<PyInstaller 所在目录>"
 
 生成物在 `.gitignore` 的 `dist/`、`build/`，不提交 Git。发布时上传
 `dist\音乐拉面师傅_CPU\` 的整个目录，并附根目录 `LICENSE`、`THIRD_PARTY_NOTICES.md`、
-`THIRD_PARTY_SOURCES.md`、`licenses/third_party/`、`docs/`、`README.md`、`CHANGELOG.md`、
-`packaging/`、内层逐文件 `SHA256SUMS.txt` 与 Release 说明。
+`THIRD_PARTY_SOURCES.md`、`licenses/third_party/`、`docs/`、`README.md`、`README_en.md`、
+`CHANGELOG.md`、`PSEUDOCODE.md`、`packaging/` 与内层逐文件 `SHA256SUMS.txt`；Release
+说明 `RELEASE_NOTES_v1.5.0.md` 只发在 Release 页面，不放进 zip（避免其中的 zip 哈希
+自引用）。
 
 **签名在构建之后、压缩之前**：exe 带自签开发者签名（Subject `CN=赵水六`，不受公共
 CA 信任，不消除 SmartScreen）；重建会抹掉签名，必须重新应用，步骤/公开证书/备份见
 `packaging/SIGNING.md`。不要签 `_internal` 里的第三方组件。
 
 Spec 含 `noodle_stretcher.ui.studio`、`cli_v1`、`core.v1` 及 v17–v20 内部数学库、
-`gpu.gpu2pipe`（V1 借用的 CPU 数值函数，不是 GPU 后端）、`export.audio`、`av` 与三份核心
-数据文件；排除 `torch`/CUDA/GPU 子包。依赖 `numpy`/`scipy`/`soundfile`，界面另需
+`gpu.gpu2pipe`（V1 借用的 CPU 数值函数，不是 GPU 后端）、`export.audio`、`av` 与四份核心
+数据文件（含最终多倍率后EQ表 `posteq5_tables_final.npz`）；排除 `torch`/CUDA/GPU 子包。
+依赖 `numpy`/`scipy`/`soundfile`，界面另需
 `PySide6-Essentials`/`av`。
+
+## 2027-01-01 v1.5.0 重建发布（版本号不变）
+
+- **原因**：CPU 主干已加入最终多倍率后EQ与联动过渡带，需要把新表与代码纳入 v1.5.0
+  预编译包；版本号、tag 与 Release 入口保持不变，原地替换 zip 与总校验附件。
+- **工具与产物**：Python 3.12.14 + PyInstaller 6.22.3，构建目录
+  `_work\cpu_v150_release_20270101`。冻结输出 **332 个文件 / 297,369,112 B
+  （283.6 MiB）**，含 `_internal\noodle_stretcher\core\posteq5_tables_final.npz`
+  **1,608,659 B**、SHA256
+  `3cb3ea29bb22db24857c577ce9f4de000822fb2d2baa53b324cc56e81da92117`。
+- **签名前 exe**：**11,062,588 B**，SHA256
+  `174d4c232143983a1c40b53aaf49a78f75b351da7787a72c21456b3976a78570`。
+- **签名后 exe**：**11,064,368 B**，SHA256
+  `0eaecc32ce16120f0cad34deb8ff3d3b84877e9cf3b3fce16d90c711f85fdd78`。
+  `Get-AuthenticodeSignature`：`SignatureType=Authenticode`、`Status=UnknownError`、
+  Signer `CN=赵水六`、指纹 `859E6E00156882E3471BF36B6D2B94190B80148E`（自签未受信任
+  的预期结果；只签主 exe，不签 `_internal`）。
+- **冻结冒烟**：`--version` → `NOODLE STRETCHER CLI 1.5.0`；`--help` exit 0 并列出三档与
+  `--stereo-mode`。1.0 s / 48 kHz / 双声道输入，ratio 1.25、pitch 0、`veryslow` 转
+  FLAC：exit 0，**60,000 帧** / 48 kHz / 双声道 / PCM24，有限值且无缺表现象。与源码同参数
+  输出的 PCM 最大绝对差 `2.38e-7`；同构建重复运行也有同量级差异（并行浮点累加顺序）。
+  将 zip 解压到独立目录后，解出的 exe 重跑 `--version` 与上述 1.25× 处理同样通过。
+- **包内容**：在 2026-12-28 旧包基础上新增最终后EQ表、`README_en.md`、`PSEUDOCODE.md`、
+  `docs/listening_en.html`、`docs/listening_README.md`、`docs/listening_metrics.json` 与
+  `docs/audio/<四首>/` 40 个约 220 kbps Opus；旧顶层 8 个 180 kbps Opus 保留。zip 解压后
+  共 **480 个文件**，内层 `SHA256SUMS.txt` 覆盖其余 **479 个文件**并全部校验通过；候选
+  zip 已做 `testzip` 与独立解压全量核对。最终 zip 大小/SHA256 见 Release 正文与总
+  `SHA256SUMS.txt`（zip 自身不入包内文档，避免自引用）。
+- **源码测试（2027-01-01 实测）**：全量 **121 项：114 通过、6 项既有失败、1 项跳过**；
+  失败为 5 项 `test_ui_v1_integration` 与 1 项 `test_v21_tiled` fast，和先前基线一致。
+  新增 12 项（后EQ选表/资源哈希/默认路径/V21 与 tiled/过渡带）均通过。
 
 ## V1.5.0 构建与冒烟（2026-12-28）
 

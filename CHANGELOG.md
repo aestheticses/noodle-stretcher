@@ -1,6 +1,6 @@
 # Changelog
 
-## 未发布主干 — 2027-01-01
+## 1.5.0 — 2027-01-01 重建发布（版本号不变）
 
 ### CPU 主路线：联动过渡带与最终多倍率后EQ
 - **频带间过渡带宽度联动**：`v19._v19_transition_ratio(r)` 在 `r<=1` 保持 `0.02`；
@@ -22,6 +22,35 @@
 - **测试**：新增 `tests/test_v19_transition_ratio.py`（5 项）与
   `tests/test_posteq_final.py`（7 项），覆盖曲线标定点/单调性、顺序与并行核心实际倍率传递、
   表哈希与减半行、选表/插值/旁路边界、默认 V2-frac 实际调用及 V21/tiled 分派。
+
+### 打包与发布（2027-01-01 重建）
+- **PyInstaller 资源**：`packaging/noodle_stretcher_cpu.spec` 的显式 `datas` 加入
+  `core/posteq5_tables_final.npz`；PyInstaller 6.22.3（Python 3.12.14）重建到
+  `_work\cpu_v150_release_20270101\dist\音乐拉面师傅_CPU\`，onedir **332 个文件 /
+  297,369,112 B（283.6 MiB）**。版本号保持 **1.5.0**，不新建 tag 或版本。
+- **重签**：重建后重新应用 `CN=赵水六` 自签 Authenticode（SHA-256，指纹
+  `859E6E00156882E3471BF36B6D2B94190B80148E`，`Status=UnknownError` 为未受信任自签的
+  预期结果）。未签 exe **11,062,588 B**，SHA256
+  `174d4c232143983a1c40b53aaf49a78f75b351da7787a72c21456b3976a78570`；
+  签名后 exe **11,064,368 B**，SHA256
+  `0eaecc32ce16120f0cad34deb8ff3d3b84877e9cf3b3fce16d90c711f85fdd78`。
+- **冻结验证**：`--version` 输出 `NOODLE STRETCHER CLI 1.5.0`；`--help` exit 0 并列出
+  三档与 `--stereo-mode`；1.0 s / 48 kHz / 双声道输入以 ratio 1.25、pitch 0、`veryslow`
+  转 FLAC，exit 0，输出 60,000 帧 / 48 kHz / 双声道 PCM24、有限值，且无缺表错误。
+  `_internal/noodle_stretcher/core/posteq5_tables_final.npz` 大小 1,608,659 B、SHA256
+  `3cb3ea29bb22db24857c577ce9f4de000822fb2d2baa53b324cc56e81da92117`，与源码一致。
+  冻结输出与源码同参数输出的 PCM 最大绝对差为 `2.38e-7`；同构建重复运行也有同量级差异
+  （并行浮点累加顺序），不是逐位一致的数值路径。
+- **发布包**：zip 解压后 **480 个文件**，内层 `SHA256SUMS.txt` 覆盖除自身外的
+  **479 个文件**（479/479 通过）。在旧包基础上新增 `README_en.md`、`PSEUDOCODE.md`、
+  最终多倍率后EQ表、双语试听页与 `docs/audio/<四首>/` 40 个约 220 kbps Opus；旧顶层
+  8 个 180 kbps Opus 保留。Release 说明位于 GitHub Release 页面（不入 zip，避免 zip
+  自身哈希自引用）；zip 与 9 份第三方源码归档的大小/SHA256 见 Release 附件
+  `noodle-stretcher_v1.5.0_SHA256SUMS.txt`。同一 `v1.5.0` Release 的预编译 zip 与总校验
+  附件原地替换。
+- **源码回归（2027-01-01 实测）**：全量 **121 项：114 通过、6 项失败、1 项跳过**。
+  6 项失败仍为既有问题（5 项 `test_ui_v1_integration` 逐样本严格相等、1 项
+  `test_v21_tiled` 的 fast 参考比较），与新增的 12 项后EQ/过渡带测试无关。
 
 ## 1.5.0 — 2026-12-28
 
